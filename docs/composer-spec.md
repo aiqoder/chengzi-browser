@@ -1,0 +1,487 @@
+# 橙子browser · 会话输入框规范
+
+> 状态：设计已定（用户确认三项决策）
+> 相关：`docs/ui-components.md`（公共组件与主题）、`docs/tools-spec.md`（工具集与工作目录沙箱）、`docs/agent-stack.md`（Agent 底座）、`docs/concurrency.md`（并发）、`docs/profile-partition.md`（账号空间与登录态）
+
+---
+
+## 0. 三项决策（已确认）
+
+| 项 | 决策 |
+|---|---|
+| **作用域** | **全部属于会话**：工作目录、skill、思考强度、上下文大小都是「这个会话」的设置。新会话继承默认值，随时可改 |
+| **工作目录** | **按 code mode 方式加上 every-code 的全部工具**，工作目录是这些工具的根目录沙箱 |
+| **富文本** | **CodeMirror 6 + 装饰层**：文档仍是纯文本字符串，skill / 引用 / 路径渲染成不可拆的胶囊 |
+
+> 第三项的理由（every-code 原话）：
+> 「不用 contenteditable：那会把选区、IME、撤销、粘贴都变成自研状态机。
+> 这里文档仍是普通字符串，技能和代码引用只是 `Decoration.mark`，
+> 所以富文本观感和纯文本可靠性可以同时拿到。」
+
+---
+
+## 1. 输入框布局
+
+```
+ [📁 ~/projects/my-app ×]  [◫ 当前标签 ×]  [/research ×]   ← 上下文条
+┌──────────────────────────────────────────────────────────┐
+│  帮我把这个页面的价格抓下来，按        ← CodeMirror 编辑区
+│  [/extract ×] 的格式输出                （胶囊不可拆）    │
+│                                                          │
+│  ＋   允许编辑 ▾   Sonnet 4.5 ▾   12.4K/64K       ◉ 停止  │  ← 工具条
+└──────────────────────────────────────────────────────────┘
+        ↵ 发送 · ⇧↵ 换行 · 全程本机执行，只连 127.0.0.1
+```
+
+**三个区块，从上到下**：
+
+| 区块 | 内容 | 可折叠 |
+|---|---|---|
+| 上下文条 | 工作目录胶囊 + 当前标签胶囊 + 已选 skill 胶囊 | 有内容才显示 |
+| 编辑区 | CodeMirror 6，纯文本 + 装饰；与工具条同在一个圆角框内 | — |
+| 工具条 | 附件 `＋` · **一个权限模式胶囊** · 模型胶囊 · token 计数 · 发送 / 停止 | 模型面板点击展开 |
+| 提示行 | 快捷键 + 「全程本机」一句话 | — |
+
+> 模型不再单独占一行：模型名收进工具条胶囊，思考强度 / 上下文大小在展开面板里调。
+
+> ⚠️ **模式行只有一个胶囊，不是一排开关。**
+> 早前设计在这里放了 7 个「读文件 / 写文件 / 执行命令」开关，**那是错的**：
+> 行业内（Claude Code / Cursor / Copilot）都是「权限模式 + 规则表」，
+> 不把逐工具开关摆到输入框。**我们不执行时审批**，详见 `docs/tools-spec.md` §5.2。
+
+---
+
+## 2. CodeMirror 6 方案
+
+### 2.1 为什么不用 contenteditable
+
+| 方案 | 选区 | IME（中文输入） | 撤销 | 粘贴 | 结论 |
+|---|---|---|---|---|---|
+| `contenteditable` | 自研 | **自研，中文输入法组合态极难对** | 自研 | 自研 | ❌ |
+| Tiptap / ProseMirror | 框架管 | 框架管 | 框架管 | 框架管 | ⚠️ 文档变 AST，序列化成模型输入要做转换 |
+| **CodeMirror 6 + 装饰** | **框架管** | **框架管** | **框架管** | **框架管** | ✅ **文档仍是字符串** |
+| 普通 textarea | 浏览器 | 浏览器 | 浏览器 | 浏览器 | ✅ 但没有胶囊 |
+
+选 CodeMirror 6 的关键：**文档模型是纯字符串**，胶囊只是视觉装饰（`Decoration.replace`）。
+发给模型时 `view.state.doc.toString()` 直接就是带 `/skillname` 的纯文本，零转换。
+
+### 2.2 胶囊实现
+
+```ts
+// 技能胶囊：/name 整体替换成一个 WidgetType，光标进不去，只能整体删除
+class SkillChipWidget extends WidgetType {
+  constructor(readonly name: string) { super() }
+  eq(other: SkillChipWidget) { return other.name === this.name }
+  toDOM() {
+    const el = document.createElement('span')
+    el.className = 'cm-skill-chip'
+    el.textContent = `/${this.name}`
+    el.dataset.skill = this.name
+    return el
+  }
+  ignoreEvent() { return false }   // 允许点 × 删除
+}
+
+// 用 ViewPlugin 扫描文档，给每个 /skillname 加装饰
+const skillChipPlugin = ViewPlugin.fromClass(class {
+  decorations: DecorationSet
+  constructor(view: EditorView) { this.decorations = buildChips(view) }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.viewportChanged) this.decorations = buildChips(u.view)
+  }
+}, { decorations: (v) => v.decorations })
+```
+
+**胶囊是「整体替换」而不是「加样式」**：`Decoration.replace` 让胶囊内部不可编辑，
+避免用户把 `/research` 改成 `/researc` 这种半截状态。
+
+### 2.3 斜杠菜单（复用 every-code 的纯逻辑）
+
+`findSlashToken` 的规则（原样照搬，已考虑 URL / 路径误触发）：
+
+```ts
+/**
+ * 从光标向前找最近的「/」。token 必须顶格或跟在空白后，
+ * 且「/」到光标之间不含空白；否则视为普通文本（路径、网址等）。
+ */
+export function findSlashToken(text: string, caret: number): SlashToken | null {
+  if (caret < 1 || caret > text.length) return null
+  for (let i = caret - 1; i >= 0; i--) {
+    const ch = text[i]
+    if (ch === '/') {
+      if (i > 0 && !/\s/.test(text[i - 1])) return null   // ← 关键：a/b 不算
+      return { start: i, query: text.slice(i + 1, caret) }
+    }
+    if (/\s/.test(ch)) return null
+  }
+  return null
+}
+```
+
+> 这条规则很重要：`https://example.com` 和 `~/projects/app` 里的 `/` **不会**弹菜单。
+
+**菜单混排**：技能 + 快捷功能（本产品只有技能，没有 git/editor/processes 那类页面跳转）。
+
+### 2.4 关键交互
+
+| 操作 | 行为 |
+|---|---|
+| 输入 `/` | 弹菜单，列出全部技能 |
+| 继续输入 | 按名称/描述过滤；名称命中的排前 |
+| ↑ ↓ | 移动高亮 |
+| Enter / Tab | 选中，插入 `/name `，光标落空格后 |
+| Esc | 关菜单，`/` 保留为普通文本 |
+| 点胶囊上的 × | 删除整个胶囊（含尾随空格） |
+| 粘贴多行文本 | 保留换行，不转成胶囊 |
+| Enter | 发送（与主流桌面 Agent 一致） |
+| ⇧⏎ | 换行；输入法组合中的 Enter 不触发发送 |
+| Shift+Enter | 换行 |
+
+**IME 保护**：`compositionstart` / `compositionend` 期间不处理斜杠菜单与快捷键，
+否则中文输入法打「/」时会被误触发。
+
+---
+
+## 3. 工作目录
+
+### 3.1 会话级绑定
+
+```ts
+interface SessionSettings {
+  sessionId: string
+  workspaceRoot: string | null    // 绝对路径；null = 未设置，文件类工具不可用
+  skills: string[]                // 已启用技能名
+  model: {
+    providerId: string
+    modelId: string
+    thinkingLevel: ThinkingLevel  // off | minimal | low | medium | high
+    contextWindow: number         // 本次会话请求的上下文窗口（字节数/token 数）
+  }
+}
+```
+
+**一个会话一个工作目录**，存在会话文件里。切换只影响本会话，不影响其他会话或全局默认。
+
+### 3.2 切换时机与限制
+
+| 时机 | 允许 | 说明 |
+|---|---|---|
+| 会话开始前 | ✅ | 从最近目录 / 选择器选 |
+| 会话进行中 | ✅ 允许，但**弹确认** | 中途改目录会让「之前读的文件」与「之后的路径」不一致 |
+| 有脚本正在跑 | ❌ 禁止 | 会话进行中切换 → 先停止 |
+
+**确认文案**：
+
+> 切换工作目录后，之前对话里引用的相对路径会按新目录解析。
+> 当前会话已读取的文件内容不受影响，但再次读取会从新目录找。
+> 继续吗？
+
+### 3.3 目录选择器
+
+- 用 Electron `dialog.showOpenDialog({ properties: ['openDirectory'] })`
+- 记住最近 5 个目录（全局，跨会话）
+- 支持拖拽文件夹到输入框
+- 显示时用 `~` 缩写（`~/projects/my-app`），悬停显示绝对路径
+
+### 3.4 沙箱边界（详见 `docs/tools-spec.md`）
+
+**两档严格度，不能混用**：
+
+| 工具类 | 路径解析 | 理由 |
+|---|---|---|
+| `read` / `write` / `edit` / `find` / `grep` | **宽松**：允许绝对路径 | 用户可能想看 `/etc/hosts`、`~/.zshrc` |
+| `shell_file` 的本地路径 | **严格**：必须落在工作目录内 | 防止借 SFTP 把任意本地文件传走 |
+| `shell_exec` 的 cwd | 工作目录为默认，可 `cd` | 命令本身不受限（见 §5 权限） |
+
+> 这条区别是从 every-code 的 `paths.ts` 学到的，**不是我们想当然**：
+> 宽松版给用户灵活性，严格版防模型滥用。
+
+---
+
+## 4. 思考强度与上下文大小
+
+### 4.1 实测：两者都能在运行时切换
+
+```ts
+// thinkingLevel 是 AgentState 的可写字段
+agent.state.thinkingLevel = 'high'          // ✅ 立即生效（影响后续请求）
+
+// contextWindow 在 model 对象上
+agent.state.model = { ...agent.state.model, contextWindow: 32000 }   // ✅
+```
+
+实测输出：
+
+```
+初始 thinkingLevel: off
+模型 supported: ["off","minimal","low","medium","high"]
+切换后: high
+改后 contextWindow: 32000
+```
+
+### 4.2 思考强度的取值
+
+pi-ai 的 `getSupportedThinkingLevels(model)`：
+
+```ts
+function getSupportedThinkingLevels(model) {
+  if (!model.reasoning) return ["off"]           // ← 不支持思考的模型只有 off
+  return EXTENDED_THINKING_LEVELS.filter((level) => {
+    const mapped = model.thinkingLevelMap?.[level]
+    if (mapped === null) return false            // ← 显式禁用
+    if (level === "xhigh" || level === "max") return mapped !== undefined  // ← 需显式声明
+    return true
+  })
+}
+```
+
+**实测取值**：
+
+| 模型情况 | 可选值 |
+|---|---|
+| `reasoning: false` | `off` |
+| `reasoning: true`（默认） | `off` / `minimal` / `low` / `medium` / `high` |
+| 显式声明 `thinkingLevelMap` | 额外可有 `xhigh` / `max` |
+
+**UI 规则**：
+- 下拉选项**必须由 `getSupportedThinkingLevels()` 动态生成**，不写死
+- 模型不支持思考时，选项只有一个 `off`，控件置灰并提示「此模型不支持思考」
+- 用户选的级别若新模型不支持，用 `clampThinkingLevel(model, level)` 就近降级，**并提示已调整**
+
+```ts
+const next = clampThinkingLevel(newModel, wanted)
+if (next !== wanted) toast(`「${wanted}」不被该模型支持，已调整为「${next}」`)
+```
+
+### 4.3 上下文大小
+
+**含义要写清楚，避免误解**：这是**请求时声明的上下文窗口**，不是「保留多少条消息」。
+
+```ts
+interface ContextOption {
+  label: string
+  tokens: number
+  note: string
+}
+// 按模型 contextWindow 生成档位
+const options = buildContextOptions(model.contextWindow)
+// 例：model.contextWindow = 200000 →
+//   8K / 16K / 32K / 64K / 128K / 200K(最大)
+```
+
+**规则**：
+1. 档位上限 = `model.contextWindow`，超过不允许
+2. 默认值 = `min(model.contextWindow, 32000)`（本地小模型友好）
+3. 改动**只影响后续请求**；已发生的对话不裁剪
+4. 超出实际窗口时，`pi-ai` 的溢出处理会介入（`utils/overflow.js`），但我们**必须提前拦住**，不依赖它
+5. 与压缩策略的关系见 §4.4
+
+### 4.4 上下文用完时怎么办
+
+| 策略 | 行为 | 何时用 |
+|---|---|---|
+| **截断**（默认） | 保留 system + 最近 N 轮，丢弃中间 | 简单、可预测 |
+| 摘要压缩 | 用模型把旧对话压成摘要 | 长会话，但要多一次请求 |
+| 报错 | 直接提示用户开新会话 | 最保守 |
+
+**M3 只做截断**，摘要压缩留到 M5。截断规则：
+
+```ts
+function trimToContext(messages: AgentMessage[], limitTokens: number): AgentMessage[] {
+  // 1. system 消息永远保留
+  // 2. 从最新往前累加，超限就停
+  // 3. 保证不切断 toolCall / toolResult 配对（切断会 400）
+  // 4. 被丢弃的部分在 UI 上明确标注「已省略 N 条历史」
+}
+```
+
+> **第 3 条是坑**：OpenAI / Anthropic 都要求 `toolCall` 与 `toolResult` 成对出现。
+> 从中间截断会把配对拆开，请求直接 400。必须按「消息组」截断，不能按条。
+
+---
+
+## 5. Skill
+
+### 5.1 结构（沿用 every-code 的约定）
+
+```
+<skill-folder>/
+├── SKILL.md          # 必需，frontmatter 有 name / description
+└── scripts/
+    └── run.js        # 可选，可被调用
+```
+
+`SKILL.md` frontmatter：
+
+```markdown
+---
+name: research
+description: 在多个搜索结果页里提取要点并汇总
+---
+
+正文：告诉模型这个技能怎么用、有哪些脚本可调。
+```
+
+### 5.2 注入方式
+
+**不是把 SKILL.md 全文塞进 system prompt**（会爆上下文）。两级：
+
+| 级别 | 内容 | 何时进上下文 |
+|---|---|---|
+| 索引 | `name` + `description`（一行） | **总是**，占几十 token |
+| 正文 | SKILL.md 全文 | 用户 `/skillname` 选中后，作为一条 system 消息追加 |
+
+```ts
+// 用户输入 /research 时
+agent.state.messages.push({
+  role: 'system',
+  content: `## 技能：research\n\n${skillBody}`
+})
+```
+
+### 5.3 脚本执行
+
+技能可带脚本，执行时：
+
+- **cwd = 技能目录**（不是工作目录）——脚本可能依赖同目录的资源
+- PATH 用**用户终端那份**（打包后从 Dock 启动只有 `/usr/bin:/bin`，会找不到 Homebrew/nvm 的 node）
+- 找不到 node 时退回 Electron 自带运行时（`process.execPath` + `ELECTRON_RUN_AS_NODE=1`）
+- 超时 120s，输出上限 64KB
+- **路径必须落在技能目录内**（防 `../` 逃逸）
+
+> 这几条全部来自 every-code `skill/host.ts` 的踩坑，原样照搬。
+
+### 5.4 技能的来源
+
+本期：**用户本机目录**（`~/.chengzi-browser/skills/` + 用户自定义路径）。
+不做远程下发（纯本地产品），不做 `builtin:` 前缀。
+
+---
+
+## 6. 状态流转
+
+### 6.1 会话创建
+
+```
+新会话
+  ├─ workspaceRoot ← 全局「最近使用」的第一个（或 null）
+  ├─ skills ← []（空，用户按需 / 选）
+  └─ model ← 全局默认模型 + thinkingLevel: 'off' + contextWindow: 默认档
+```
+
+### 6.2 会话中途修改
+
+| 改动 | 生效范围 | 需要重建 Agent？ |
+|---|---|---|
+| `thinkingLevel` | 后续请求 | ❌ 直接赋值 `agent.state.thinkingLevel` |
+| `contextWindow` | 后续请求 | ❌ 直接赋值 `agent.state.model` |
+| 换模型 | 后续请求 | ❌ 赋值 `agent.state.model` |
+| `skills` 增删 | 后续请求 | ❌ 追加 system 消息 |
+| `workspaceRoot` | 后续工具调用 | ❌ 工具从会话设置读，**不需要重建** |
+
+**五个都不需要重建 Agent** —— 这是 pi-agent 把配置放在 `state` 上带来的好处。
+但**正在跑的脚本不受影响**（它已经拿着旧参数了），UI 要提示「下一轮生效」。
+
+### 6.3 持久化
+
+会话文件里存全量：
+
+```jsonc
+// ~/.chengzi-browser/sessions/<sessionId>.json
+{
+  "id": "conv-abc",
+  "title": "查本地大模型推荐",
+  "settings": {
+    "workspaceRoot": "/Users/example/projects/my-app",
+    "skills": ["research", "extract"],
+    "model": {
+      "providerId": "ollama",
+      "modelId": "qwen2.5:7b",
+      "thinkingLevel": "medium",
+      "contextWindow": 32000
+    }
+  },
+  "messages": [ /* ... */ ],
+  "createdAt": 1734567890,
+  "updatedAt": 1734567999
+}
+```
+
+**一个会话一个文件**，与并发方案一致（`docs/concurrency.md` §4.3）：天然不冲突。
+
+---
+
+## 7. 实现清单
+
+```
+src/renderer/src/components/composer/
+├── ChatComposer.vue           # 容器：上下文条 + 编辑区 + 模式行 + 模型条
+├── EditorCm.vue               # CodeMirror 6 封装
+├── chips/
+│   ├── skillChip.ts           # SkillChipWidget + 装饰插件
+│   └── pathChip.ts            # 工作目录胶囊
+├── SkillSlashMenu.vue         # 斜杠菜单（用 UiMenu + useAnchoredPop）
+├── PermissionModeBadge.vue    # 权限模式（用 UiSelect variant="ghost"）
+├── ModelPicker.vue            # 模型胶囊 + 展开面板
+│   ├── ThinkingPicker.vue     # 思考强度（UiSelect，档位动态）
+│   └── ContextPicker.vue      # 上下文大小（UiSelect，按模型窗口生成）
+└── lib/
+    ├── skillSlash.ts          # findSlashToken / filterSkills / applySkillPick（纯逻辑，可单测）
+    └── contextOptions.ts      # buildContextOptions / clamp 提示
+
+src/renderer/src/stores/
+└── sessionSettingsStore.ts    # 会话级设置（工作目录/skill/模型/思考/上下文）
+
+src/renderer/src/views/settings/
+└── PermissionsPanel.vue       # 规则表编辑（UiDialog + UiField + UiTextarea）
+
+src/main/
+├── session/
+│   └── settings.ts            # 会话设置读写 + 校验
+└── ipc/
+    └── workspace.ts           # dialog.showOpenDialog + 最近目录
+```
+
+### 基础控件一律用公共组件（详见 `docs/ui-components.md`）
+
+**不自己写按钮、下拉、弹窗、输入框、toast、tooltip、滚动条**：
+
+| 我们的元素 | 用公共组件 |
+|---|---|
+| 发送 / 停止 / 齿轮 | `UiButton` |
+| 权限模式 / 模型 / 思考 / 上下文 | `UiSelect` |
+| 斜杠菜单 | `UiMenu` + `useAnchoredPop` |
+| 设置弹窗 | `UiDialog` |
+| 工作目录 / 技能胶囊 | `UiButton` + `XIcon` |
+| 输入区滚动 | `OverlayScrollbar` |
+| 提示气泡 | `TooltipLayer` |
+| 操作反馈 | `feedback.ts`（不自己写 toast） |
+| 图标 | `components/icons/*`（110 个） |
+
+> 配色全部走 `--ec-*` 变量，双主题（github-dark / github-light）都必须可读。
+
+### 不变量
+
+1. **胶囊只存在于编辑器视觉层**，发给模型的永远是纯文本
+2. **思考强度档位必须由 `getSupportedThinkingLevels()` 生成**，不写死
+3. **上下文档位上限 = `model.contextWindow`**，不允许超过
+4. **截断按消息组，不按条**（保 `toolCall`/`toolResult` 配对）
+5. **切工作目录不重建 Agent**，但必须弹确认（这是普通 UI 确认，不是 Agent 工具审批）
+6. **技能索引常驻、正文按需注入**，不把全文塞进 system prompt
+7. **IME 组合期间不处理斜杠菜单与快捷键**
+8. **权限在输入框只有一个模式胶囊**，不放逐工具开关（详见 tools-spec §5.2）
+9. **所有基础控件用 `components/ui/*`**，颜色走 `--ec-*` 变量
+
+---
+
+## 8. 已知取舍
+
+| 项 | 取舍 | 备注 |
+|---|---|---|
+| 富文本只到胶囊 | 不做加粗/斜体/列表 | 模型不需要；做 Markdown 编辑器收益低于成本 |
+| 工作目录宽松 vs 严格 | read/write 宽松，rm/shellFile 严格 | 跟 every-code 一致，理由见 tools-spec |
+| 上下文只做截断 | 不做摘要压缩 | M5 再评估 |
+| 技能不做远程下发 | 纯本地 | 与产品定位一致 |
+| 会话中途改设置 | 下一轮生效 | 正在跑的脚本不受影响，UI 要提示 |
+| **权限不进输入框** | 只一个模式胶囊 | 规则表在设置页；逐工具开关是反例（见 tools-spec §5.2.7） |
+| **配色改用 every-code 主题** | 橙色降为局部强调 | 基础控件自带主题，不改它们才能复用（见 ui-components §3） |

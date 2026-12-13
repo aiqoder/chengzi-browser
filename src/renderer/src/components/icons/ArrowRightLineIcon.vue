@@ -1,0 +1,21 @@
+<script setup lang="ts">
+// 单个图标组件：几何形状固定，尺寸由 class / width 控制，颜色跟随 currentColor。
+withDefaults(defineProps<{ strokeWidth?: number | string }>(), {
+  strokeWidth: 2
+})
+// 尺寸 / class 等透传属性直接落到内部 svg 上，避免多包一层标签。
+defineOptions({ inheritAttrs: false })
+</script>
+
+<template>
+  <svg
+    v-bind="$attrs"
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    :stroke-width="strokeWidth"
+    aria-hidden="true"
+  >
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+</template>

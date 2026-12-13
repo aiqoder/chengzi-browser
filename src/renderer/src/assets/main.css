@@ -1,0 +1,236 @@
+:root,
+html[data-theme='github-dark'] {
+  color-scheme: dark;
+  --ec-canvas: #0a0a10;
+  --ec-canvas-subtle: #15151d;
+  --ec-canvas-inset: rgba(255, 255, 255, 0.05);
+  --ec-border: rgba(165, 175, 255, 0.12);
+  --ec-fg: #f4f4f5;
+  --ec-fg-muted: #a1a1aa;
+  --ec-accent: #6d8bff;
+  --ec-on-accent: #10131c;
+  --ec-success: #3ddc97;
+  --ec-danger: #ff6b86;
+  --ec-attention: #ffc14d;
+  --ec-overlay: rgba(0, 0, 0, 0.55);
+  --bg: var(--ec-canvas);
+  --bg-elevated: var(--ec-canvas-subtle);
+  --surface: rgba(255, 255, 255, 0.05);
+  --surface-hover: rgba(255, 255, 255, 0.08);
+  --border: var(--ec-border);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: var(--ec-fg);
+  --text-muted: var(--ec-fg-muted);
+  --text-dim: #c4c4ce;
+  --ec-field: #24242a;
+  --ec-field-border: rgba(255, 255, 255, 0.34);
+  --accent: var(--ec-accent);
+  --accent-hover: #8aa4ff;
+  --accent-soft: rgba(109, 139, 255, 0.16);
+  --success: var(--ec-success);
+  --error: var(--ec-danger);
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  --ec-nav: #0a0a12;
+  /* 三栏层级：图标栏最暗 → 列表 → 正文最亮 */
+  --ec-rail: #08080e;
+  --ec-rail-active: rgba(140, 160, 255, 0.14);
+  --ec-list: #101018;
+  /* 彩色小图标调色板：暗色主题用提亮的色相，保证在深底上不发闷 */
+  --ec-icon-blue: #6ea8ff;
+  --ec-icon-violet: #b18cff;
+  --ec-icon-teal: #41d6c3;
+  --ec-icon-amber: #ffc14d;
+  --ec-icon-pink: #ff8fc7;
+  --ec-icon-green: #4ade80;
+  --ec-icon-orange: #ff9f5a;
+  --ec-icon-cyan: #4cc9f0;
+}
+
+html[data-theme='github-light'] {
+  color-scheme: light;
+  --ec-canvas: #f5f5fa;
+  --ec-canvas-subtle: #ffffff;
+  --ec-canvas-inset: rgba(30, 36, 80, 0.045);
+  --ec-border: rgba(30, 36, 80, 0.09);
+  --ec-fg: #111113;
+  --ec-fg-muted: #6b6b76;
+  --ec-accent: #3557f5;
+  --ec-on-accent: #ffffff;
+  --ec-success: #0a7a56;
+  --ec-danger: #e11d48;
+  --ec-attention: #b45309;
+  --ec-overlay: rgba(17, 17, 19, 0.4);
+  --bg: var(--ec-canvas);
+  --bg-elevated: var(--ec-canvas-subtle);
+  --surface: rgba(17, 17, 19, 0.04);
+  --surface-hover: rgba(17, 17, 19, 0.06);
+  --border: var(--ec-border);
+  --border-strong: rgba(17, 17, 19, 0.16);
+  --text: var(--ec-fg);
+  --text-muted: var(--ec-fg-muted);
+  --text-dim: #9898a2;
+  --ec-field: #ffffff;
+  --ec-field-border: rgba(17, 17, 19, 0.14);
+  --accent: var(--ec-accent);
+  --accent-hover: #2746e6;
+  --accent-soft: rgba(53, 87, 245, 0.12);
+  --success: var(--ec-success);
+  --error: var(--ec-danger);
+  --radius-sm: 8px;
+  --radius: 12px;
+  --radius-lg: 16px;
+  --shadow: 0 8px 28px rgba(17, 17, 19, 0.08);
+  --ec-nav: #f5f6fa;
+  --ec-rail: #e9eaf2;
+  --ec-rail-active: rgba(53, 87, 245, 0.1);
+  --ec-list: #f5f6fb;
+  /* 彩色小图标调色板：亮色主题用饱和度更高的深色相，保证白底上够清楚 */
+  --ec-icon-blue: #2f6fe8;
+  --ec-icon-violet: #7c4dff;
+  --ec-icon-teal: #0e9384;
+  --ec-icon-amber: #c9820a;
+  --ec-icon-pink: #e0479e;
+  --ec-icon-green: #0a8a45;
+  --ec-icon-orange: #dc6a1e;
+  --ec-icon-cyan: #0b84b6;
+}
+
+:root {
+  --ec-skin: var(--ec-canvas);
+  --ec-skin-raised: var(--ec-canvas-subtle);
+  --ec-skin-inset: var(--ec-canvas-inset);
+  --ec-text-meta: 12px;
+  --ec-text-body: 14px;
+  --ec-text-title: 16px;
+  --ec-text-display: 22px;
+  --ec-text-code: 13px;
+  --ec-leading-read: 24px;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  color: var(--ec-fg);
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', 'Noto Sans',
+    Helvetica, Arial, sans-serif;
+  font-size: var(--ec-text-body);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  background-color: var(--ec-canvas);
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+::placeholder {
+  color: var(--text-dim);
+  opacity: 1;
+}
+
+button,
+summary,
+label:has(input[type='checkbox']),
+label:has(input[type='radio']) {
+  cursor: pointer;
+}
+
+button:disabled,
+summary:disabled {
+  cursor: not-allowed;
+}
+
+/*
+ * 悬停只由承载元素自己声明。
+ * 这里不提供 button/summary/label 的全局 hover：
+ * 行/卡片外层已经做了悬停高亮，内层控件再加一层就会叠出双重悬停。
+ */
+
+.select-text {
+  user-select: text;
+}
+
+/*
+ * 侧栏（图标导航 + 列表）整块不可选中：点目录、拖排序时不会顺带刷出一片蓝色选区。
+ * 输入框 / 文本域 / 可编辑区必须放行，否则侧栏里的重命名、搜索没法打字选字。
+ */
+.sidebar-no-select {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sidebar-no-select :is(input, textarea, [contenteditable='true']) {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.window-drag {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.window-drag :is(button, a, input, textarea, select, label) {
+  -webkit-app-region: no-drag;
+  user-select: auto;
+}
+
+/*
+ * 浮层工具类。全屏浮层 / 弹窗 / 抽屉的根节点只要可能盖到 window-drag 区域，
+ * 就必须带上它：系统会优先把拖拽区内的鼠标事件拿去拖窗口，不声明 no-drag
+ * 时界面看着正常但整层点不动。新增遮罩层一律用这个类，不要各写各的。
+ */
+.window-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.ec-skin {
+  background-color: var(--ec-canvas);
+}
+
+.ec-skin-raised {
+  background-color: var(--ec-canvas-subtle);
+}
+
+.ec-skin-inset {
+  background-color: var(--ec-canvas-inset);
+}
+
+.ec-nav {
+  background-color: var(--ec-nav);
+  color: var(--ec-fg);
+}
+
+html[data-theme='github-light'] .ec-nav {
+  --ec-fg: #000;
+  --ec-fg-muted: #000;
+  color: #000;
+}
+
+html[data-theme='github-light'] .ec-nav [aria-current='page'],
+html[data-theme='github-light'] .ec-nav .conv-active {
+  font-weight: 700;
+  color: #000;
+}
+
+.ec-stage {
+  background-color: var(--ec-canvas-subtle);
+  color: var(--ec-fg);
+}
+
+/* 三栏中的二级列表底：比正文暗一档，比图标栏亮一档 */
+.ec-list {
+  background-color: var(--ec-list);
+  color: var(--ec-fg);
+}

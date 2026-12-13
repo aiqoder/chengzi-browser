@@ -1,0 +1,188 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { useEventListener } from '@vueuse/core'
+import {
+  ArrowRight, BookMarked, ChevronRight, Download, History, Info, Minus, NotebookPen,
+  Plus, Search, Settings, UserRound, X
+} from 'lucide-vue-next'
+import {
+  act, active, barFolder, bookmarks, currentProfile, dialog, folderOf, folders, justAdded, keys,
+  manage, marked, mod, popup, profileName, showProfiles, toast, type Popup
+} from '@/stores/browser'
+import DownloadsPanel from './DownloadsPanel.vue'
+import QuickSites from './QuickSites.vue'
+
+const props = defineProps<{ kind: Popup }>()
+const emit = defineEmits<{ find: []; create: [] }>()
+const root = ref<HTMLElement>()
+const main = ref<HTMLElement>()
+const flyout = ref<HTMLElement>()
+const sub = ref<'history' | 'bookmarks'>()
+const position = ref({ right: '12px', top: '92px' })
+const zoom = computed(() => active.value?.zoom ?? 100)
+const site = marked.value
+const name = ref(site?.title || '')
+const folder = ref(site ? folderOf(site) : barFolder)
+const anchor = document.querySelector<HTMLElement>(`[data-popup="${props.kind}"]`)
+let hover: number | undefined
+let trigger: HTMLElement | undefined
+
+function dismiss() {
+  popup.value = ''
+  anchor?.focus({ preventScroll: true })
+}
+function save() {
+  if (site) {
+    site.title = name.value.trim() || site.title
+    site.folder = folder.value.trim() || barFolder
+  }
+  dismiss()
+}
+function remove() {
+  bookmarks.value = bookmarks.value.filter(row => row !== site)
+  dismiss()
+  toast('已移除书签')
+}
+function cancelHover() {
+  clearTimeout(hover)
+}
+function openSub(kind: typeof sub.value, target?: HTMLElement, focus = false) {
+  cancelHover()
+  sub.value = kind
+  trigger = target
+  if (!kind || !target) return
+  nextTick(() => {
+    if (!flyout.value || !root.value) return
+    const top = Math.min(target.getBoundingClientRect().top - 8, window.innerHeight - flyout.value.offsetHeight - 10)
+    flyout.value.style.top = `${Math.max(8, top) - root.value.getBoundingClientRect().top}px`
+    if (focus) flyout.value.querySelector<HTMLButtonElement>('button:enabled')?.focus()
+  })
+}
+function over(event: MouseEvent) {
+  const item = (event.target as HTMLElement).closest<HTMLElement>('.option, .zoom')
+  if (!item) return
+  clearTimeout(hover)
+  const kind = item.dataset.sub as typeof sub.value
+  if (kind !== sub.value) hover = window.setTimeout(() => openSub(kind, item), 140)
+}
+function keyboard(e: KeyboardEvent) {
+  if (e.isComposing) return
+  const target = e.target as HTMLElement
+  if (sub.value && (e.key === 'Escape' || e.key === 'ArrowLeft')) {
+    trigger?.focus()
+    openSub(undefined)
+  } else if (e.key === 'Escape') dismiss()
+  else if (props.kind === 'star') return
+  else if (e.key === 'ArrowRight' && target.dataset.sub) openSub(target.dataset.sub as typeof sub.value, target, true)
+  else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+    const panel = flyout.value?.contains(target) ? flyout.value : main.value
+    if (panel === main.value) openSub(undefined)
+    const items = Array.from(panel?.querySelectorAll<HTMLElement>('button:enabled') ?? [])
+    const index = items.indexOf(target)
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? -1 :
+      e.key === 'ArrowDown' ? index + 1 : index < 0 ? -1 : index - 1
+    items.at(next % items.length)?.focus()
+  } else return
+  e.preventDefault()
+  e.stopPropagation()
+}
+function outside(e: Event) {
+  const target = e.target as Node
+  if (root.value?.contains(target) || anchor?.contains(target)) return
+  if (props.kind === 'star') save()
+  else popup.value = ''
+}
+useEventListener(document, 'pointerdown', outside, true)
+useEventListener(document, 'focusin', outside)
+useEventListener(window, 'resize', () => { popup.value = '' })
+useEventListener(window, 'blur', () => { popup.value = '' })
+onMounted(() => {
+  const rect = anchor?.getBoundingClientRect()
+  if (rect) position.value = {
+    right: `${Math.max(10, window.innerWidth - rect.right)}px`, top: `${rect.bottom + 6}px`
+  }
+  const field = main.value?.querySelector('input')
+  if (field) { field.focus(); field.select() }
+  else main.value?.focus({ preventScroll: true })
+})
+onUnmounted(() => clearTimeout(hover))
+</script>
+
+<template>
+  <div ref="root" class="popup-root" :style="position" @keydown="keyboard">
+    <div ref="main" tabindex="-1" class="sheet" :class="kind" @mouseover="kind === 'menu' && over($event)"
+      @scroll="openSub(undefined)">
+      <template v-if="kind === 'menu'">
+        <button class="row option" @click="emit('create')"><Plus />新建标签页<small>{{ mod }}T</small></button>
+        <button class="row option" @click="showProfiles()"><UserRound />账号空间<small class="clip">{{ profileName }}</small></button>
+        <hr>
+        <button class="row option" data-sub="history" :aria-expanded="sub === 'history'"
+          @click="openSub('history', $event.currentTarget as HTMLElement, true)"><History />历史记录<ChevronRight /></button>
+        <button class="row option" @click="manage('downloads')"><Download />下载记录<small>{{ keys.downloads }}</small></button>
+        <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
+          @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
+        <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>
+        <hr>
+        <div class="row zoom">
+          缩放<span class="spacer" />
+          <button class="ico" title="缩小" :disabled="!active?.url || zoom <= 25" @click="act({ type: 'zoom', delta: -1 })"><Minus /></button>
+          <button class="percent" title="重置缩放" :disabled="!active?.url" @click="act({ type: 'zoom', delta: 0 })">{{ zoom }}%</button>
+          <button class="ico" title="放大" :disabled="!active?.url || zoom >= 500" @click="act({ type: 'zoom', delta: 1 })"><Plus /></button>
+        </div>
+        <button class="row option" @click="emit('find')"><Search />查找<small>{{ mod }}F</small></button>
+        <hr>
+        <button class="row option" @click="manage('settings')"><Settings />设置<small>{{ mod }},</small></button>
+        <button class="row option" @click="manage('settings', 'about')"><Info />关于橙子浏览器</button>
+      </template>
+      <form v-else-if="kind === 'star'" class="stack" @submit.prevent="save">
+        <strong>{{ justAdded ? '已添加书签' : '编辑书签' }}</strong>
+        <small v-if="currentProfile?.private">隐私书签会在关闭窗口后清除。</small>
+        <label>名称<input v-model="name" maxlength="512" class="field"></label>
+        <label>文件夹<select v-model="folder" class="field">
+          <option v-for="item in folders" :key="item">{{ item }}</option>
+        </select></label>
+        <div class="row">
+          <button class="plain" type="button" @click="remove">移除</button><span class="spacer" />
+          <button class="primary">完成</button>
+        </div>
+      </form>
+      <template v-else-if="kind === 'downloads'">
+        <div class="row heading"><strong>最近的下载记录</strong><span class="spacer" />
+          <button class="ico" title="关闭" @click="dismiss"><X /></button>
+        </div>
+        <DownloadsPanel compact />
+        <button class="row option all" @click="manage('downloads')">显示所有下载记录<ArrowRight /></button>
+      </template>
+      <QuickSites v-else :kind="kind" />
+    </div>
+    <div v-if="sub" ref="flyout" class="sheet flyout" @mouseenter="cancelHover">
+      <QuickSites :kind="sub" />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.popup-root { position:fixed; z-index:8; font-size:13px }
+.sheet { width:324px; padding:7px; border:1px solid var(--line); background:var(--paper); border-radius:16px;
+  max-height:calc(100vh - 108px); overflow:auto; overscroll-behavior:contain; outline:none;
+  box-shadow:0 2px 6px #0002,0 12px 32px #0002; transform-origin:top right; animation:unfold .12s ease-out }
+@keyframes unfold { from { opacity:0; transform:scale(.975) translateY(-3px) } }
+.menu { width:294px }
+.downloads { width:386px }
+.star { width:340px; padding:22px }
+.star strong,.heading strong { font-size:16px; font-weight:550 }
+.star button,.ico { border-radius:24px }
+.star .primary { padding-inline:24px }
+.heading { padding:4px 8px 8px 12px }
+.flyout { position:absolute; right:calc(100% - 3px); max-height:calc(100vh - 24px) }
+.sheet :deep(.option),.zoom { width:100%; padding:0 13px; gap:13px; height:36px; border-radius:8px; text-align:left }
+.sheet :deep(.option:not(:disabled):hover),.option[aria-expanded=true],.percent:hover { background:var(--hover) }
+.sheet :deep(.option:focus-visible) { background:var(--tint); outline:none }
+.sheet :deep(.option small),.option svg:last-child { margin-left:auto; max-width:55% }
+.sheet :deep(.option svg) { color:var(--secondary); width:16px; height:16px }
+.sheet :deep(hr) { border:0; border-top:1px solid var(--line); margin:6px -7px }
+.sheet :deep(.caption) { font-size:12px; color:var(--muted); padding:8px 13px }
+.zoom { gap:4px; height:40px; padding-right:6px }
+.percent { min-width:52px; height:30px; font-variant-numeric:tabular-nums; border-radius:16px }
+.all { color:var(--accent); margin-top:6px; justify-content:space-between }
+</style>

@@ -1,0 +1,5116 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>橙子browser · 纯本地 AI 浏览器原型</title>
+    <!--
+      ============================================================
+      橙子browser · 纯本地 AI 浏览器（Electron + Vue 3）高保真原型
+      ------------------------------------------------------------
+      四个场景（顶部切换）：
+        1. 浏览器 · AI 侧栏   —— 主界面：标签条 / 地址栏 / WebContentsView / AI 面板
+        2. 新标签页           —— 本地首页：收藏、最近关闭、隐私开关状态
+        3. 设置 · 模型        —— 与 every-code ModelsPanel 同构，支持 openai / anthropic 双协议
+        4. 架构设计           —— 进程模型、IPC、数据目录、里程碑
+
+      约定：每个可独立增删的区块最外层带专属 kebab-case 类，并在注释里标「区块: 名称 · .class」，
+      方便后续 Vue 实现时一对一映射成组件 + scoped 样式。
+      ============================================================
+    -->
+    <style>
+      /* ===== 基础令牌 ===== */
+      :root {
+        --bg: #07070c;
+        --text: #f4f4f7;
+        --muted: #9b9baa;
+        --dim: #6c6c7c;
+        --line: rgba(255, 255, 255, 0.09);
+        --line-strong: rgba(255, 255, 255, 0.16);
+        --card: rgba(255, 255, 255, 0.045);
+        --card-2: rgba(255, 255, 255, 0.075);
+        --win: #0e0e15;
+        --win-2: #13131c;
+        --win-3: #171722;
+        --win-4: #1d1d2a;
+        --hover: rgba(255, 255, 255, 0.07);
+
+        /* Chrome 风格：页签条比工具栏暗，活动页签与工具栏同色 */
+        --tabstrip: #09090e;
+        --toolbar: #1b1b25;
+        --omnibox: #2a2a35;
+
+        --accent: #ff8f3c;
+        --teal: #2fd0b4;
+        --coral: #ff6b5e;
+        --blue: #5b9dff;
+        --amber: #f2c14e;
+
+        --on-tone: #0b0b12;
+        --shadow-win: 0 48px 120px rgba(0, 0, 0, 0.66), 0 2px 0 rgba(255, 255, 255, 0.06) inset;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
+        --mono: 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+      }
+
+      html[data-theme='light'] {
+        --bg: #e8e1f8;
+        --text: #16161c;
+        --muted: #63636f;
+        --dim: #8f8f9c;
+        --line: rgba(17, 17, 19, 0.08);
+        --line-strong: rgba(17, 17, 19, 0.14);
+        --card: rgba(255, 255, 255, 0.72);
+        --card-2: #ffffff;
+        --win: #ffffff;
+        --win-2: #f7f6fc;
+        --win-3: #f1effa;
+        --win-4: #e9e6f6;
+        --hover: rgba(17, 17, 19, 0.045);
+
+        --tabstrip: #ddd8ee;
+        --toolbar: #f4f2fc;
+        --omnibox: #ffffff;
+        --accent: #e8621f;
+        --teal: #0f9e85;
+        --coral: #d94a3d;
+        --blue: #2f6fe0;
+        --on-tone: #ffffff;
+        --shadow-win: 0 46px 110px rgba(48, 36, 110, 0.22), 0 2px 0 rgba(255, 255, 255, 0.7) inset;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: radial-gradient(1200px 700px at 20% -10%, rgba(255, 143, 60, 0.16), transparent 60%),
+          radial-gradient(900px 600px at 90% 110%, rgba(47, 208, 180, 0.12), transparent 60%), var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Noto Sans SC', 'Segoe UI', Helvetica,
+          Arial, sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+      }
+      button,
+      input,
+      textarea {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+        border: 0;
+        background: none;
+      }
+      code {
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-thumb {
+        background: var(--line-strong);
+        border-radius: 99px;
+      }
+      ::-webkit-scrollbar-track {
+        background: transparent;
+      }
+
+      /* ===== 区块: 舞台 · .stage ===== */
+      .stage {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+      }
+
+      /* ===== 区块: 场景切换条 · .stage-bar ===== */
+      .stage-bar {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 12px 22px;
+        flex: 0 0 auto;
+      }
+      .stage-brand {
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+      }
+      .stage-brand__name {
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: 0.02em;
+      }
+      .stage-brand__name em {
+        font-style: normal;
+        color: var(--dim);
+        font-weight: 500;
+        letter-spacing: 0.04em;
+        font-size: 13px;
+        margin-left: 2px;
+      }
+      /* 橙子 logo：橙皮渐变 + 果肉高光 */
+      .stage-brand__mark {
+        position: relative;
+        width: 18px;
+        height: 18px;
+        border-radius: 50%;
+        background: radial-gradient(circle at 32% 28%, #ffc46b, #ff8f3c 58%, #e8621f);
+        box-shadow: 0 0 18px rgba(255, 143, 60, 0.5);
+        align-self: center;
+      }
+      .stage-brand__mark::after {
+        content: '';
+        position: absolute;
+        inset: 4px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.55);
+      }
+      .stage-brand__sub {
+        color: var(--dim);
+        font-size: 11px;
+      }
+      .stage-scenes {
+        display: flex;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 12px;
+        background: var(--card);
+        border: 1px solid var(--line);
+      }
+      .stage-scene-btn {
+        padding: 6px 13px;
+        border-radius: 9px;
+        color: var(--muted);
+        font-size: 12px;
+        transition: 0.18s var(--ease);
+      }
+      .stage-scene-btn:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .stage-scene-btn.is-active {
+        color: var(--on-tone);
+        background: var(--text);
+        font-weight: 600;
+      }
+      .stage-hint {
+        margin-left: auto;
+        color: var(--dim);
+        font-size: 11px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .stage-theme {
+        padding: 6px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .stage-theme:hover {
+        color: var(--text);
+        border-color: var(--line-strong);
+      }
+
+      /* ===== 区块: 场景容器 · .scene ===== */
+      .stage-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        padding: 0 22px 22px;
+      }
+      .scene {
+        display: none;
+        height: 100%;
+      }
+      .scene.is-active {
+        display: block;
+      }
+
+      /* ===== 区块: 应用窗口 · .win ===== */
+      .win {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        max-width: 1320px;
+        margin: 0 auto;
+        border-radius: 14px;
+        background: var(--win);
+        border: 1px solid var(--line);
+        box-shadow: var(--shadow-win);
+        overflow: hidden;
+      }
+
+      /* ===== 区块: 页签条 · .win-chrome =====
+         Chrome 布局：窗口控件 → 页签（圆角、分隔线、活动页签与工具栏同色）→ ＋ → 空白拖拽区 */
+      .win-chrome {
+        display: flex;
+        align-items: flex-end;
+        gap: 6px;
+        padding: 0 8px 0 12px;
+        height: 40px;
+        flex: 0 0 auto;
+        background: var(--tabstrip);
+        -webkit-app-region: drag;
+      }
+      .win-lights {
+        display: flex;
+        gap: 7px;
+        flex: 0 0 auto;
+        align-self: center;
+        margin-right: 6px;
+      }
+      .win-light {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+      }
+      .win-light--r {
+        background: #ff5f57;
+      }
+      .win-light--y {
+        background: #febc2e;
+      }
+      .win-light--g {
+        background: #28c840;
+      }
+      .win-tabs {
+        display: flex;
+        align-items: flex-end;
+        gap: 0;
+        flex: 0 1 auto;
+        min-width: 0;
+        height: 100%;
+        -webkit-app-region: no-drag;
+      }
+      .win-tab {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 34px;
+        padding: 0 8px 0 12px;
+        max-width: 240px;
+        min-width: 42px;
+        border-radius: 9px 9px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+        transition: background 0.14s var(--ease);
+      }
+      /* 非活动页签之间的细分隔线（Chrome 的做法） */
+      .win-tab + .win-tab::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 11px;
+        bottom: 11px;
+        width: 1px;
+        background: var(--line-strong);
+      }
+      .win-tab:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .win-tab.is-active {
+        background: var(--toolbar);
+        color: var(--text);
+        z-index: 1;
+      }
+      .win-tab.is-active::before,
+      .win-tab.is-active + .win-tab::before {
+        opacity: 0;
+      }
+      /* 标签上的账号空间角标（多账号登录时区分） */
+      .win-tab__space {
+        flex: 0 0 auto;
+        width: 14px;
+        height: 14px;
+        display: grid;
+        place-items: center;
+        border-radius: 4px;
+        font-size: 8px;
+        font-weight: 700;
+        line-height: 1;
+        color: #0a0a10;
+      }
+      .win-tab__space--work {
+        background: var(--teal);
+      }
+      .win-tab__space--personal {
+        background: var(--blue);
+      }
+      /* 当前账号空间胶囊 */
+      .win-space {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11px;
+      }
+      .win-space__dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        flex: 0 0 auto;
+      }
+      .win-space__dot--work {
+        background: var(--teal);
+      }
+      .win-tab__favicon {
+        width: 15px;
+        height: 15px;
+        border-radius: 4px;
+        flex: 0 0 auto;
+        background: linear-gradient(140deg, var(--blue), var(--accent));
+      }      .win-tab__favicon--alt {
+        background: linear-gradient(140deg, var(--teal), var(--blue));
+      }
+      .win-tab__label {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .win-tab__close {
+        width: 17px;
+        height: 17px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--dim);
+        font-size: 11px;
+        line-height: 1;
+        flex: 0 0 auto;
+        opacity: 0;
+        transition: opacity 0.12s;
+      }
+      .win-tab:hover .win-tab__close,
+      .win-tab.is-active .win-tab__close {
+        opacity: 1;
+      }
+      .win-tab__close:hover {
+        background: var(--line-strong);
+        color: var(--text);
+      }
+      .win-tab-new {
+        width: 26px;
+        height: 26px;
+        margin: 0 0 4px 4px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--muted);
+        font-size: 16px;
+        flex: 0 0 auto;
+      }
+      .win-tab-new:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      /* 右侧空白区：窗口拖拽手柄（Chrome 也是这条） */
+      .win-chrome__drag {
+        flex: 1 1 auto;
+        min-width: 24px;
+        align-self: stretch;
+      }
+
+      /* ===== 区块: 工具栏与地址栏 · .win-toolbar =====
+         Chrome 布局：← → ⟳ / 胶囊地址栏（星标在地址栏右内侧）/ 右侧扩展、AI、头像、⋮ 菜单 */
+      .win-toolbar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        height: 40px;
+        padding: 0 8px;
+        flex: 0 0 auto;
+        background: var(--toolbar);
+        border-bottom: 1px solid var(--line);
+      }
+      .win-nav {
+        display: flex;
+        gap: 0;
+        flex: 0 0 auto;
+      }
+      .win-nav__btn {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .win-nav__btn:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .win-nav__btn.is-disabled {
+        opacity: 0.3;
+        pointer-events: none;
+      }
+      /* 胶囊地址栏 */
+      .win-addr {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 30px;
+        margin: 0 6px;
+        padding: 0 6px 0 12px;
+        border-radius: 99px;
+        background: var(--omnibox);
+        border: 1px solid transparent;
+      }
+      .win-addr:hover {
+        border-color: var(--line-strong);
+      }
+      .win-addr:focus-within {
+        background: var(--win-3);
+        border-color: rgba(255, 143, 60, 0.55);
+        box-shadow: 0 0 0 2px rgba(255, 143, 60, 0.16);
+      }
+      .win-addr__lock {
+        color: var(--muted);
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        font-size: 11px;
+      }
+      .win-addr__text {
+        flex: 1 1 auto;
+        min-width: 0;
+        font-size: 12px;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .win-addr__text .dim {
+        color: var(--dim);
+      }
+      .win-addr__badge {
+        font-size: 10px;
+        padding: 1px 7px;
+        border-radius: 99px;
+        background: rgba(47, 208, 180, 0.14);
+        color: var(--teal);
+        border: 1px solid rgba(47, 208, 180, 0.28);
+        flex: 0 0 auto;
+      }
+      /* 星标在地址栏右内侧（Chrome 位置） */
+      .win-addr__star {
+        width: 22px;
+        height: 22px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--dim);
+        font-size: 12px;
+        flex: 0 0 auto;
+      }
+      .win-addr__star:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .win-addr__star.is-on {
+        color: var(--amber);
+      }
+      .win-actions {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        flex: 0 0 auto;
+        position: relative;
+      }
+      .win-action {
+        width: 30px;
+        height: 30px;
+        display: grid;
+        place-items: center;
+        border-radius: 50%;
+        color: var(--muted);
+        font-size: 13px;
+        flex: 0 0 auto;
+      }
+      .win-action:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      /* AI 入口：Chrome 侧边栏按钮的位置（地址栏右侧、扩展之后） */
+      .win-action--ai {
+        width: auto;
+        padding: 0 10px;
+        gap: 6px;
+        display: flex;
+        align-items: center;
+        border-radius: 99px;
+        font-size: 11.5px;
+        color: var(--accent);
+        background: rgba(255, 143, 60, 0.14);
+        border: 1px solid rgba(255, 143, 60, 0.34);
+      }
+      .win-action--ai:hover {
+        background: rgba(255, 143, 60, 0.22);
+        color: var(--accent);
+      }
+      .win-action--ai.is-on {
+        background: var(--accent);
+        color: var(--on-tone);
+        border-color: transparent;
+      }
+      /* 头像（Chrome 的配置文件按钮） */
+      .win-avatar {
+        width: 24px;
+        height: 24px;
+        margin: 0 4px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        font-size: 10.5px;
+        font-weight: 700;
+        color: #2a1403;
+        background: radial-gradient(circle at 32% 28%, #ffc46b, #ff8f3c 62%, #e8621f);
+        flex: 0 0 auto;
+      }
+
+      /* ===== 区块: ⋮ 主菜单 · .chrome-menu ===== */
+      .chrome-menu {
+        position: absolute;
+        top: 36px;
+        right: 0;
+        z-index: 30;
+        width: 258px;
+        padding: 6px;
+        border-radius: 11px;
+        background: var(--win-3);
+        border: 1px solid var(--line-strong);
+        box-shadow: 0 22px 48px -16px rgba(0, 0, 0, 0.7), 0 2px 0 rgba(255, 255, 255, 0.04) inset;
+        display: none;
+      }
+      .chrome-menu.is-open {
+        display: block;
+      }
+      .chrome-menu__item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 10px;
+        border-radius: 7px;
+        font-size: 12px;
+        color: var(--muted);
+        text-align: left;
+      }
+      .chrome-menu__item:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .chrome-menu__item span {
+        flex: 1 1 auto;
+      }
+      .chrome-menu__item kbd {
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+      }
+      .chrome-menu__item.is-primary {
+        color: var(--text);
+      }
+      .chrome-menu__sep {
+        height: 1px;
+        margin: 5px 6px;
+        background: var(--line);
+      }
+      .chrome-menu__foot {
+        padding: 4px 10px 6px;
+        font-size: 10px;
+        color: var(--dim);
+        font-family: var(--mono);
+      }
+
+      /* ===== 区块: 窗口主体 · .win-body ===== */
+      .win-body {
+        display: flex;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+
+      /* ===== 区块: 网页视口占位 · .page-area ===== */
+      .page-area {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        background: #f7f8fb;
+        overflow: hidden;
+      }
+      .page-area__tag {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        z-index: 3;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 8px;
+        border-radius: 6px;
+        font-size: 10px;
+        font-family: var(--mono);
+        color: #fff;
+        background: rgba(11, 11, 18, 0.72);
+        backdrop-filter: blur(6px);
+        pointer-events: none;
+      }
+      .page-area__tag i {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--teal);
+        box-shadow: 0 0 8px var(--teal);
+      }
+      .page-mock {
+        height: 100%;
+        overflow: hidden;
+        color: #1a1a22;
+        font-size: 13px;
+        line-height: 1.55;
+      }
+      .page-mock__bar {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 14px 26px;
+        border-bottom: 1px solid #e6e8ef;
+        background: #fff;
+      }
+      .page-mock__logo {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 700;
+        font-size: 15px;
+        letter-spacing: -0.01em;
+        color: #3b2fd0;
+      }
+      .page-mock__logo span {
+        width: 20px;
+        height: 20px;
+        border-radius: 6px;
+        background: linear-gradient(140deg, #6a55f0, #2f8ef0);
+        display: grid;
+        place-items: center;
+        color: #fff;
+        font-size: 11px;
+      }
+      .page-mock__search {
+        position: relative;
+        flex: 1 1 auto;
+        max-width: 520px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 99px;
+        background: #fff;
+        border: 1px solid #dfe2ea;
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+      }
+      .page-mock__search.is-target {
+        border-color: #2fd0b4;
+        box-shadow: 0 0 0 3px rgba(47, 208, 180, 0.28), 0 0 24px rgba(47, 208, 180, 0.28);
+      }
+      .page-mock__search-text {
+        font-size: 12.5px;
+        color: #333;
+      }
+      .page-mock__caret {
+        width: 1.5px;
+        height: 14px;
+        background: #2fd0b4;
+        animation: caret 1s steps(2) infinite;
+      }
+      @keyframes caret {
+        50% {
+          opacity: 0;
+        }
+      }
+      .page-mock__ref {
+        position: absolute;
+        right: 2px;
+        top: -11px;
+        font-family: var(--mono);
+        font-size: 9px;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: #0b0b12;
+        color: #7ef2dc;
+        white-space: nowrap;
+      }
+      .page-mock__body {
+        padding: 18px 26px 26px;
+        display: flex;
+        gap: 26px;
+      }
+      .page-mock__main {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .page-mock__tabs {
+        display: flex;
+        gap: 18px;
+        font-size: 12px;
+        color: #6b7280;
+        border-bottom: 1px solid #e6e8ef;
+        padding-bottom: 8px;
+        margin-bottom: 14px;
+      }
+      .page-mock__tabs b {
+        color: #3b2fd0;
+        font-weight: 600;
+        box-shadow: 0 9px 0 -8px #3b2fd0;
+      }
+      .page-mock__result {
+        margin-bottom: 20px;
+        max-width: 620px;
+      }
+      .page-mock__result.is-picked {
+        position: relative;
+        border-radius: 8px;
+        outline: 2px dashed rgba(255, 143, 60, 0.55);
+        outline-offset: 6px;
+      }
+      .page-mock__url {
+        font-size: 11.5px;
+        color: #4b7f52;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .page-mock__url span {
+        width: 13px;
+        height: 13px;
+        border-radius: 50%;
+        background: #e8ebf2;
+      }
+      .page-mock__title {
+        color: #1a0dab;
+        font-size: 15px;
+        font-weight: 500;
+        margin: 2px 0 3px;
+      }
+      .page-mock__snippet {
+        color: #4b5563;
+        font-size: 12.5px;
+      }
+      .page-mock__snippet em {
+        color: #111827;
+        font-style: normal;
+        font-weight: 600;
+      }
+      .page-mock__aside {
+        flex: 0 0 210px;
+        border-radius: 10px;
+        border: 1px solid #e6e8ef;
+        background: #fff;
+        padding: 12px;
+        height: fit-content;
+      }
+      .page-mock__aside h5 {
+        margin: 0 0 8px;
+        font-size: 12px;
+        color: #111827;
+      }
+      .page-mock__aside p {
+        margin: 0 0 8px;
+        font-size: 11.5px;
+        color: #6b7280;
+      }
+      .page-mock__aside div {
+        height: 5px;
+        border-radius: 99px;
+        background: #eef0f6;
+        margin-bottom: 6px;
+      }
+      .page-mock__aside div:nth-child(2n) {
+        width: 72%;
+      }
+      .page-mock__loading {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 11px;
+        color: #6b7280;
+        margin-top: 4px;
+      }
+      .page-mock__spinner {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(47, 208, 180, 0.3);
+        border-top-color: #2fd0b4;
+        animation: spin 0.8s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* ===== 区块: AI 侧栏 · .ai-panel =====
+         主流桌面 Agent 的三段式：精简会话头 / 可滚动的回合流 / 常驻输入区。
+         内容一律左对齐的时间线，用户消息右对齐；不再用「步骤卡片」把整轮包起来。 */
+      .ai-panel {
+        position: relative;
+        flex: 0 0 452px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        border-left: 1px solid var(--line);
+        background: var(--win-2);
+      }
+      .ai-panel.is-collapsed,
+      .win-body.is-collapsed .ai-panel {
+        display: none;
+      }
+      /* 面板左缘拖拽条（原型仅作视觉提示） */
+      .ai-panel__resize {
+        position: absolute;
+        left: -3px;
+        top: 0;
+        bottom: 0;
+        width: 6px;
+        cursor: col-resize;
+        z-index: 2;
+      }
+      .ai-panel__resize::after {
+        content: '';
+        position: absolute;
+        left: 2px;
+        top: 50%;
+        width: 2px;
+        height: 36px;
+        margin-top: -18px;
+        border-radius: 2px;
+        background: var(--line-strong);
+        opacity: 0;
+        transition: opacity 0.15s;
+      }
+      .ai-panel:hover .ai-panel__resize::after {
+        opacity: 0.7;
+      }
+
+      /* 区块: 会话头 · .ai-head */
+      .ai-head {
+        flex: 0 0 auto;
+        padding: 9px 12px 9px 14px;
+        border-bottom: 1px solid var(--line);
+        background: linear-gradient(180deg, var(--win-3), var(--win-2));
+      }
+      .ai-head__top {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .ai-head__title {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .ai-head__name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.3;
+        white-space: nowrap;
+      }
+      .ai-head__name span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ai-head__caret {
+        flex: 0 0 auto;
+        font-size: 8px;
+        color: var(--dim);
+      }
+      .ai-head__sub {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10.5px;
+        color: var(--dim);
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .ai-head__sub i {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--accent);
+        flex: 0 0 auto;
+        animation: breathe 1.8s ease-in-out infinite;
+      }
+      @keyframes breathe {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.35;
+        }
+      }
+      .ai-head__tools {
+        display: flex;
+        gap: 1px;
+        flex: 0 0 auto;
+      }
+      .ai-icon-btn {
+        width: 27px;
+        height: 27px;
+        display: grid;
+        place-items: center;
+        border-radius: 7px;
+        color: var(--muted);
+      }
+      .ai-icon-btn:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .ai-icon-btn svg {
+        width: 14px;
+        height: 14px;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        fill: none;
+      }
+
+      /* 区块: 会话流 · .ai-thread */
+      .ai-thread {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overflow-x: hidden;
+        padding: 14px 14px 4px;
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        scroll-behavior: smooth;
+        -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 18px);
+        mask-image: linear-gradient(180deg, transparent 0, #000 18px);
+      }
+      .ai-day {
+        align-self: center;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 9.5px;
+        letter-spacing: 0.06em;
+        color: var(--dim);
+      }
+      .ai-day::before,
+      .ai-day::after {
+        content: '';
+        width: 26px;
+        height: 1px;
+        background: var(--line);
+      }
+
+      /* 用户消息：右对齐、无头像 */
+      .ai-user {
+        flex: 0 0 auto;
+        align-self: flex-end;
+        max-width: 88%;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        gap: 4px;
+      }
+      .ai-user__bubble {
+        padding: 8px 12px;
+        border-radius: 12px 12px 4px 12px;
+        background: rgba(255, 143, 60, 0.1);
+        border: 1px solid rgba(255, 143, 60, 0.22);
+        font-size: 12.5px;
+        line-height: 1.62;
+        color: var(--text);
+      }
+      html[data-theme='light'] .ai-user__bubble {
+        background: rgba(232, 98, 31, 0.08);
+        border-color: rgba(232, 98, 31, 0.18);
+      }
+      .ai-user__meta {
+        font-size: 9.5px;
+        color: var(--dim);
+        padding-right: 3px;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+
+      /* 助手回合：左侧头像 + 竖向导轨，内容全部落在导轨右侧 */
+      .ai-turn {
+        flex: 0 0 auto;
+        display: grid;
+        grid-template-columns: 24px minmax(0, 1fr);
+        column-gap: 10px;
+        align-items: stretch;
+      }
+      .ai-turn__rail {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+      }
+      .ai-turn__avatar {
+        width: 24px;
+        height: 24px;
+        flex: 0 0 auto;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        font-size: 10px;
+        font-weight: 700;
+        color: #2a1403;
+        background: radial-gradient(circle at 32% 28%, #ffc46b, #ff8f3c 62%, #e8621f);
+        box-shadow: 0 0 0 1px rgba(255, 143, 60, 0.25);
+      }
+      .ai-turn__line {
+        width: 1px;
+        flex: 1 1 auto;
+        min-height: 12px;
+        background: linear-gradient(180deg, var(--line-strong), transparent 88%);
+      }
+      .ai-turn__body {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        padding-bottom: 2px;
+      }
+      .ai-turn__head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10px;
+        color: var(--dim);
+        line-height: 1.3;
+      }
+      .ai-turn__head b {
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .ai-turn__head .ai-tag {
+        font-size: 9px;
+        color: var(--muted);
+        border: 1px solid var(--line);
+        border-radius: 4px;
+        padding: 0 4px;
+        line-height: 1.55;
+        background: var(--card);
+      }
+
+      /* 区块: 思考折叠 · .ai-think */
+      .ai-think {
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.025);
+        overflow: hidden;
+      }
+      html[data-theme='light'] .ai-think {
+        background: rgba(17, 17, 19, 0.025);
+      }
+      .ai-think__head {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 10px;
+        font-size: 11px;
+        color: var(--muted);
+        text-align: left;
+      }
+      .ai-think__head:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .ai-think__spark {
+        width: 13px;
+        height: 13px;
+        flex: 0 0 auto;
+        color: var(--amber);
+      }
+      .ai-think__spark svg {
+        width: 13px;
+        height: 13px;
+        fill: currentColor;
+      }
+      .ai-think__stat {
+        font-family: var(--mono);
+        font-size: 9.5px;
+        color: var(--dim);
+      }
+      .ai-think__chev,
+      .ai-ev__chev,
+      .ai-task__chev,
+      .ai-plan__chev {
+        width: 12px;
+        height: 12px;
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        color: var(--dim);
+        transition: transform 0.18s var(--ease);
+      }
+      .ai-think__chev {
+        margin-left: auto;
+      }
+      .ai-ev__chev,
+      .ai-task__chev,
+      .ai-plan__chev {
+        margin-left: 4px;
+      }
+      .ai-think__chev svg,
+      .ai-ev__chev svg,
+      .ai-task__chev svg,
+      .ai-plan__chev svg {
+        width: 10px;
+        height: 10px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+      }
+      .ai-think.is-open .ai-think__chev,
+      .ai-ev.is-open .ai-ev__chev,
+      .ai-task.is-open .ai-task__chev,
+      .ai-plan:not(.is-folded) .ai-plan__chev {
+        transform: rotate(180deg);
+      }
+      .ai-think__body {
+        display: none;
+        padding: 0 11px 9px;
+        font-size: 11px;
+        line-height: 1.7;
+        color: var(--muted);
+      }
+      .ai-think.is-open .ai-think__body {
+        display: block;
+      }
+      .ai-think__body p {
+        margin: 0 0 4px;
+      }
+      .ai-think__body p:last-child {
+        margin-bottom: 0;
+      }
+
+      /* 区块: 计划卡 · .ai-plan
+         plan 工具的唯一渲染形态：标题 + 进度 + 待办清单。 */
+      .ai-plan {
+        position: relative;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        overflow: hidden;
+      }
+      .ai-plan::before {
+        content: '';
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        width: 2px;
+        background: linear-gradient(180deg, var(--accent), rgba(255, 143, 60, 0.25));
+      }
+      .ai-plan__head {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        width: 100%;
+        padding: 8px 10px 7px 11px;
+        text-align: left;
+      }
+      .ai-plan__head:hover {
+        background: var(--hover);
+      }
+      .ai-plan__ico {
+        width: 14px;
+        height: 14px;
+        flex: 0 0 auto;
+        color: var(--accent);
+      }
+      .ai-plan__ico svg {
+        width: 14px;
+        height: 14px;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        fill: none;
+      }
+      .ai-plan__title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text);
+      }
+      .ai-plan__count {
+        font-family: var(--mono);
+        font-size: 9.5px;
+        color: var(--muted);
+        padding: 0 5px;
+        border-radius: 4px;
+        background: var(--card-2);
+        line-height: 1.6;
+      }
+      .ai-plan__bar {
+        flex: 0 1 92px;
+        height: 4px;
+        margin-left: auto;
+        border-radius: 2px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+      }
+      html[data-theme='light'] .ai-plan__bar {
+        background: rgba(17, 17, 19, 0.1);
+      }
+      .ai-plan__bar i {
+        display: block;
+        height: 100%;
+        width: 57%;
+        border-radius: 2px;
+        background: var(--teal);
+        transition: width 0.4s var(--ease);
+      }
+      .ai-plan__list {
+        margin: 0;
+        padding: 1px 11px 8px;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+      }
+      .ai-plan.is-folded .ai-plan__list {
+        display: none;
+      }
+      .ai-plan__item {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+        padding: 3px 0;
+        font-size: 11.5px;
+        line-height: 1.5;
+      }
+      .ai-plan__mark {
+        width: 14px;
+        height: 14px;
+        flex: 0 0 auto;
+        margin-top: 1px;
+        border-radius: 50%;
+        border: 1px solid var(--line-strong);
+        display: grid;
+        place-items: center;
+        font-size: 8px;
+        color: var(--dim);
+      }
+      .ai-plan__mark svg {
+        width: 8px;
+        height: 8px;
+        stroke: currentColor;
+        stroke-width: 2;
+        fill: none;
+      }
+      .ai-plan__item.is-done .ai-plan__mark {
+        color: var(--teal);
+        border-color: rgba(47, 208, 180, 0.4);
+        background: rgba(47, 208, 180, 0.12);
+      }
+      .ai-plan__item.is-live .ai-plan__mark {
+        color: var(--accent);
+        border-color: rgba(255, 143, 60, 0.5);
+        background: rgba(255, 143, 60, 0.14);
+      }
+      .ai-plan__item.is-live .ai-plan__mark::after {
+        content: '';
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 143, 60, 0.35);
+        border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+      }
+      .ai-plan__txt {
+        color: var(--muted);
+      }
+      .ai-plan__item.is-done .ai-plan__txt {
+        color: var(--muted);
+        text-decoration: line-through;
+        text-decoration-color: rgba(47, 208, 180, 0.28);
+        text-decoration-thickness: 1px;
+      }
+      .ai-plan__item.is-live .ai-plan__txt {
+        color: var(--text);
+        font-weight: 500;
+      }
+      .ai-plan__hint {
+        margin-left: 3px;
+        font-size: 9.5px;
+        color: var(--dim);
+        text-decoration: none;
+      }
+
+      /* 区块: 执行时间线 · .ai-tl
+         一条竖轴 + 事件行，不再给每一步套卡片。 */
+      .ai-tl {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        padding: 1px 0;
+      }
+      .ai-tl::before {
+        content: '';
+        position: absolute;
+        left: 9px;
+        top: 8px;
+        bottom: 10px;
+        width: 1px;
+        background: rgba(255, 255, 255, 0.2);
+      }
+      html[data-theme='light'] .ai-tl::before {
+        background: rgba(17, 17, 19, 0.1);
+      }
+      .ai-ev {
+        position: relative;
+        display: flex;
+        align-items: flex-start;
+        gap: 7px;
+      }
+      .ai-ev__node {
+        position: relative;
+        z-index: 1;
+        width: 19px;
+        height: 19px;
+        flex: 0 0 auto;
+        margin-top: 3px;
+        border-radius: 50%;
+        border: 1px solid var(--line-strong);
+        background: var(--win-2);
+        display: grid;
+        place-items: center;
+        color: var(--dim);
+        font-size: 8px;
+        transition: color 0.2s, border-color 0.2s, background 0.2s;
+      }
+      .ai-ev__node svg {
+        width: 9px;
+        height: 9px;
+        stroke: currentColor;
+        stroke-width: 1.9;
+        fill: none;
+      }
+      .ai-ev.is-done .ai-ev__node {
+        color: var(--teal);
+        border-color: rgba(47, 208, 180, 0.35);
+        background: rgba(47, 208, 180, 0.1);
+      }
+      .ai-ev.is-live .ai-ev__node {
+        border-color: rgba(255, 143, 60, 0.45);
+        background: rgba(255, 143, 60, 0.1);
+        color: var(--accent);
+      }
+      .ai-ev.is-live .ai-ev__node svg {
+        display: none;
+      }
+      .ai-ev.is-live .ai-ev__node::after {
+        content: '';
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 143, 60, 0.35);
+        border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+      }
+      .ai-ev__body {
+        flex: 1 1 auto;
+        min-width: 0;
+        border-radius: 7px;
+      }
+      .ai-ev__head {
+        width: 100%;
+        min-height: 25px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 3px 6px 3px 2px;
+        text-align: left;
+        border-radius: 7px;
+      }
+      .ai-ev__head:hover {
+        background: var(--hover);
+      }
+      .ai-ev__name {
+        font-size: 11.5px;
+        font-weight: 550;
+        color: var(--text);
+        white-space: nowrap;
+      }
+      .ai-ev__arg {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+      }
+      .ai-ev__meta {
+        flex: 0 0 auto;
+        margin-left: auto;
+        padding-left: 6px;
+        font-family: var(--mono);
+        font-size: 9.5px;
+        color: var(--dim);
+      }
+      .ai-ev.is-live .ai-ev__meta {
+        color: var(--accent);
+      }
+      .ai-ev__detail {
+        display: none;
+        padding: 0 7px 6px 2px;
+      }
+      .ai-ev.is-open .ai-ev__detail {
+        display: block;
+      }
+      .ai-ev__kv {
+        display: grid;
+        grid-template-columns: 34px minmax(0, 1fr);
+        gap: 5px;
+        padding: 3px 0;
+        border-top: 1px dashed var(--line);
+      }
+      .ai-ev__k {
+        font-size: 9px;
+        color: var(--dim);
+        padding-top: 2px;
+        letter-spacing: 0.02em;
+      }
+      .ai-ev__v {
+        font-family: var(--mono);
+        font-size: 10px;
+        line-height: 1.62;
+        color: var(--muted);
+        word-break: break-word;
+      }
+      .ai-ev__v.is-ok {
+        color: var(--teal);
+      }
+
+      /* 区块: 子 agent 任务 · .ai-task
+         task 工具的渲染：独立卡片 + 嵌套时间线，层级一眼可辨。 */
+      .ai-task {
+        border-radius: 10px;
+        border: 1px solid rgba(91, 157, 255, 0.26);
+        background: linear-gradient(180deg, rgba(91, 157, 255, 0.075), rgba(91, 157, 255, 0.015));
+        overflow: hidden;
+      }
+      html[data-theme='light'] .ai-task {
+        background: linear-gradient(180deg, rgba(47, 111, 224, 0.07), rgba(47, 111, 224, 0.015));
+        border-color: rgba(47, 111, 224, 0.2);
+      }
+      .ai-task__head {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 9px;
+        text-align: left;
+      }
+      .ai-task__head:hover {
+        background: var(--hover);
+      }
+      .ai-task__branch {
+        width: 13px;
+        height: 13px;
+        flex: 0 0 auto;
+        color: var(--blue);
+      }
+      .ai-task__branch svg {
+        width: 13px;
+        height: 13px;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        fill: none;
+      }
+      .ai-task__badge {
+        flex: 0 0 auto;
+        font-size: 9px;
+        line-height: 1.6;
+        padding: 0 4px;
+        border-radius: 4px;
+        color: var(--blue);
+        border: 1px solid rgba(91, 157, 255, 0.3);
+        background: rgba(91, 157, 255, 0.12);
+      }
+      html[data-theme='light'] .ai-task__badge {
+        color: #2f6fe0;
+        border-color: rgba(47, 111, 224, 0.24);
+        background: rgba(47, 111, 224, 0.1);
+      }
+      .ai-task__name {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text);
+        white-space: nowrap;
+      }
+      .ai-task__stat {
+        margin-left: auto;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding-left: 6px;
+        font-size: 9.5px;
+        color: var(--dim);
+        white-space: nowrap;
+      }
+      .ai-task__stat.is-live {
+        color: var(--accent);
+      }
+      .ai-task__body {
+        display: none;
+        padding: 0 10px 8px;
+        border-top: 1px dashed var(--line);
+      }
+      .ai-task.is-open .ai-task__body {
+        display: block;
+      }
+      .ai-task__prompt {
+        margin: 8px 0 6px;
+        padding: 0 0 0 8px;
+        border-left: 2px solid rgba(91, 157, 255, 0.35);
+        font-size: 10.5px;
+        line-height: 1.6;
+        color: var(--muted);
+      }
+      .ai-task__prompt b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .ai-tl--nested {
+        padding: 0;
+      }
+      .ai-tl--nested::before {
+        left: 7px;
+        top: 6px;
+        bottom: 8px;
+        background: rgba(91, 157, 255, 0.38);
+      }
+      .ai-tl--nested .ai-ev {
+        gap: 6px;
+      }
+      .ai-tl--nested .ai-ev__node {
+        width: 15px;
+        height: 15px;
+        margin-top: 3px;
+      }
+      .ai-tl--nested .ai-ev__node svg {
+        width: 7px;
+        height: 7px;
+      }
+      .ai-tl--nested .ai-ev__name {
+        font-size: 10.5px;
+        font-weight: 500;
+      }
+      .ai-tl--nested .ai-ev__head {
+        min-height: 21px;
+      }
+      .ai-task__foot {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 6px;
+        padding-top: 6px;
+        border-top: 1px dashed var(--line);
+        font-size: 9.5px;
+        color: var(--dim);
+      }
+      .ai-task__foot b {
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      /* 区块: Markdown 正文 · .ai-md */
+      .ai-md {
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+        font-size: 12.5px;
+        line-height: 1.72;
+        color: var(--text);
+        min-width: 0;
+      }
+      .ai-md__h {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.4;
+        margin: 1px 0 -1px;
+      }
+      .ai-md__h span {
+        font-size: 9px;
+        font-weight: 500;
+        color: var(--teal);
+        border: 1px solid rgba(47, 208, 180, 0.3);
+        background: rgba(47, 208, 180, 0.1);
+        border-radius: 99px;
+        padding: 0 6px;
+        line-height: 1.7;
+      }
+      .ai-md p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .ai-md p b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .ai-md ol,
+      .ai-md ul {
+        margin: 0;
+        padding-left: 17px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        color: var(--muted);
+      }
+      .ai-md li::marker {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 11px;
+      }
+      .ai-md li b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .ai-md code {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        padding: 0.5px 4px;
+        border-radius: 4px;
+        background: var(--card-2);
+        color: var(--muted);
+      }
+      .ai-md__quote {
+        margin: 0;
+        padding: 7px 10px;
+        border-radius: 0 7px 7px 0;
+        border-left: 2px solid rgba(255, 143, 60, 0.45);
+        background: rgba(255, 143, 60, 0.07);
+        font-size: 11px;
+        line-height: 1.65;
+        color: var(--muted);
+      }
+      .ai-md__quote b {
+        color: var(--text);
+        font-weight: 600;
+      }
+
+      /* 表格：外框圆角 + 内部分隔线 */
+      .ai-md__tablewrap {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--win-3);
+      }
+      .ai-md__table {
+        width: 100%;
+        border-collapse: collapse;
+        table-layout: fixed;
+        font-size: 11px;
+      }
+      .ai-md__table th {
+        text-align: left;
+        font-weight: 500;
+        font-size: 9.5px;
+        letter-spacing: 0.02em;
+        color: var(--dim);
+        padding: 5px 9px;
+        background: var(--card);
+        border-bottom: 1px solid var(--line);
+        white-space: nowrap;
+      }
+      .ai-md__table td {
+        padding: 6px 9px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        vertical-align: top;
+        line-height: 1.55;
+      }
+      .ai-md__table tr:last-child td {
+        border-bottom: 0;
+      }
+      .ai-md__table td b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .ai-md__table td:first-child {
+        color: var(--dim);
+        font-family: var(--mono);
+        font-size: 10px;
+        width: 22px;
+        white-space: nowrap;
+      }
+      .ai-md__table .ai-vram {
+        color: var(--teal);
+        font-family: var(--mono);
+        font-size: 10px;
+        white-space: nowrap;
+      }
+
+      /* 代码块：语言条 + 复制 */
+      .ai-code {
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        overflow: hidden;
+        background: var(--win-4);
+      }
+      html[data-theme='light'] .ai-code {
+        background: #f6f4fb;
+      }
+      .ai-code__bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 7px 4px 9px;
+        border-bottom: 1px solid var(--line);
+        font-family: var(--mono);
+        font-size: 9px;
+        color: var(--dim);
+        background: rgba(255, 255, 255, 0.025);
+      }
+      .ai-code__lang {
+        color: var(--muted);
+        letter-spacing: 0.03em;
+      }
+      .ai-copy {
+        margin-left: auto;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 9px;
+        color: var(--dim);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+      .ai-copy:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .ai-copy svg {
+        width: 10px;
+        height: 10px;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        fill: none;
+      }
+      .ai-code pre {
+        margin: 0;
+        padding: 8px 10px;
+        overflow-x: auto;
+        font-family: var(--mono);
+        font-size: 10.5px;
+        line-height: 1.7;
+        color: var(--muted);
+      }
+      .ai-code .k {
+        color: #ffb27a;
+      }
+      .ai-code .s {
+        color: #8fd6c4;
+      }
+      html[data-theme='light'] .ai-code .k {
+        color: #b5530f;
+      }
+      html[data-theme='light'] .ai-code .s {
+        color: #0b7c66;
+      }
+
+      /* 来源 chips */
+      .ai-src {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        font-size: 9.5px;
+        color: var(--dim);
+      }
+      .ai-src__chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 6px;
+        border-radius: 5px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--muted);
+        font-size: 9.5px;
+        max-width: 150px;
+      }
+      .ai-src__chip:hover {
+        border-color: var(--line-strong);
+        color: var(--text);
+      }
+      .ai-src__n {
+        font-family: var(--mono);
+        color: var(--dim);
+      }
+      .ai-src__chip span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      /* 流式光标 + 继续执行 */
+      .ai-md__stream {
+        display: inline-block;
+        width: 6px;
+        height: 12px;
+        margin-left: 2px;
+        vertical-align: -2px;
+        border-radius: 2px;
+        background: var(--accent);
+        animation: caret 1s steps(2, start) infinite;
+      }
+      @keyframes caret {
+        50% {
+          opacity: 0;
+        }
+      }
+      .ai-run-tail {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 10.5px;
+        color: var(--dim);
+        padding: 2px 0 6px;
+      }
+      .ai-run-tail__spin {
+        width: 9px;
+        height: 9px;
+        flex: 0 0 auto;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 143, 60, 0.3);
+        border-top-color: var(--accent);
+        animation: spin 0.8s linear infinite;
+      }
+      .ai-run-tail b {
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      /* 回合底部操作条 */
+      .ai-turn__foot {
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        padding-top: 2px;
+        margin-top: 1px;
+        border-top: 1px dashed var(--line);
+      }
+      .ai-act {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 3px 6px;
+        border-radius: 5px;
+        font-size: 9.5px;
+        color: var(--dim);
+      }
+      .ai-act:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .ai-act svg {
+        width: 11px;
+        height: 11px;
+        stroke: currentColor;
+        stroke-width: 1.5;
+        fill: none;
+      }
+      .ai-turn__tokens {
+        margin-left: auto;
+        font-family: var(--mono);
+        font-size: 9px;
+        color: var(--dim);
+      }
+
+      /* 区块: 输入区 · .ai-compose */
+      .ai-compose {
+        flex: 0 0 auto;
+        padding: 9px 12px 9px;
+        border-top: 1px solid var(--line);
+        background: linear-gradient(180deg, var(--win-2), var(--win-3));
+      }
+      /* 上下文胶囊：工作目录 / 当前标签 / 技能 */
+      .ai-ctxbar {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 4px;
+        margin-bottom: 6px;
+      }
+      .ai-ctxchip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        max-width: 200px;
+        height: 20px;
+        padding: 0 3px 0 6px;
+        border-radius: 5px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--muted);
+        font-size: 10px;
+        line-height: 1;
+      }
+      .ai-ctxchip__ico {
+        flex: 0 0 auto;
+        font-size: 9px;
+        opacity: 0.8;
+      }
+      .ai-ctxchip__txt {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ai-ctxchip__x {
+        flex: 0 0 auto;
+        width: 13px;
+        height: 13px;
+        display: grid;
+        place-items: center;
+        border-radius: 3px;
+        font-size: 9px;
+        color: var(--dim);
+      }
+      .ai-ctxchip__x:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .ai-ctxchip--dir {
+        color: var(--teal);
+        border-color: rgba(47, 208, 180, 0.28);
+        background: rgba(47, 208, 180, 0.08);
+      }
+      .ai-ctxchip--tab {
+        color: var(--blue);
+        border-color: rgba(91, 157, 255, 0.28);
+        background: rgba(91, 157, 255, 0.08);
+      }
+      .ai-ctxchip--skill {
+        color: var(--amber);
+        border-color: rgba(242, 193, 78, 0.3);
+        background: rgba(242, 193, 78, 0.09);
+      }
+
+      .ai-compose__box {
+        border-radius: 11px;
+        border: 1px solid var(--line-strong);
+        background: var(--win-3);
+        padding: 7px 8px 6px;
+        transition: border-color 0.18s, box-shadow 0.18s;
+      }
+      .ai-compose__box:focus-within {
+        border-color: rgba(255, 143, 60, 0.45);
+        box-shadow: 0 0 0 3px rgba(255, 143, 60, 0.1);
+      }
+      .ai-compose__input {
+        display: block;
+        width: 100%;
+        border: 0;
+        outline: 0;
+        background: none;
+        resize: none;
+        font-size: 12.5px;
+        line-height: 1.6;
+        color: var(--text);
+        min-height: 20px;
+        max-height: 96px;
+        font-family: inherit;
+        padding: 1px 2px;
+      }
+      .ai-compose__input::placeholder {
+        color: var(--dim);
+      }
+      .ai-compose__bar {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        margin-top: 5px;
+      }
+      .ai-tool-btn {
+        width: 24px;
+        height: 24px;
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        border-radius: 6px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .ai-tool-btn:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .ai-tool-btn svg {
+        width: 13px;
+        height: 13px;
+        stroke: currentColor;
+        stroke-width: 1.6;
+        fill: none;
+      }
+      .ai-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 6px;
+        border: 1px solid var(--line);
+        background: var(--card);
+        color: var(--muted);
+        font-size: 10px;
+        white-space: nowrap;
+        max-width: 118px;
+      }
+      .ai-pill:hover {
+        border-color: var(--line-strong);
+        color: var(--text);
+      }
+      .ai-pill__dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--amber);
+        flex: 0 0 auto;
+      }
+      .ai-pill__txt {
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .ai-pill__caret {
+        flex: 0 0 auto;
+        font-size: 8px;
+        opacity: 0.65;
+      }
+      .ai-tokens {
+        margin-left: auto;
+        font-family: var(--mono);
+        font-size: 9px;
+        color: var(--dim);
+        white-space: nowrap;
+      }
+      .ai-tokens b {
+        color: var(--muted);
+        font-weight: 500;
+      }
+      .ai-send {
+        width: 26px;
+        height: 26px;
+        flex: 0 0 auto;
+        border-radius: 50%;
+        background: var(--accent);
+        color: var(--on-tone);
+        display: grid;
+        place-items: center;
+        transition: filter 0.15s, background 0.15s;
+      }
+      .ai-send:hover {
+        filter: brightness(1.1);
+      }
+      .ai-send svg {
+        width: 12px;
+        height: 12px;
+        stroke: currentColor;
+        stroke-width: 2;
+        fill: none;
+      }
+      .ai-send--stop {
+        background: var(--coral);
+        color: #fff;
+      }
+      .ai-send--stop:hover {
+        filter: brightness(1.06);
+      }
+      .ai-send--stop svg {
+        width: 9px;
+        height: 9px;
+        stroke: none;
+        fill: currentColor;
+      }
+      .ai-compose__hint {
+        margin-top: 6px;
+        text-align: center;
+        font-size: 9px;
+        color: var(--dim);
+      }
+      .ai-compose__hint kbd {
+        font-family: var(--mono);
+        font-size: 8.5px;
+        padding: 0 3px;
+        border-radius: 3px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+        background: var(--card);
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .ai-head__sub i,
+        .ai-plan__item.is-live .ai-plan__mark::after,
+        .ai-run-tail__spin,
+        .ai-md__stream {
+          animation: none;
+        }
+      }
+
+      /* ===== 区块: 新标签页 · .newtab ===== */
+      .newtab {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow-y: auto;
+        padding: 26px 34px 22px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        background: radial-gradient(760px 420px at 50% -8%, rgba(255, 143, 60, 0.14), transparent 68%), var(--win);
+      }
+      .newtab__badge {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        align-self: flex-start;
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+        padding: 3px 9px;
+        border-radius: 99px;
+        border: 1px solid var(--line);
+        background: var(--card);
+      }
+      .newtab__badge i {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: var(--teal);
+      }
+      .newtab__hero {
+        width: 100%;
+        max-width: 620px;
+        text-align: center;
+        margin: 22px 0 26px;
+      }
+      .newtab__logo {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 26px;
+        font-weight: 680;
+        letter-spacing: -0.02em;
+      }
+      .newtab__logo em {
+        font-style: normal;
+        font-weight: 500;
+        color: var(--muted);
+        letter-spacing: 0.02em;
+      }
+      .newtab__logo-mark {
+        position: relative;
+        width: 26px;
+        height: 26px;
+        border-radius: 50%;
+        background: radial-gradient(circle at 32% 28%, #ffc46b, #ff8f3c 58%, #e8621f);
+        box-shadow: 0 0 26px rgba(255, 143, 60, 0.45);
+      }
+      .newtab__logo-mark::after {
+        content: '';
+        position: absolute;
+        inset: 6px;
+        border-radius: 50%;
+        border: 1.5px solid rgba(255, 255, 255, 0.6);
+      }
+      .newtab__tagline {
+        margin-top: 7px;
+        font-size: 12px;
+        color: var(--dim);
+      }
+      .newtab__search {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        height: 44px;
+        margin-top: 20px;
+        padding: 0 14px;
+        border-radius: 12px;
+        background: var(--win-3);
+        border: 1px solid var(--line-strong);
+        box-shadow: 0 18px 40px -24px rgba(0, 0, 0, 0.8);
+      }
+      .newtab__search:hover {
+        border-color: rgba(255, 143, 60, 0.45);
+      }
+      .newtab__search-icon {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .newtab__search-ph {
+        flex: 1 1 auto;
+        text-align: left;
+        color: var(--dim);
+        font-size: 13px;
+      }
+      .newtab__kbd {
+        font-family: var(--mono);
+        font-size: 10px;
+        padding: 2px 6px;
+        border-radius: 5px;
+        border: 1px solid var(--line);
+        color: var(--dim);
+        background: var(--card);
+      }
+      .newtab__engines {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 11px;
+        flex-wrap: wrap;
+        font-size: 11px;
+        color: var(--dim);
+      }
+      .newtab__engine {
+        padding: 2px 8px;
+        border-radius: 99px;
+        border: 1px solid transparent;
+      }
+      .newtab__engine:hover {
+        background: var(--hover);
+        color: var(--muted);
+      }
+      .newtab__engine.is-on {
+        color: var(--accent);
+        border-color: rgba(255, 143, 60, 0.34);
+        background: rgba(255, 143, 60, 0.1);
+      }
+      .newtab__engine-sep {
+        width: 1px;
+        height: 10px;
+        background: var(--line-strong);
+      }
+      .newtab__engine-note {
+        font-size: 10px;
+        color: var(--dim);
+      }
+
+      /* 区块: 快捷入口 · .newtab__quick */
+      .newtab__quick {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+        justify-content: center;
+        width: 100%;
+        max-width: 620px;
+      }
+      .newtab__tile {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 7px;
+        width: 78px;
+        padding: 10px 4px;
+        border-radius: 12px;
+        text-decoration: none;
+        color: var(--muted);
+        font-size: 11px;
+        transition: 0.16s var(--ease);
+      }
+      .newtab__tile:hover {
+        background: var(--card);
+        color: var(--text);
+        transform: translateY(-1px);
+      }
+      .newtab__tile-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        font-size: 15px;
+        font-weight: 600;
+        color: #fff;
+        box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.8);
+      }
+      .newtab__tile--add {
+        justify-content: center;
+      }
+      .newtab__tile-plus {
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        font-size: 16px;
+        border: 1px dashed var(--line-strong);
+        color: var(--dim);
+      }
+
+      /* 区块: 新标签页卡片列 · .newtab__cols */
+      .newtab__cols {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+        width: 100%;
+        max-width: 880px;
+        margin-top: 26px;
+      }
+      .newtab-card {
+        border-radius: 12px;
+        border: 1px solid var(--line);
+        background: var(--win-2);
+        padding: 11px 12px 8px;
+        min-width: 0;
+      }
+      .newtab-card__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text);
+        margin-bottom: 6px;
+      }
+      .newtab-card__more {
+        font-size: 10px;
+        color: var(--dim);
+        padding: 1px 5px;
+        border-radius: 5px;
+      }
+      .newtab-card__more:hover {
+        color: var(--text);
+        background: var(--hover);
+      }
+      .newtab-list {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+      }
+      .newtab-list__row {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        padding: 5px 4px;
+        border-radius: 7px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .newtab-list__row:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .newtab-list__fav {
+        width: 14px;
+        height: 14px;
+        border-radius: 4px;
+        flex: 0 0 auto;
+        display: grid;
+        place-items: center;
+        font-size: 8px;
+        color: #fff;
+      }
+      .newtab-list__text {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .newtab-list__time {
+        font-size: 10px;
+        color: var(--dim);
+        flex: 0 0 auto;
+      }
+      .newtab-status {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .newtab-status li {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 4px 4px;
+        font-size: 11px;
+      }
+      .newtab-status__k {
+        color: var(--dim);
+      }
+      .newtab-status__v {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+      }
+      .newtab-status__v.is-ok {
+        color: var(--teal);
+      }
+      .newtab__foot {
+        margin-top: 22px;
+        font-size: 10.5px;
+        color: var(--dim);
+        text-align: center;
+      }
+      .newtab__foot b {
+        color: var(--muted);
+        font-weight: 500;
+      }
+
+      /* ===== 区块: 设置页 · .settings-body ===== */
+      .settings-body {
+        display: flex;
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+      .settings-nav {
+        flex: 0 0 208px;
+        padding: 16px 10px;
+        border-right: 1px solid var(--line);
+        background: var(--win-2);
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+      }
+      .settings-nav__group {
+        font-size: 10px;
+        color: var(--dim);
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        padding: 10px 10px 5px;
+      }
+      .settings-nav__item {
+        text-align: left;
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .settings-nav__item:hover {
+        background: var(--hover);
+        color: var(--text);
+      }
+      .settings-nav__item.is-active {
+        background: var(--card-2);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .settings-nav__ver {
+        margin-top: auto;
+        padding: 10px;
+        font-size: 10px;
+        color: var(--dim);
+      }
+      .settings-providers {
+        flex: 0 0 252px;
+        border-right: 1px solid var(--line);
+        background: var(--win);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      .settings-providers__head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 14px 14px 10px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .settings-add {
+        width: 22px;
+        height: 22px;
+        border-radius: 7px;
+        display: grid;
+        place-items: center;
+        color: var(--muted);
+        border: 1px solid var(--line);
+      }
+      .settings-add:hover {
+        color: var(--text);
+        border-color: var(--line-strong);
+      }
+      .settings-proto {
+        display: flex;
+        gap: 4px;
+        margin: 0 14px 10px;
+        padding: 3px;
+        border-radius: 9px;
+        background: var(--win-3);
+        border: 1px solid var(--line);
+      }
+      .settings-proto__tab {
+        flex: 1 1 0;
+        padding: 5px 0;
+        border-radius: 7px;
+        font-size: 10.5px;
+        color: var(--dim);
+      }
+      .settings-proto__tab.is-on {
+        background: var(--card-2);
+        color: var(--text);
+        font-weight: 600;
+      }
+      .settings-provider-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 8px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .settings-provider {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 9px;
+        border-radius: 9px;
+        text-align: left;
+        border: 1px solid transparent;
+      }
+      .settings-provider:hover {
+        background: var(--hover);
+      }
+      .settings-provider.is-active {
+        background: var(--card-2);
+        border-color: var(--line-strong);
+      }
+      .settings-provider__mark {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        display: grid;
+        place-items: center;
+        font-size: 12px;
+        font-weight: 600;
+        color: #fff;
+        flex: 0 0 auto;
+      }
+      .settings-provider__body {
+        display: flex;
+        flex-direction: column;
+        line-height: 1.3;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+      .settings-provider__name {
+        font-size: 12px;
+        color: var(--text);
+        display: flex;
+        align-items: center;
+        gap: 5px;
+      }
+      .settings-provider__tag {
+        font-style: normal;
+        font-size: 9px;
+        padding: 0 5px;
+        border-radius: 99px;
+        color: var(--teal);
+        background: rgba(47, 208, 180, 0.12);
+        border: 1px solid rgba(47, 208, 180, 0.28);
+      }
+      .settings-provider__url {
+        font-family: var(--mono);
+        font-size: 9.5px;
+        color: var(--dim);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .settings-provider__state {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--line-strong);
+        flex: 0 0 auto;
+      }
+      .settings-provider__state.is-on {
+        background: var(--teal);
+        box-shadow: 0 0 7px var(--teal);
+      }
+
+      .settings-detail {
+        flex: 1 1 auto;
+        min-width: 0;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--win-2);
+      }
+      .settings-detail__scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 20px 24px 26px;
+      }
+      .settings-detail__head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 12px;
+        padding-bottom: 14px;
+        border-bottom: 1px solid var(--line);
+      }
+      .settings-detail__title {
+        font-size: 16px;
+        font-weight: 650;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .settings-detail__proto {
+        font-size: 10px;
+        font-weight: 500;
+        padding: 2px 8px;
+        border-radius: 99px;
+        color: var(--accent);
+        background: rgba(255, 143, 60, 0.12);
+        border: 1px solid rgba(255, 143, 60, 0.3);
+      }
+      .settings-detail__acts {
+        display: flex;
+        gap: 7px;
+      }
+      .settings-ghost {
+        font-size: 11.5px;
+        padding: 5px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      .settings-ghost:hover {
+        color: var(--text);
+        border-color: var(--line-strong);
+        background: var(--hover);
+      }
+      .settings-ghost.is-danger:hover {
+        color: var(--coral);
+        border-color: rgba(255, 143, 102, 0.4);
+        background: rgba(255, 143, 102, 0.1);
+      }
+      .settings-ghost.is-primary {
+        color: var(--on-tone);
+        background: var(--text);
+        border-color: transparent;
+        font-weight: 600;
+      }
+      .settings-form {
+        display: grid;
+        gap: 13px;
+        padding: 16px 0 6px;
+        max-width: 560px;
+      }
+      .settings-field {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+      }
+      .settings-field__label {
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+      .settings-field__input {
+        height: 32px;
+        display: flex;
+        align-items: center;
+        padding: 0 10px;
+        border-radius: 9px;
+        background: var(--win-3);
+        border: 1px solid var(--line);
+        font-size: 12px;
+      }
+      .settings-field__input.is-mono {
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--muted);
+        letter-spacing: 0.02em;
+      }
+      .settings-field__hint {
+        font-size: 10.5px;
+        color: var(--dim);
+      }
+      .settings-field__hint code {
+        color: var(--muted);
+      }
+      .settings-radio {
+        display: flex;
+        gap: 6px;
+      }
+      .settings-radio__opt {
+        font-size: 11.5px;
+        padding: 5px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        color: var(--muted);
+      }
+      .settings-radio__opt.is-on {
+        color: var(--accent);
+        border-color: rgba(255, 143, 60, 0.4);
+        background: rgba(255, 143, 60, 0.1);
+        font-weight: 600;
+      }
+      .settings-models {
+        margin-top: 18px;
+        border-top: 1px solid var(--line);
+        padding-top: 14px;
+      }
+      .settings-models__head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 10px;
+      }
+      .settings-models__head > span {
+        margin-right: auto;
+      }
+      .settings-model-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+      }
+      .settings-model-table th {
+        text-align: left;
+        font-weight: 500;
+        font-size: 10.5px;
+        color: var(--dim);
+        padding: 0 8px 6px;
+        border-bottom: 1px solid var(--line);
+      }
+      .settings-model-table td {
+        padding: 9px 8px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: middle;
+      }
+      .settings-model-table tr:last-child td {
+        border-bottom: 0;
+      }
+      .settings-model-name {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-family: var(--mono);
+        font-size: 11.5px;
+        color: var(--text);
+      }
+      .settings-model-local {
+        font-family: inherit;
+        font-style: normal;
+        font-size: 9px;
+        padding: 0 5px;
+        border-radius: 99px;
+        color: var(--teal);
+        background: rgba(47, 208, 180, 0.12);
+        border: 1px solid rgba(47, 208, 180, 0.28);
+      }
+      .settings-model-sub {
+        font-size: 10px;
+        color: var(--dim);
+        margin-top: 1px;
+      }
+      .settings-cap {
+        display: inline-block;
+        font-size: 9.5px;
+        padding: 1px 6px;
+        margin-right: 4px;
+        border-radius: 5px;
+        color: var(--muted);
+        background: var(--card);
+        border: 1px solid var(--line);
+      }
+      .settings-model-num {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--muted);
+        white-space: nowrap;
+      }
+      .settings-model-act {
+        font-size: 11px;
+        color: var(--dim);
+        text-align: right;
+        white-space: nowrap;
+      }
+      .settings-model-act:hover {
+        color: var(--text);
+      }
+      .settings-note {
+        margin-top: 20px;
+        padding: 11px 13px;
+        border-radius: 10px;
+        border: 1px solid rgba(47, 208, 180, 0.22);
+        background: rgba(47, 208, 180, 0.07);
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.65;
+      }
+      .settings-note b {
+        color: var(--teal);
+        font-weight: 600;
+      }
+      .settings-note code {
+        color: var(--muted);
+      }
+
+      /* ===== 区块: 架构设计页 · .design ===== */
+      .design {
+        flex: 1 1 auto;
+        min-height: 0;
+        display: flex;
+        background: var(--win-2);
+      }
+      .design__scroll {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 26px 30px 40px;
+        max-width: 940px;
+        margin: 0 auto;
+        width: 100%;
+      }
+      .design__h1 {
+        font-size: 22px;
+        font-weight: 680;
+        letter-spacing: -0.01em;
+        margin: 0 0 8px;
+      }
+      .design__lead {
+        margin: 0 0 20px;
+        font-size: 12.5px;
+        color: var(--muted);
+        line-height: 1.7;
+        max-width: 760px;
+      }
+      .design__h2 {
+        font-size: 13px;
+        font-weight: 650;
+        margin: 26px 0 11px;
+        padding-bottom: 7px;
+        border-bottom: 1px solid var(--line);
+      }
+      .design-layers {
+        display: flex;
+        flex-direction: column;
+        gap: 0;
+      }
+      .design-layer {
+        border-radius: 11px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        padding: 11px 13px;
+      }
+      .design-layer--main {
+        border-color: rgba(255, 143, 60, 0.34);
+        background: rgba(255, 143, 60, 0.07);
+      }
+      .design-layer--ext {
+        border-color: rgba(47, 208, 180, 0.28);
+        background: rgba(47, 208, 180, 0.06);
+      }
+      .design-layer--lib {
+        border-color: rgba(91, 157, 255, 0.3);
+        background: rgba(91, 157, 255, 0.07);
+      }
+      .design-layer__tag {
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+        letter-spacing: 0.02em;
+      }
+      .design-layer__title {
+        font-size: 12.5px;
+        font-weight: 600;
+        margin: 2px 0 6px;
+      }
+      .design-layer__list {
+        margin: 0;
+        padding-left: 16px;
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.75;
+      }
+      .design-layer__list b {
+        color: var(--text);
+        font-weight: 550;
+      }
+      .design-layer__list code {
+        color: var(--muted);
+      }
+      .design-arrow {
+        align-self: center;
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+        padding: 5px 0;
+      }
+      .design-decisions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .design-decision {
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        padding: 11px 12px;
+      }
+      .design-decision__q {
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 5px;
+        color: var(--text);
+      }
+      .design-decision__a {
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.7;
+      }
+      .design-decision__a code {
+        color: var(--accent);
+        font-size: 10.5px;
+      }
+      .design-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+      }
+      .design-table th {
+        text-align: left;
+        font-size: 10.5px;
+        font-weight: 500;
+        color: var(--dim);
+        padding: 0 9px 6px;
+        border-bottom: 1px solid var(--line);
+      }
+      .design-table td {
+        padding: 7px 9px;
+        border-bottom: 1px solid var(--line);
+        color: var(--muted);
+        vertical-align: top;
+      }
+      .design-table tr:hover td {
+        background: var(--hover);
+      }
+      .design-table td:first-child {
+        font-family: var(--mono);
+        font-size: 10.5px;
+        color: var(--text);
+        white-space: nowrap;
+      }
+      .design-split {
+        display: grid;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        gap: 12px;
+      }
+      .design-code {
+        margin: 0;
+        padding: 13px 15px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        font-family: var(--mono);
+        font-size: 10.5px;
+        line-height: 1.8;
+        color: var(--muted);
+        overflow-x: auto;
+      }
+      .design-split__note {
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        padding: 11px 13px;
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.7;
+      }
+      .design-split__note p {
+        margin: 0 0 8px;
+      }
+      .design-split__note p:last-child {
+        margin: 0;
+      }
+      .design-split__note b {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .design-split__note code {
+        color: var(--teal);
+        font-size: 10.5px;
+      }
+      .design-miles {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+      .design-mile {
+        display: flex;
+        align-items: flex-start;
+        gap: 11px;
+        padding: 9px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+      }
+      .design-mile__tag {
+        font-family: var(--mono);
+        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        border: 1px solid var(--line-strong);
+        color: var(--dim);
+        flex: 0 0 auto;
+        margin-top: 1px;
+      }
+      .design-mile__tag.is-done {
+        color: var(--teal);
+        border-color: rgba(47, 208, 180, 0.34);
+        background: rgba(47, 208, 180, 0.1);
+      }
+      .design-mile__tag.is-next {
+        color: var(--accent);
+        border-color: rgba(255, 143, 60, 0.4);
+        background: rgba(255, 143, 60, 0.12);
+      }
+      .design-mile__title {
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .design-mile__desc {
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.65;
+      }
+      .design-drop {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .design-drop__col {
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        padding: 11px 12px;
+      }
+      .design-drop__title {
+        font-size: 11.5px;
+        font-weight: 600;
+        margin-bottom: 6px;
+      }
+      .design-drop__col:first-child .design-drop__title {
+        color: var(--coral);
+      }
+      .design-drop__col:nth-child(2) .design-drop__title {
+        color: var(--teal);
+      }
+      .design-drop__col:last-child .design-drop__title {
+        color: var(--amber);
+      }
+      .design-drop__col ul {
+        margin: 0;
+        padding-left: 15px;
+        font-size: 11px;
+        color: var(--muted);
+        line-height: 1.75;
+      }
+      .design-drop__col code {
+        color: var(--text);
+        font-size: 10px;
+      }
+      .design__foot {
+        margin-top: 24px;
+        padding: 11px 13px;
+        border-radius: 10px;
+        border: 1px dashed var(--line-strong);
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      /* ===== 区块: code mode 执行模型 · .design-codemode ===== */
+      .design-codemode {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+      }
+      .design-codemode__col {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        min-width: 0;
+      }
+      .design-codemode__label {
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+        letter-spacing: 0.02em;
+      }
+      .design-codemode__label b {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .cm-code {
+        margin: 0;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        font-family: var(--mono);
+        font-size: 10.5px;
+        line-height: 1.9;
+        color: var(--muted);
+        overflow-x: auto;
+      }
+      .cm-code .k {
+        color: var(--accent);
+      }
+      .cm-code .s {
+        color: var(--teal);
+      }
+      .cm-code .n {
+        color: var(--amber);
+      }
+      .cm-code .c {
+        color: var(--dim);
+      }
+      .cm-steps {
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        overflow: hidden;
+      }
+      .cm-steps__head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 11px;
+        border-bottom: 1px solid var(--line);
+      }
+      .cm-steps__dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--accent);
+        box-shadow: 0 0 0 3px rgba(255, 143, 60, 0.18);
+        flex: 0 0 auto;
+      }
+      .cm-steps__title {
+        font-size: 11.5px;
+        font-weight: 600;
+      }
+      .cm-steps__stat {
+        margin-left: auto;
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--dim);
+        flex: 0 0 auto;
+      }
+      .cm-step {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        padding: 7px 11px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .cm-step + .cm-step {
+        border-top: 1px solid var(--line);
+      }
+      .cm-step__idx {
+        font-family: var(--mono);
+        font-size: 9.5px;
+        color: var(--dim);
+        width: 13px;
+        flex: 0 0 auto;
+        text-align: right;
+      }
+      .cm-step__cmd {
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--text);
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cm-step__state {
+        color: var(--teal);
+        flex: 0 0 auto;
+      }
+      .cm-steps__emit {
+        padding: 8px 11px;
+        border-top: 1px solid var(--line);
+        background: rgba(255, 143, 60, 0.06);
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--muted);
+        line-height: 1.7;
+      }
+      .cm-steps__emit b {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .cm-steps__emit code {
+        color: var(--text);
+      }
+
+      /* 架构页：新的时间线渲染缩略 */
+      .cm-render {
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--win-3);
+        padding: 9px 11px 8px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .cm-render .ai-tl {
+        padding: 0;
+      }
+      .cm-render .ai-ev__node {
+        background: var(--win-3);
+      }
+      .cm-render .ai-ev__head {
+        cursor: default;
+        padding-right: 0;
+      }
+      .cm-render .ai-ev__head:hover {
+        background: none;
+      }
+      .cm-render__notes {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding-left: 26px;
+      }
+      .cm-render__note {
+        font-size: 10px;
+        color: var(--muted);
+        border: 1px solid var(--line);
+        background: var(--card);
+        border-radius: 5px;
+        padding: 2px 6px;
+      }
+      .cm-render__note--task {
+        color: var(--blue);
+        border-color: rgba(91, 157, 255, 0.3);
+        background: rgba(91, 157, 255, 0.1);
+      }
+      .cm-render__emit {
+        padding: 6px 0 0 26px;
+        border-top: 1px dashed var(--line);
+        font-family: var(--mono);
+        font-size: 10px;
+        color: var(--muted);
+      }
+      .cm-render__emit b {
+        color: var(--accent);
+        font-weight: 600;
+      }
+      .cm-render__emit code {
+        color: var(--text);
+      }
+
+      @media (max-width: 1180px) {
+        .ai-panel {
+          flex-basis: 420px;
+        }
+        .newtab__cols,
+        .design-drop {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+        .design-decisions {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <!-- 区块: 场景切换条 · .stage-bar -->
+      <header class="stage-bar">
+        <div class="stage-brand">
+          <div class="stage-brand__mark"></div>
+          <div class="stage-brand__name">橙子<em>browser</em></div>
+          <div class="stage-brand__sub">纯本地 AI 浏览器 · 高保真原型</div>
+        </div>
+        <nav class="stage-scenes" id="sceneNav">
+          <button class="stage-scene-btn is-active" data-scene="browser">浏览器 · AI 侧栏</button>
+          <button class="stage-scene-btn" data-scene="home">新标签页</button>
+          <button class="stage-scene-btn" data-scene="settings">设置 · 模型</button>
+          <button class="stage-scene-btn" data-scene="design">架构设计</button>
+        </nav>
+        <div class="stage-hint">
+          <span>无账号 · 无云端 · 数据全在本机</span>
+          <button class="stage-theme" id="themeBtn">切换主题</button>
+        </div>
+      </header>
+
+      <div class="stage-body">
+        <!-- ============ 场景 1：浏览器 · AI 侧栏 ============ -->
+        <section class="scene is-active" data-scene="browser">
+          <div class="win">
+            <!-- 区块: 页签条 · .win-chrome -->
+            <div class="win-chrome">
+              <div class="win-lights">
+                <span class="win-light win-light--r"></span>
+                <span class="win-light win-light--y"></span>
+                <span class="win-light win-light--g"></span>
+              </div>
+              <div class="win-tabs">
+                <div class="win-tab is-active">
+                  <span class="win-tab__space win-tab__space--work" title="账号空间：工作号">工</span>
+                  <span class="win-tab__favicon"></span>
+                  <span class="win-tab__label">本地大模型推荐 - Nova</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <div class="win-tab">
+                  <span class="win-tab__space win-tab__space--work" title="账号空间：工作号">工</span>
+                  <span class="win-tab__favicon win-tab__favicon--alt"></span>
+                  <span class="win-tab__label">ollama/ollama · GitHub</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <div class="win-tab">
+                  <span class="win-tab__space win-tab__space--personal" title="账号空间：个人号">个</span>
+                  <span class="win-tab__favicon win-tab__favicon--alt"></span>
+                  <span class="win-tab__label">本地大模型推荐 - Nova</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <button class="win-tab-new" title="新建标签页 (⌘T) · 长按选账号空间">＋</button>
+              </div>
+              <div class="win-chrome__drag"></div>
+            </div>
+
+            <!-- 区块: 工具栏与地址栏 · .win-toolbar -->
+            <div class="win-toolbar">
+              <div class="win-nav">
+                <button class="win-nav__btn" title="后退">←</button>
+                <button class="win-nav__btn is-disabled" title="前进">→</button>
+                <button class="win-nav__btn" title="重新加载">⟳</button>
+              </div>
+              <div class="win-addr">
+                <span class="win-addr__lock" title="连接安全">🔒</span>
+                <span class="win-addr__text"
+                  ><span class="dim">https://</span>nova.search/?q=<span>本地大模型推荐</span></span
+                >
+                <span class="win-addr__badge">本地渲染</span>
+                <button class="win-addr__star" title="为此页添加书签">☆</button>
+              </div>
+              <div class="win-actions">
+                <button class="win-action win-space" title="当前账号空间：工作号（点击切换）">
+                  <span class="win-space__dot win-space__dot--work"></span>工作号 ▾
+                </button>
+                <button class="win-action" title="扩展程序">🧩</button>
+                <button class="win-action win-action--ai is-on" id="aiToggle">✦ AI</button>
+                <span class="win-avatar" title="本机配置文件 · 未登录">橙</span>
+                <button class="win-action" title="自定义及控制橙子browser" id="menuBtn">⋮</button>
+                <div class="chrome-menu" id="chromeMenu">
+                  <button class="chrome-menu__item"><span>新建标签页</span><kbd>⌘T</kbd></button>
+                  <button class="chrome-menu__item"><span>新建窗口</span><kbd>⌘N</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>历史记录</span><kbd>⌘Y</kbd></button>
+                  <button class="chrome-menu__item"><span>下载内容</span><kbd>⌘⇧J</kbd></button>
+                  <button class="chrome-menu__item"><span>书签与列表</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item is-primary"><span>设置</span><kbd>⌘,</kbd></button>
+                  <button class="chrome-menu__item"><span>AI 权限与隐私</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>关于橙子browser</span></button>
+                  <div class="chrome-menu__foot">0.1.0 · 纯本地 · 无账号</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 区块: 窗口主体 · .win-body -->
+            <div class="win-body" id="winBody">
+              <!-- 区块: 网页视口占位 · .page-area -->
+              <div class="page-area">
+                <div class="page-area__tag"><i></i>WebContentsView · 真实网页</div>
+                <div class="page-mock">
+                  <div class="page-mock__bar">
+                    <div class="page-mock__logo"><span>N</span>Nova</div>
+                    <div class="page-mock__search is-target">
+                      <span style="color: #9aa1af; font-size: 12px">⌕</span>
+                      <span class="page-mock__search-text">本地大模型推荐</span>
+                      <span class="page-mock__caret"></span>
+                      <span class="page-mock__ref">@e12 · 搜索框</span>
+                    </div>
+                  </div>
+                  <div class="page-mock__body">
+                    <div class="page-mock__main">
+                      <div class="page-mock__tabs">
+                        <b>全部</b><span>资讯</span><span>GitHub</span><span>知乎</span>
+                      </div>
+                      <div class="page-mock__result">
+                        <div class="page-mock__url"><span></span>ollama.com › library</div>
+                        <div class="page-mock__title">Ollama 模型库：本地可跑的开源模型一览</div>
+                        <div class="page-mock__snippet">
+                          Llama 3.3、Qwen2.5、DeepSeek-R1、Gemma 3……按显存需求排序，
+                          <em>8GB 显存</em>起步可用 7B 量化版本。
+                        </div>
+                      </div>
+                      <div class="page-mock__result">
+                        <div class="page-mock__url"><span></span>lmstudio.ai › models</div>
+                        <div class="page-mock__title">LM Studio：桌面端本地推理，OpenAI 兼容端点</div>
+                        <div class="page-mock__snippet">
+                          内置 <em>localhost:1234/v1</em> 服务，无需改代码即可对接已有客户端；
+                          Metal / CUDA 自动加速。
+                        </div>
+                      </div>
+                      <div class="page-mock__result">
+                        <div class="page-mock__url"><span></span>zhihu.com › question › 6xxxxx</div>
+                        <div class="page-mock__title">2026 年，本地跑大模型还值得吗？—— 真实体验汇总</div>
+                        <div class="page-mock__snippet">
+                          从 <em>显存、量化、吞吐</em>三个角度对比本地与云端的成本拐点，附一张常见显卡的模型推荐表。
+                        </div>
+                      </div>
+                      <div class="page-mock__loading">
+                        <span class="page-mock__spinner"></span>正在加载第 2 页结果…
+                      </div>
+                    </div>
+                    <aside class="page-mock__aside">
+                      <h5>相关搜索</h5>
+                      <p>本地大模型 显存需求</p>
+                      <div></div>
+                      <div></div>
+                      <div></div>
+                      <div></div>
+                    </aside>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 区块: AI 侧栏 · .ai-panel -->
+              <aside class="ai-panel" id="aiPanel">
+                <div class="ai-panel__resize" title="拖动调整宽度"></div>
+
+                <!-- 区块: 会话头 · .ai-head -->
+                <header class="ai-head">
+                  <div class="ai-head__top">
+                    <div class="ai-head__title">
+                      <div class="ai-head__name">
+                        <span>本地大模型推荐 · 调研</span>
+                        <span class="ai-head__caret">▾</span>
+                      </div>
+                      <div class="ai-head__sub">
+                        <i></i>14:22 · 4 次调用 · 1 个子任务 · 进行中
+                      </div>
+                    </div>
+                    <div class="ai-head__tools">
+                      <button class="ai-icon-btn" title="新会话">
+                        <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+                      </button>
+                      <button class="ai-icon-btn" title="历史会话">
+                        <svg viewBox="0 0 16 16">
+                          <circle cx="8" cy="8" r="5.4" />
+                          <path d="M8 4.9V8l2.1 1.5" />
+                        </svg>
+                      </button>
+                      <button class="ai-icon-btn" title="收起侧栏" id="aiCollapse">
+                        <svg viewBox="0 0 16 16">
+                          <path d="M3.5 8h8.5M8.5 4.4L12 8l-3.5 3.6" />
+                          <path d="M13.6 3.2v9.6" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+                </header>
+
+                <!-- 区块: 会话流 · .ai-thread -->
+                <div class="ai-thread" id="aiThread">
+                  <div class="ai-day">今天 14:22</div>
+
+                  <!-- 用户消息 -->
+                  <div class="ai-user">
+                    <div class="ai-user__bubble">
+                      在这个页面搜「本地大模型推荐」，把前三条结果整理成表格，顺便看看显存要求。
+                    </div>
+                    <div class="ai-user__meta">14:22 · 当前标签 · 来自地址栏</div>
+                  </div>
+
+                  <!-- 助手回合 -->
+                  <article class="ai-turn">
+                    <div class="ai-turn__rail">
+                      <div class="ai-turn__avatar">橙</div>
+                      <div class="ai-turn__line"></div>
+                    </div>
+                    <div class="ai-turn__body">
+                      <div class="ai-turn__head">
+                        <b>橙子</b>
+                        <span class="ai-tag">deepseek-chat</span>
+                        <span>14:22</span>
+                      </div>
+
+                      <!-- 区块: 思考折叠 · .ai-think -->
+                      <div class="ai-think" id="thinkCard">
+                        <button class="ai-think__head" data-toggle="think">
+                          <span class="ai-think__spark">
+                            <svg viewBox="0 0 16 16">
+                              <path d="M8 1.5l1.5 4.3 4.3 1.5-4.3 1.5L8 13.1 6.5 8.8 2.2 7.3l4.3-1.5z" />
+                            </svg>
+                          </span>
+                          <span>已思考</span>
+                          <span class="ai-think__stat">8.1s</span>
+                          <span class="ai-think__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                        </button>
+                        <div class="ai-think__body">
+                          <p>先确认页面结构，找到搜索框和结果列表的位置，只读不改状态。抓取到结果后交给子 agent 抽取字段，避免整页 DOM 文本占满主上下文。</p>
+                        </div>
+                      </div>
+
+                      <!-- 区块: 计划卡 · .ai-plan -->
+                      <div class="ai-plan is-open" id="planCard">
+                        <button class="ai-plan__head" data-toggle="plan">
+                          <span class="ai-plan__ico">
+                            <svg viewBox="0 0 16 16">
+                              <circle cx="3" cy="4.4" r="1.1" style="fill: currentColor; stroke: none" />
+                              <circle cx="3" cy="8" r="1.1" style="fill: currentColor; stroke: none" />
+                              <circle cx="3" cy="11.6" r="1.1" style="fill: currentColor; stroke: none" />
+                              <path d="M6 4.4h7M6 8h7M6 11.6h4.5" />
+                            </svg>
+                          </span>
+                          <span class="ai-plan__title">计划</span>
+                          <span class="ai-plan__count" id="planCount">4/5</span>
+                          <span class="ai-plan__bar"><i id="planBar" style="width: 80%"></i></span>
+                          <span class="ai-plan__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                        </button>
+                        <ol class="ai-plan__list" id="planList">
+                          <li class="ai-plan__item is-done">
+                            <span class="ai-plan__mark"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                            <span class="ai-plan__txt">读取页面结构并定位搜索框</span>
+                          </li>
+                          <li class="ai-plan__item is-done">
+                            <span class="ai-plan__mark"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                            <span class="ai-plan__txt">输入关键词并提交搜索</span>
+                          </li>
+                          <li class="ai-plan__item is-done">
+                            <span class="ai-plan__mark"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                            <span class="ai-plan__txt">等待结果页加载稳定</span>
+                          </li>
+                          <li class="ai-plan__item is-done">
+                            <span class="ai-plan__mark"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                            <span class="ai-plan__txt">抽取前三条结果的字段 <span class="ai-plan__hint">已交给子 agent</span></span>
+                          </li>
+                          <li class="ai-plan__item is-live">
+                            <span class="ai-plan__mark"></span>
+                            <span class="ai-plan__txt">读取第 2 页，补充显存对比 <span class="ai-plan__hint">进行中</span></span>
+                          </li>
+                        </ol>
+                      </div>
+
+                      <!-- 区块: 执行时间线 · .ai-tl -->
+                      <div class="ai-tl" id="timeline">
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <button class="ai-ev__head" data-toggle="ev">
+                              <span class="ai-ev__name">读取页面结构</span>
+                              <span class="ai-ev__arg">snapshot -i</span>
+                              <span class="ai-ev__meta">312 节点 · 0.4s</span>
+                              <span class="ai-ev__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                            </button>
+                            <div class="ai-ev__detail">
+                              <div class="ai-ev__kv"><span class="ai-ev__k">调用</span><span class="ai-ev__v">browser("snapshot", "-i")</span></div>
+                              <div class="ai-ev__kv"><span class="ai-ev__k">结果</span><span class="ai-ev__v is-ok">48 个可交互元素 · 搜索框 @e12</span></div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <button class="ai-ev__head" data-toggle="ev">
+                              <span class="ai-ev__name">聚焦并输入</span>
+                              <span class="ai-ev__arg">@e12 「本地大模型推荐」</span>
+                              <span class="ai-ev__meta">0.2s</span>
+                              <span class="ai-ev__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                            </button>
+                            <div class="ai-ev__detail">
+                              <div class="ai-ev__kv"><span class="ai-ev__k">调用</span><span class="ai-ev__v">browser("fill", "@e12", "本地大模型推荐")</span></div>
+                              <div class="ai-ev__kv"><span class="ai-ev__k">结果</span><span class="ai-ev__v is-ok">输入 8 个字符 · 输入法未触发</span></div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <button class="ai-ev__head" data-toggle="ev">
+                              <span class="ai-ev__name">提交搜索</span>
+                              <span class="ai-ev__arg">press Enter</span>
+                              <span class="ai-ev__meta">0.3s</span>
+                              <span class="ai-ev__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                            </button>
+                            <div class="ai-ev__detail">
+                              <div class="ai-ev__kv"><span class="ai-ev__k">调用</span><span class="ai-ev__v">browser("press", "Enter")</span></div>
+                              <div class="ai-ev__kv"><span class="ai-ev__k">结果</span><span class="ai-ev__v is-ok">导航至 /?q=本地大模型推荐</span></div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <button class="ai-ev__head" data-toggle="ev">
+                              <span class="ai-ev__name">等待结果稳定</span>
+                              <span class="ai-ev__arg">wait --load networkidle</span>
+                              <span class="ai-ev__meta">0.7s</span>
+                              <span class="ai-ev__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                            </button>
+                            <div class="ai-ev__detail">
+                              <div class="ai-ev__kv"><span class="ai-ev__k">调用</span><span class="ai-ev__v">browser("wait", "--load", "networkidle")</span></div>
+                              <div class="ai-ev__kv"><span class="ai-ev__k">结果</span><span class="ai-ev__v is-ok">网络空闲 · 结果区 3 条</span></div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <!-- task 工具：子 agent 卡片，嵌套自己的时间线 -->
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-task is-open" id="taskCard">
+                              <button class="ai-task__head" data-toggle="task">
+                                <span class="ai-task__branch">
+                                  <svg viewBox="0 0 16 16">
+                                    <circle cx="4" cy="3.2" r="1.5" style="fill: none" />
+                                    <circle cx="4" cy="12.8" r="1.5" style="fill: none" />
+                                    <circle cx="11.8" cy="6.2" r="1.5" style="fill: none" />
+                                    <path d="M4 4.7v6.6M4 8h4.4a1.9 1.9 0 0 0 1.9-1.9v-.4" />
+                                  </svg>
+                                </span>
+                                <span class="ai-task__badge">子 agent</span>
+                                <span class="ai-task__name">结果字段提取</span>
+                                <span class="ai-task__stat">已完成 · 3 步 · 4.2s</span>
+                                <span class="ai-task__chev"><svg viewBox="0 0 16 16"><path d="M4.5 6.2L8 9.6l3.5-3.4" /></svg></span>
+                              </button>
+                              <div class="ai-task__body">
+                                <div class="ai-task__prompt">
+                                  <b>子任务：</b>从已加载的结果页抽取前 3 条，返回标题、来源、显存要求，字段统一为 JSON。
+                                </div>
+                                <div class="ai-tl ai-tl--nested">
+                                  <div class="ai-ev is-done">
+                                    <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                                    <div class="ai-ev__body">
+                                      <div class="ai-ev__head">
+                                        <span class="ai-ev__name">读取结果区</span>
+                                        <span class="ai-ev__arg">.result-list</span>
+                                        <span class="ai-ev__meta">0.3s</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div class="ai-ev is-done">
+                                    <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                                    <div class="ai-ev__body">
+                                      <div class="ai-ev__head">
+                                        <span class="ai-ev__name">抽取字段</span>
+                                        <span class="ai-ev__arg">title / source / vram</span>
+                                        <span class="ai-ev__meta">0.9s</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div class="ai-ev is-done">
+                                    <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                                    <div class="ai-ev__body">
+                                      <div class="ai-ev__head">
+                                        <span class="ai-ev__name">回传主 agent</span>
+                                        <span class="ai-ev__arg">emit 3 条</span>
+                                        <span class="ai-ev__meta">0.1s</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                                <div class="ai-task__foot">
+                                  独立上下文，不占用主 agent · 结果以 <b>JSON</b> 回传 · 失败可重跑
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 区块: Markdown 正文 · .ai-md -->
+                      <div class="ai-md">
+                        <div class="ai-md__h">搜索结果摘要 <span>阶段小结</span></div>
+                        <p>前三条都是本地可跑的小模型，<b>显存门槛集中在量化档位</b>。按上手成本排序：</p>
+                        <div class="ai-md__tablewrap">
+                          <table class="ai-md__table">
+                            <colgroup>
+                              <col style="width: 24px" />
+                              <col />
+                              <col style="width: 86px" />
+                              <col style="width: 72px" />
+                            </colgroup>
+                            <thead>
+                              <tr><th>#</th><th>方案 / 要点</th><th>显存</th><th>适合</th></tr>
+                            </thead>
+                            <tbody>
+                              <tr>
+                                <td>1</td>
+                                <td><b>Ollama</b> · Llama 3.3 / Qwen2.5</td>
+                                <td><span class="ai-vram">8GB 起</span></td>
+                                <td>命令行</td>
+                              </tr>
+                              <tr>
+                                <td>2</td>
+                                <td><b>LM Studio</b> · 本地 API</td>
+                                <td><span class="ai-vram">统一内存</span></td>
+                                <td>桌面 GUI</td>
+                              </tr>
+                              <tr>
+                                <td>3</td>
+                                <td><b>llama.cpp</b> · 量化最全</td>
+                                <td><span class="ai-vram">按量化浮动</span></td>
+                                <td>压显存</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                        <p>第 2 页还在读，补上显存 / 吞吐对比后再给最终建议<span class="ai-md__stream"></span></p>
+                        <div class="ai-code">
+                          <div class="ai-code__bar">
+                            <span class="ai-code__lang">bash</span>
+                            <span>最快验证</span>
+                            <button class="ai-copy">
+                              <svg viewBox="0 0 16 16">
+                                <rect x="5.6" y="2.6" width="7.8" height="8.8" rx="1.4" />
+                                <path d="M10.4 13.4H4.6a2 2 0 0 1-2-2V5.8" />
+                              </svg>
+                              复制
+                            </button>
+                          </div>
+                          <pre><span class="k">ollama</span> pull qwen2.5:7b        <span class="c"># 4.7GB，8GB 显存可跑</span>
+<span class="k">ollama</span> run qwen2.5:7b        <span class="c"># 上下文别开满，否则 OOM</span></pre>
+                        </div>
+                        <div class="ai-src">
+                          <span>来源</span>
+                          <button class="ai-src__chip"><span class="ai-src__n">1</span><span>ollama.com/library</span></button>
+                          <button class="ai-src__chip"><span class="ai-src__n">2</span><span>lmstudio.ai/docs</span></button>
+                          <button class="ai-src__chip"><span class="ai-src__n">3</span><span>知乎 · 显存对比</span></button>
+                        </div>
+                      </div>
+
+                      <div class="ai-run-tail">
+                        <span class="ai-run-tail__spin"></span>
+                        正在读取第 2 页 · <b>webFetch</b> · 已解析 42%
+                      </div>
+
+                      <div class="ai-turn__foot">
+                        <button class="ai-act">
+                          <svg viewBox="0 0 16 16">
+                            <rect x="5.6" y="2.6" width="7.8" height="8.8" rx="1.4" />
+                            <path d="M10.4 13.4H4.6a2 2 0 0 1-2-2V5.8" />
+                          </svg>
+                          复制
+                        </button>
+                        <button class="ai-act">
+                          <svg viewBox="0 0 16 16">
+                            <path d="M3 8a5 5 0 1 1 1.6 3.7" />
+                            <path d="M3 4.4V8h3.6" />
+                          </svg>
+                          重试
+                        </button>
+                        <button class="ai-act">插入笔记</button>
+                        <span class="ai-turn__tokens">12.4K / 64K · 8.9s</span>
+                      </div>
+                    </div>
+                  </article>
+                </div>
+
+                <!-- 区块: 输入区 · .ai-compose -->
+                <div class="ai-compose">
+                  <div class="ai-ctxbar">
+                    <span class="ai-ctxchip ai-ctxchip--dir">
+                      <span class="ai-ctxchip__ico">📁</span>
+                      <span class="ai-ctxchip__txt">~/projects/my-app</span>
+                      <button class="ai-ctxchip__x">×</button>
+                    </span>
+                    <span class="ai-ctxchip ai-ctxchip--tab">
+                      <span class="ai-ctxchip__ico">◫</span>
+                      <span class="ai-ctxchip__txt">当前标签</span>
+                      <button class="ai-ctxchip__x">×</button>
+                    </span>
+                    <span class="ai-ctxchip ai-ctxchip--skill">
+                      <span class="ai-ctxchip__ico">/</span>
+                      <span class="ai-ctxchip__txt">research</span>
+                      <button class="ai-ctxchip__x">×</button>
+                    </span>
+                  </div>
+                  <div class="ai-compose__box">
+                    <textarea
+                      class="ai-compose__input"
+                      rows="2"
+                      placeholder="继续追问，或输入 / 调用技能…"
+                    ></textarea>
+                    <div class="ai-compose__bar">
+                      <button class="ai-tool-btn" title="添加文件或截图">
+                        <svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></svg>
+                      </button>
+                      <button class="ai-pill" title="权限模式：点击切换">
+                        <span class="ai-pill__dot"></span>
+                        <span class="ai-pill__txt">手动审批</span>
+                        <span class="ai-pill__caret">▾</span>
+                      </button>
+                      <button class="ai-pill" title="选择模型">
+                        <span class="ai-pill__txt">deepseek-chat</span>
+                        <span class="ai-pill__caret">▾</span>
+                      </button>
+                      <span class="ai-tokens"><b>12.4K</b> / 64K</span>
+                      <button class="ai-send ai-send--stop" id="aiSend" title="停止">
+                        <svg viewBox="0 0 16 16"><rect x="2.8" y="2.8" width="10.4" height="10.4" rx="2" /></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ai-compose__hint">
+                    <kbd>↵</kbd> 发送 · <kbd>⇧↵</kbd> 换行 · 全程本机执行，只连 127.0.0.1
+                  </div>
+                </div>
+              </aside>
+
+            </div>
+          </div>
+        </section>
+        <!-- ============ 场景 2：新标签页 ============ -->
+        <section class="scene" data-scene="home">
+          <div class="win">
+            <!-- 区块: 页签条 · .win-chrome -->
+            <div class="win-chrome">
+              <div class="win-lights">
+                <span class="win-light win-light--r"></span>
+                <span class="win-light win-light--y"></span>
+                <span class="win-light win-light--g"></span>
+              </div>
+              <div class="win-tabs">
+                <div class="win-tab is-active">
+                  <span class="win-tab__favicon"></span>
+                  <span class="win-tab__label">新标签页</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <button class="win-tab-new" title="新建标签页 (⌘T)">＋</button>
+              </div>
+              <div class="win-chrome__drag"></div>
+            </div>
+
+            <!-- 区块: 工具栏与地址栏 · .win-toolbar -->
+            <div class="win-toolbar">
+              <div class="win-nav">
+                <button class="win-nav__btn is-disabled" title="后退">←</button>
+                <button class="win-nav__btn is-disabled" title="前进">→</button>
+                <button class="win-nav__btn is-disabled" title="重新加载">⟳</button>
+              </div>
+              <div class="win-addr">
+                <span class="win-addr__lock" style="color: var(--dim)">⌕</span>
+                <span class="win-addr__text" style="color: var(--dim)">搜索或输入网址</span>
+              </div>
+              <div class="win-actions">
+                <button class="win-action" title="扩展程序">🧩</button>
+                <button class="win-action win-action--ai" id="aiToggleHome">✦ AI</button>
+                <span class="win-avatar" title="本机配置文件 · 未登录">橙</span>
+                <button class="win-action" title="自定义及控制橙子browser" id="menuBtnHome">⋮</button>
+                <div class="chrome-menu" id="chromeMenuHome">
+                  <button class="chrome-menu__item"><span>新建标签页</span><kbd>⌘T</kbd></button>
+                  <button class="chrome-menu__item"><span>新建窗口</span><kbd>⌘N</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>历史记录</span><kbd>⌘Y</kbd></button>
+                  <button class="chrome-menu__item"><span>下载内容</span><kbd>⌘⇧J</kbd></button>
+                  <button class="chrome-menu__item"><span>书签与列表</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item is-primary"><span>设置</span><kbd>⌘,</kbd></button>
+                  <button class="chrome-menu__item"><span>AI 权限与隐私</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>关于橙子browser</span></button>
+                  <div class="chrome-menu__foot">0.1.0 · 纯本地 · 无账号</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 区块: 新标签页 · .newtab -->
+            <div class="win-body">
+              <div class="newtab">
+                <div class="newtab__badge">
+                  <i></i>chengzi://newtab · 应用内渲染（这一页不走 WebContentsView）
+                </div>
+
+                <div class="newtab__hero">
+                  <div class="newtab__logo">
+                    <span class="newtab__logo-mark"></span>
+                    橙子<em>browser</em>
+                  </div>
+                  <div class="newtab__tagline">只在你自己的机器上浏览、阅读、让 AI 动手。</div>
+                  <div class="newtab__search">
+                    <span class="newtab__search-icon">⌕</span>
+                    <span class="newtab__search-ph">搜索或输入网址</span>
+                    <kbd class="newtab__kbd">⌘L</kbd>
+                  </div>
+                  <div class="newtab__engines">
+                    <span class="newtab__engine is-on">Nova</span>
+                    <span class="newtab__engine">Bing</span>
+                    <span class="newtab__engine">DuckDuckGo</span>
+                    <span class="newtab__engine-sep"></span>
+                    <span class="newtab__engine-note">搜索引擎请求直连，不经任何中间服务</span>
+                  </div>
+                </div>
+
+                <div class="newtab__quick">
+                  <a class="newtab__tile">
+                    <span class="newtab__tile-icon" style="background: linear-gradient(140deg, #ff8f3c, #5b9dff)"
+                      >O</span
+                    >
+                    <span class="newtab__tile-label">Ollama</span>
+                  </a>
+                  <a class="newtab__tile">
+                    <span class="newtab__tile-icon" style="background: linear-gradient(140deg, #2fd0b4, #5b9dff)"
+                      >G</span
+                    >
+                    <span class="newtab__tile-label">GitHub</span>
+                  </a>
+                  <a class="newtab__tile">
+                    <span class="newtab__tile-icon" style="background: linear-gradient(140deg, #ff8f66, #f2c14e)"
+                      >H</span
+                    >
+                    <span class="newtab__tile-label">Hacker News</span>
+                  </a>
+                  <a class="newtab__tile">
+                    <span class="newtab__tile-icon" style="background: linear-gradient(140deg, #5b9dff, #2fd0b4)"
+                      >M</span
+                    >
+                    <span class="newtab__tile-label">MDN</span>
+                  </a>
+                  <a class="newtab__tile">
+                    <span class="newtab__tile-icon" style="background: linear-gradient(140deg, #ff8f3c, #ff8f66)"
+                      >Z</span
+                    >
+                    <span class="newtab__tile-label">知乎</span>
+                  </a>
+                  <a class="newtab__tile newtab__tile--add"><span class="newtab__tile-plus">＋</span></a>
+                </div>
+
+                <div class="newtab__cols">
+                  <!-- 区块: 最近关闭 · .newtab-card -->
+                  <div class="newtab-card">
+                    <div class="newtab-card__head">
+                      <span>最近关闭</span>
+                      <button class="newtab-card__more">全部历史</button>
+                    </div>
+                    <ul class="newtab-list">
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #2fd0b4"></span>
+                        <span class="newtab-list__text">ollama/ollama · GitHub</span>
+                        <span class="newtab-list__time">2 分钟前</span>
+                      </li>
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #ff8f3c"></span>
+                        <span class="newtab-list__text">LM Studio 文档 · 本地服务器</span>
+                        <span class="newtab-list__time">今天 13:40</span>
+                      </li>
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #ff8f66"></span>
+                        <span class="newtab-list__text">llama.cpp 量化格式对比</span>
+                        <span class="newtab-list__time">昨天</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- 区块: 本地运行状态 · .newtab-card -->
+                  <div class="newtab-card">
+                    <div class="newtab-card__head"><span>本机状态</span></div>
+                    <ul class="newtab-status">
+                      <li>
+                        <span class="newtab-status__k">模型端点</span>
+                        <span class="newtab-status__v is-ok">DeepSeek · 已连通</span>
+                      </li>
+                      <li>
+                        <span class="newtab-status__k">本地模型</span>
+                        <span class="newtab-status__v is-ok">Ollama · 3 个可用</span>
+                      </li>
+                      <li>
+                        <span class="newtab-status__k">调试端口</span>
+                        <span class="newtab-status__v">127.0.0.1:60692</span>
+                      </li>
+                      <li>
+                        <span class="newtab-status__k">网页进程</span>
+                        <span class="newtab-status__v">1 个标签 · 148 MB</span>
+                      </li>
+                      <li>
+                        <span class="newtab-status__k">数据目录</span>
+                        <span class="newtab-status__v">~/.chengzi-browser</span>
+                      </li>
+                    </ul>
+                  </div>
+
+                  <!-- 区块: 继续对话 · .newtab-card -->
+                  <div class="newtab-card">
+                    <div class="newtab-card__head">
+                      <span>继续对话</span>
+                      <button class="newtab-card__more">全部会话</button>
+                    </div>
+                    <ul class="newtab-list">
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #ff8f3c">✦</span>
+                        <span class="newtab-list__text">整理搜索结果成表格</span>
+                        <span class="newtab-list__time">14:22</span>
+                      </li>
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #5b9dff">✦</span>
+                        <span class="newtab-list__text">对比三个量化格式的显存占用</span>
+                        <span class="newtab-list__time">昨天</span>
+                      </li>
+                      <li class="newtab-list__row">
+                        <span class="newtab-list__fav" style="background: #2fd0b4">✦</span>
+                        <span class="newtab-list__text">帮我把这篇文档存成笔记</span>
+                        <span class="newtab-list__time">周三</span>
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+
+                <div class="newtab__foot">
+                  没有账号，没有同步，没有埋点 · 会话与历史都写在 <b>~/.chengzi-browser/</b>，随时可整目录删除
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ 场景 3：设置 · 模型 ============ -->
+        <section class="scene" data-scene="settings">
+          <div class="win">
+            <!-- 区块: 页签条 · .win-chrome -->
+            <div class="win-chrome">
+              <div class="win-lights">
+                <span class="win-light win-light--r"></span>
+                <span class="win-light win-light--y"></span>
+                <span class="win-light win-light--g"></span>
+              </div>
+              <div class="win-tabs">
+                <div class="win-tab is-active">
+                  <span class="win-tab__favicon" style="background: linear-gradient(140deg, #6c6c7c, #ff8f3c)"></span>
+                  <span class="win-tab__label">设置</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <div class="win-tab">
+                  <span class="win-tab__favicon"></span>
+                  <span class="win-tab__label">新标签页</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <button class="win-tab-new" title="新建标签页 (⌘T)">＋</button>
+              </div>
+              <div class="win-chrome__drag"></div>
+            </div>
+
+            <!-- 区块: 工具栏与地址栏 · .win-toolbar -->
+            <div class="win-toolbar">
+              <div class="win-nav">
+                <button class="win-nav__btn" title="后退">←</button>
+                <button class="win-nav__btn is-disabled" title="前进">→</button>
+                <button class="win-nav__btn is-disabled" title="重新加载">⟳</button>
+              </div>
+              <div class="win-addr">
+                <span class="win-addr__lock" title="应用内页面">⚙</span>
+                <span class="win-addr__text">chengzi://<span>settings/model</span></span>
+                <span class="win-addr__badge">应用内页面</span>
+              </div>
+              <div class="win-actions">
+                <button class="win-action" title="扩展程序">🧩</button>
+                <button class="win-action win-action--ai is-on" id="aiToggleSettings">✦ AI</button>
+                <span class="win-avatar" title="本机配置文件 · 未登录">橙</span>
+                <button class="win-action" title="自定义及控制橙子browser" id="menuBtnSettings">⋮</button>
+                <div class="chrome-menu" id="chromeMenuSettings">
+                  <button class="chrome-menu__item"><span>新建标签页</span><kbd>⌘T</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>历史记录</span><kbd>⌘Y</kbd></button>
+                  <button class="chrome-menu__item"><span>下载内容</span><kbd>⌘⇧J</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item is-primary"><span>设置</span><kbd>⌘,</kbd></button>
+                  <button class="chrome-menu__item"><span>AI 权限与隐私</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>关于橙子browser</span></button>
+                  <div class="chrome-menu__foot">0.1.0 · 纯本地 · 无账号</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-body">
+              <!-- 区块: 设置导航 · .settings-nav -->
+              <aside class="settings-nav">
+                <div class="settings-nav__group">橙子browser</div>
+                <button class="settings-nav__item">通用</button>
+                <button class="settings-nav__item is-active">模型</button>
+                <button class="settings-nav__item">浏览器</button>
+                <button class="settings-nav__item">AI 权限</button>
+                <div class="settings-nav__group">数据</div>
+                <button class="settings-nav__item">历史与隐私</button>
+                <button class="settings-nav__item">存储位置</button>
+                <div class="settings-nav__group">关于</div>
+                <button class="settings-nav__item">版本与更新</button>
+                <div class="settings-nav__ver">橙子browser 0.1.0 · 本地构建</div>
+              </aside>
+
+              <!-- 区块: 模型服务列表 · .settings-providers -->
+              <div class="settings-providers">
+                <div class="settings-providers__head">
+                  <span>模型服务</span>
+                  <button class="settings-add">＋</button>
+                </div>
+                <div class="settings-proto">
+                  <button class="settings-proto__tab is-on">OpenAI 兼容</button>
+                  <button class="settings-proto__tab">Anthropic</button>
+                </div>
+                <div class="settings-provider-list">
+                  <button class="settings-provider is-active">
+                    <span class="settings-provider__mark" style="background: #4d6bfe">D</span>
+                    <span class="settings-provider__body">
+                      <span class="settings-provider__name">DeepSeek</span>
+                      <span class="settings-provider__url">api.deepseek.com/v1</span>
+                    </span>
+                    <span class="settings-provider__state is-on"></span>
+                  </button>
+                  <button class="settings-provider">
+                    <span class="settings-provider__mark" style="background: #2fd0b4">⌂</span>
+                    <span class="settings-provider__body">
+                      <span class="settings-provider__name">本地 Ollama <em class="settings-provider__tag">本机</em></span>
+                      <span class="settings-provider__url">127.0.0.1:11434/v1</span>
+                    </span>
+                    <span class="settings-provider__state is-on"></span>
+                  </button>
+                  <button class="settings-provider">
+                    <span class="settings-provider__mark" style="background: #d97757">A</span>
+                    <span class="settings-provider__body">
+                      <span class="settings-provider__name">Anthropic</span>
+                      <span class="settings-provider__url">api.anthropic.com/v1</span>
+                    </span>
+                    <span class="settings-provider__state"></span>
+                  </button>
+                  <button class="settings-provider">
+                    <span class="settings-provider__mark" style="background: #6c6c7c">＋</span>
+                    <span class="settings-provider__body">
+                      <span class="settings-provider__name">自定义端点</span>
+                      <span class="settings-provider__url">任意 OpenAI 兼容服务</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 区块: 模型服务详情 · .settings-detail -->
+              <div class="settings-detail">
+                <div class="settings-detail__scroll">
+                  <header class="settings-detail__head">
+                    <div class="settings-detail__title">
+                      DeepSeek
+                      <span class="settings-detail__proto">OpenAI 兼容协议</span>
+                    </div>
+                    <div class="settings-detail__acts">
+                      <button class="settings-ghost">测试连接</button>
+                      <button class="settings-ghost is-danger">删除</button>
+                    </div>
+                  </header>
+
+                  <div class="settings-form">
+                    <label class="settings-field">
+                      <span class="settings-field__label">名称</span>
+                      <span class="settings-field__input">DeepSeek</span>
+                    </label>
+                    <label class="settings-field">
+                      <span class="settings-field__label">接口地址</span>
+                      <span class="settings-field__input">https://api.deepseek.com/v1</span>
+                      <span class="settings-field__hint">不要带 /models，拉取模型时会自动补</span>
+                    </label>
+                    <label class="settings-field">
+                      <span class="settings-field__label">API Key</span>
+                      <span class="settings-field__input is-mono">sk-••••••••••••••••3f7c</span>
+                      <span class="settings-field__hint">保存在 <code>~/.chengzi-browser/providers.json</code>（0600）</span>
+                    </label>
+                    <div class="settings-field">
+                      <span class="settings-field__label">协议</span>
+                      <div class="settings-radio">
+                        <span class="settings-radio__opt is-on">OpenAI 兼容</span>
+                        <span class="settings-radio__opt">Anthropic Messages</span>
+                      </div>
+                      <span class="settings-field__hint"
+                        >协议只影响请求体与流式解析；工具调用两种协议都支持</span
+                      >
+                    </div>
+                  </div>
+
+                  <div class="settings-models">
+                    <div class="settings-models__head">
+                      <span>模型</span>
+                      <button class="settings-ghost">从端点拉取</button>
+                      <button class="settings-ghost is-primary">＋ 添加模型</button>
+                    </div>
+                    <table class="settings-model-table">
+                      <thead>
+                        <tr>
+                          <th>模型 ID</th>
+                          <th>能力</th>
+                          <th>上下文</th>
+                          <th>价格 / 1M</th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td>
+                            <div class="settings-model-name">deepseek-chat</div>
+                            <div class="settings-model-sub">默认对话模型</div>
+                          </td>
+                          <td>
+                            <span class="settings-cap">文本</span>
+                            <span class="settings-cap">工具</span>
+                            <span class="settings-cap">温度</span>
+                          </td>
+                          <td class="settings-model-num">128K</td>
+                          <td class="settings-model-num">¥2 / ¥8</td>
+                          <td class="settings-model-act">编辑</td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <div class="settings-model-name">deepseek-reasoner</div>
+                            <div class="settings-model-sub">推理模型 · 输出思维链</div>
+                          </td>
+                          <td>
+                            <span class="settings-cap">文本</span>
+                            <span class="settings-cap">推理</span>
+                            <span class="settings-cap">工具</span>
+                          </td>
+                          <td class="settings-model-num">64K</td>
+                          <td class="settings-model-num">¥4 / ¥16</td>
+                          <td class="settings-model-act">编辑</td>
+                        </tr>
+                        <tr>
+                          <td>
+                            <div class="settings-model-name">qwen2.5-coder:7b <em class="settings-model-local">本机</em></div>
+                            <div class="settings-model-sub">Ollama · 已下载 4.7 GB</div>
+                          </td>
+                          <td>
+                            <span class="settings-cap">文本</span>
+                            <span class="settings-cap">工具</span>
+                          </td>
+                          <td class="settings-model-num">32K</td>
+                          <td class="settings-model-num">本地算力</td>
+                          <td class="settings-model-act">编辑</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div class="settings-note">
+                    <b>纯本地承诺：</b>橙子browser 不含任何自建服务端。模型请求只发往你在此填写的接口地址；
+                    浏览器数据、会话记录、API Key 全部留在本机 <code>~/.chengzi-browser</code>，卸载即删。
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============ 场景 4：架构设计 ============ -->
+        <section class="scene" data-scene="design">
+          <div class="win">
+            <!-- 区块: 页签条 · .win-chrome -->
+            <div class="win-chrome">
+              <div class="win-lights">
+                <span class="win-light win-light--r"></span>
+                <span class="win-light win-light--y"></span>
+                <span class="win-light win-light--g"></span>
+              </div>
+              <div class="win-tabs">
+                <div class="win-tab is-active">
+                  <span class="win-tab__favicon" style="background: linear-gradient(140deg, #2fd0b4, #ff8f3c)"></span>
+                  <span class="win-tab__label">架构设计 · 0.1 草案</span>
+                  <span class="win-tab__close">✕</span>
+                </div>
+                <button class="win-tab-new" title="新建标签页 (⌘T)">＋</button>
+              </div>
+              <div class="win-chrome__drag"></div>
+            </div>
+
+            <!-- 区块: 工具栏与地址栏 · .win-toolbar -->
+            <div class="win-toolbar">
+              <div class="win-nav">
+                <button class="win-nav__btn" title="后退">←</button>
+                <button class="win-nav__btn is-disabled" title="前进">→</button>
+                <button class="win-nav__btn is-disabled" title="重新加载">⟳</button>
+              </div>
+              <div class="win-addr">
+                <span class="win-addr__lock" title="应用内页面">📄</span>
+                <span class="win-addr__text">chengzi://<span>design</span></span>
+                <span class="win-addr__badge">应用内页面</span>
+              </div>
+              <div class="win-actions">
+                <button class="win-action" title="扩展程序">🧩</button>
+                <button class="win-action win-action--ai" id="aiToggleDesign">✦ AI</button>
+                <span class="win-avatar" title="本机配置文件 · 未登录">橙</span>
+                <button class="win-action" title="自定义及控制橙子browser" id="menuBtnDesign">⋮</button>
+                <div class="chrome-menu" id="chromeMenuDesign">
+                  <button class="chrome-menu__item"><span>新建标签页</span><kbd>⌘T</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>历史记录</span><kbd>⌘Y</kbd></button>
+                  <button class="chrome-menu__item"><span>下载内容</span><kbd>⌘⇧J</kbd></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item is-primary"><span>设置</span><kbd>⌘,</kbd></button>
+                  <button class="chrome-menu__item"><span>AI 权限与隐私</span></button>
+                  <div class="chrome-menu__sep"></div>
+                  <button class="chrome-menu__item"><span>关于橙子browser</span></button>
+                  <div class="chrome-menu__foot">0.1.0 · 纯本地 · 无账号</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="design">
+              <div class="design__scroll">
+                <h1 class="design__h1">橙子browser · 纯本地 AI 浏览器</h1>
+                <p class="design__lead">
+                  <p>
+                    沿用 every-code 的「WebContentsView + CDP + 单工具 code mode」骨架，
+                    Agent Loop 换成 <code>pi-agent</code>（事件流 / 工具循环 / 中断 / 钩子），
+                    把整条服务端链路换成主进程内的本地 Agent；模型只连用户自己填的端点（OpenAI 兼容 / Anthropic 双协议）。
+                  </p>
+                </p>
+
+                <!-- 区块: 分层图 · .design-layers -->
+                <div class="design-layers">
+                  <div class="design-layer">
+                    <div class="design-layer__tag">渲染层 · Vue 3</div>
+                    <div class="design-layer__title">只画 UI，不碰网页</div>
+                    <ul class="design-layer__list">
+                      <li>标签条 / 地址栏 / 前进后退</li>
+                      <li>占位 div（把矩形报给主进程）</li>
+                      <li>AI 侧栏：会话流 / 时间线 / 输入框（权限只留一个模式胶囊）</li>
+                      <li>设置：模型、隐私、存储</li>
+                    </ul>
+                  </div>
+                  <div class="design-arrow">⇅ IPC（invoke / send）</div>
+                  <div class="design-layer design-layer--main">
+                    <div class="design-layer__tag">主进程 · Node</div>
+                    <div class="design-layer__title">状态与能力的唯一来源</div>
+                    <ul class="design-layer__list">
+                      <li><b>TabManager</b>：WebContentsView 增删、bounds、淘汰</li>
+                      <li><b>CDP</b>：remote-debugging-port → targetId → browser-cdp.json</li>
+                      <li><b>Agent Loop</b>：pi-agent-core（事件流 / 工具循环 / 中断 / 钩子）</li>
+                      <li><b>Store</b>：settings / providers / sessions / history</li>
+                    </ul>
+                  </div>
+                  <div class="design-arrow">setBounds / debugger / spawn</div>
+                  <div class="design-layer">
+                    <div class="design-layer__tag">Chromium · 每个标签一个 WebContentsView</div>
+                    <div class="design-layer__title">真实网页，登录态独立分区</div>
+                    <ul class="design-layer__list">
+                      <li>partition: <code>persist:chengzi-browser</code></li>
+                      <li>任意站点可开（不受 X-Frame-Options 限制）</li>
+                      <li>CDP 让 AI 操作「用户正在看的那一页」</li>
+                    </ul>
+                  </div>
+                  <div class="design-arrow">Agent / streamSimple</div>
+                  <div class="design-layer design-layer--lib">
+                    <div class="design-layer__tag">Agent 底座 · pi 生态（pi-agent-core / pi-ai / pi-codemode 1.10）</div>
+                    <div class="design-layer__title">不自己写 loop，也不自己写沙箱</div>
+                    <ul class="design-layer__list">
+                      <li><b>Agent</b>：transcript + 事件流 + 工具执行 + 中断</li>
+                      <li><b>pi-ai</b>：多 provider，compat 补丁层处理各家差异</li>
+                      <li><b>pi-codemode</b>：QuickJS-WASM 沙箱，worker 线程，硬超时 + 内存上限</li>
+                      <li><b>beforeToolCall / afterToolCall</b>：权限粗筛与结果改写</li>
+                      <li><b>faux provider</b>：不联网跑完整循环，当单测底座</li>
+                      <li><b>并发控制</b>：一标签一会话 + 写命令串行 + 资源锁（另见 concurrency 一节）</li>
+                    </ul>
+                  </div>
+                  <div class="design-arrow">HTTP 流式（只连用户填的地址）</div>
+                  <div class="design-layer design-layer--ext">
+                    <div class="design-layer__tag">模型端点 · 本机或用户自填</div>
+                    <div class="design-layer__title">Ollama / LM Studio / OpenAI 兼容 / Anthropic</div>
+                    <ul class="design-layer__list">
+                      <li>无账号体系、无中转服务</li>
+                      <li>API Key 只存本地文件（0600）</li>
+                    </ul>
+                  </div>
+                </div>
+
+                <!-- 区块: 关键决策 · .design-sec -->
+                <h2 class="design__h2">关键决策</h2>
+                <div class="design-decisions">
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么用 WebContentsView 而不是 iframe / webview</div>
+                    <div class="design-decision__a">
+                      iframe 会被 <code>X-Frame-Options</code> 挡住，多数站点直接空白；webview 已不推荐。
+                      WebContentsView 是独立渲染进程，可开任意站点，代价是叠在渲染层之上、CSS 管不住，
+                      所以必须由渲染层上报矩形、主进程 setBounds，浮层出现时显式隐藏。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么让 AI 走 CDP 驱动「同一个页面」</div>
+                    <div class="design-decision__a">
+                      另起 headless 浏览器的话，登录态、Cookie、代理、用户当前视图全对不上，用户也看不见 AI 在做什么。
+                      打开 Electron 的 <code>--remote-debugging-port=0</code>，AI 就能驱动用户眼前这一页，
+                      点击和输入实时可见；端口只监听回环。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么 Agent 底座用 pi 生态而不是自研</div>
+                    <div class="design-decision__a">
+                      流式解析、工具参数流式拼 JSON、串/并行调度、中断、上下文裁剪、重试退避——
+                      这些每一条都是坑。pi-agent 把它们做成了可组合的钩子（
+                      <code>beforeToolCall</code> / <code>transformContext</code> / <code>onUpdate</code>），
+                      权限分级和事件流都能挂上去，不用改它源码。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么连沙箱也用 pi-codemode（实测结论）</div>
+                    <div class="design-decision__a">
+                      原计划照搬 every-code 的 <code>node:vm</code>。实测它可被
+                      <code>this.constructor.constructor("return process")()</code> 逃逸，
+                      直接读出主进程 <code>process.env</code> 里的 API Key。
+                      模型能读任意网页 ⇒ 提示注入 ⇒ Key 泄露。
+                      <code>pi-codemode</code> 是 QuickJS-WASM + worker，实测 process/require/fetch/WebAssembly 全不可达，
+                      死循环 1s 硬断、内存有上限。这一环不是可选项。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么只给模型一个 code mode 工具</div>
+                    <div class="design-decision__a">
+                      细粒度工具（snapshot/click/fill/… 29 个）schema 约 2.2 万 token，且每次操作都要一次模型往返。
+                      改成单个 <code>browser_codemode</code>（约 230 token）：模型写一段 JS，脚本里逐条
+                      <code>await browser("click", "@e3")</code>，一次调用跑完整个流程。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么支持 openai + anthropic 双协议</div>
+                    <div class="design-decision__a">
+                      本地模型几乎都暴露 OpenAI 兼容端点（Ollama、LM Studio、llama.cpp）；
+                      而 Claude 系列只有 Messages 协议。两者共用一套 Agent Loop，只在请求体构造与
+                      SSE 解析上分叉，工具调用结果统一成内部的 <code>ToolCall</code> 结构。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">多个会话 / 定时任务同时操作，怎么不打架</div>
+                    <div class="design-decision__a">
+                      四道闸门，缺一条就会出现静默错误：<br />
+                      ① <b>一标签一会话</b> + <code>--pin-tab</code>（绑定的页没了就硬失败）<br />
+                      ② <b>会话内写命令串行</b>（实测：并发两条 <code>open</code> 都报成功但只一条生效）<br />
+                      ③ <b>淘汰不碰别人在用的标签</b>（现有按创建时间淘汰会踢掉在用的页）<br />
+                      ④ <b>域名/全局锁 + TTL</b>（定时任务与前台不抢同一账号）<br />
+                      实测发现：绑定冲突后 agent-browser 会<b>静默新建标签并返回成功</b>——
+                      模型以为在操作用户的页面，实际在另一个页上。这比报错危险得多。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">同一个网站要同时登两个账号，怎么做到</div>
+                    <div class="design-decision__a">
+                      <b>先纠正一个错误认知：</b>Agent 会话的 <code>--session</code> 只管标签绑定与命令归属，
+                      <b>不隔离 cookie</b>。所有标签共用一个 <code>persist:everycode-browser</code> 分区，
+                      所以会话 b 打开同一站点会看到会话 a 的登录态。<br />
+                      <b>方案：账号空间（profile）= Electron 的 <code>persist:</code> 分区。</b><br />
+                      <code>partition: `persist:czprofile-${'{'}profileId{'}'}`</code> —— 每个空间一套独立的
+                      cookie / localStorage / IndexedDB。标签条上用颜色角标区分（●工 / ●个）。<br />
+                      <b>登录态保持：</b><code>persist:</code> 本身就会落盘，但退出前必须补两句 ——
+                      <code>flushStorageData()</code>（DOMStorage）与 <code>cookies.flushStore()</code>（cookie），
+                      漏了后者会出现「localStorage 还在、cookie 没了」的半登录态。
+                    </div>
+                  </div>
+                  <div class="design-decision">
+                    <div class="design-decision__q">为什么权限不用一排开关，而是「模式 + 规则 + 审批」</div>
+                    <div class="design-decision__a">
+                      早前在输入框放了一排「读文件 / 写文件 / 执行命令」开关，<b>那是错的</b>。<br />
+                      ① <b>噪音</b>：每会话都要看 6-8 个开关，而它们极少改<br />
+                      ② <b>粒度错了</b>：用户真正要的是「这个项目允许 npm test」，不是「允许所有命令」<br />
+                      ③ <b>与模式重叠</b>：有了「允许编辑」模式，还需要「写文件」开关吗？<br />
+                      改为主流做法（Claude Code / Cursor / Copilot 一致）：<br />
+                      <b>会话级权限模式</b>（输入框一个胶囊）+ <b>规则表</b>（设置页）+ <b>执行时审批</b>。
+                    </div>
+                  </div>
+                </div>
+                <h2 class="design__h2">工具面：1 个执行工具 + 2 个编排工具</h2>
+                <div class="design-codemode">
+                  <div class="design-codemode__col">
+                    <div class="design-codemode__label">
+                      模型写的脚本 · <b>1 次调用</b> · 参数 { code, timeoutMs? }
+                    </div>
+                    <pre class="cm-code"><span class="c">// 一次调用跑完整个流程，中间结果不进上下文</span>
+<span class="k">const</span> s = <span class="k">await</span> browser(<span class="s">"snapshot"</span>)
+<span class="k">await</span> browser(<span class="s">"fill"</span>, <span class="s">"@e12"</span>, <span class="s">"本地大模型推荐"</span>)
+<span class="k">await</span> browser(<span class="s">"press"</span>, <span class="s">"Enter"</span>)
+<span class="k">await</span> browser(<span class="s">"wait"</span>, <span class="s">"--load"</span>, <span class="s">"networkidle"</span>)
+<span class="k">const</span> r = <span class="k">await</span> browser(
+  <span class="s">"eval"</span>,
+  <span class="s">"[...document.querySelectorAll('.r')]"</span> +
+  <span class="s">".slice(0,3).map(e=>e.innerText)"</span>
+)
+
+<span class="c">// 只把结论交给模型，上万的 DOM 文本留在沙箱里</span>
+emit({ origin: s.data.origin, first: r.data.result })</pre>
+                  </div>
+                  <div class="design-codemode__col">
+                    <div class="design-codemode__label">
+                      渲染层看到 · 一回合一条时间线 · <b>逐步可回看</b>
+                    </div>
+                    <div class="cm-render">
+                      <div class="ai-tl">
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-ev__head">
+                              <span class="ai-ev__name">读取页面结构</span>
+                              <span class="ai-ev__arg">snapshot</span>
+                              <span class="ai-ev__meta">0.4s</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-ev__head">
+                              <span class="ai-ev__name">聚焦并输入</span>
+                              <span class="ai-ev__arg">fill @e12 「本地大模型推荐」</span>
+                              <span class="ai-ev__meta">0.2s</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-ev__head">
+                              <span class="ai-ev__name">提交搜索</span>
+                              <span class="ai-ev__arg">press Enter</span>
+                              <span class="ai-ev__meta">0.3s</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-ev__head">
+                              <span class="ai-ev__name">等待结果稳定</span>
+                              <span class="ai-ev__arg">wait networkidle</span>
+                              <span class="ai-ev__meta">0.7s</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="ai-ev is-done">
+                          <span class="ai-ev__node"><svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg></span>
+                          <div class="ai-ev__body">
+                            <div class="ai-ev__head">
+                              <span class="ai-ev__name">提取前三条</span>
+                              <span class="ai-ev__arg">eval 3 条</span>
+                              <span class="ai-ev__meta">0.2s</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="cm-render__notes">
+                        <span class="cm-render__note">plan → 计划卡 4/5 + 进度条</span>
+                        <span class="cm-render__note cm-render__note--task">task → 子 agent 卡 + 嵌套时间线</span>
+                      </div>
+                      <div class="cm-render__emit"><b>emit 1 条</b> · <code>{ origin, first }</code> 进正文，不占事件行</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="design-split__note" style="margin-top: 12px">
+                  <p>
+                    <b>沙箱里的名字（浏览器）：</b><code>browser</code> / <code>text</code> /
+                    <code>emit</code> / <code>sleep</code> / <code>console</code> / <code>api</code>。
+                    脚本跑在 <b>QuickJS-WASM（pi-codemode）</b> 的 worker 线程里，没有
+                    require、process、fetch、WebAssembly（已实测），硬超时 + 内存上限。
+                  </p>
+                  <p>
+                    <b>文件与命令能力也在这个沙箱里：</b><code>read</code> / <code>write</code> /
+                    <code>edit</code> / <code>rm</code> / <code>find</code> / <code>grep</code> /
+                    <code>bash</code> / <code>webFetch</code> 等全部注入为全局函数，
+                    但<b>执行工具仍然只有 1 个</b>（能力索引常驻约 150 token，详细签名用 <code>api()</code> 按需展开）。
+                  </p>
+                  <p>
+                    <b>另外两个是编排工具，不进沙箱：</b>
+                    <code>plan</code> 维护本轮待办清单，直接渲染成计划卡（<code>4/5</code> + 进度条 + 清单）；
+                    <code>task</code> 拉起子 agent，独立上下文、独立事件流，渲染成嵌套时间线。
+                    它们必须是 Agent 层的一等公民——状态要跨调用存活，形状要固定，权限要单独判。
+                  </p>
+                  <p>
+                    <b>对话与时间线按桌面 Agent 规范重做：</b>正文 Markdown 无气泡，工具一行一个事件（竖轴 + 状态节点 + 可展开参数/结果），
+                    只有 plan 与 task 值得独立卡片；思考默认折叠。详见 <code>docs/agent-ui-spec.md</code>。
+                  </p>
+                  <p>
+                    <b>tab 系列不走 CLI：</b>Electron 的 CDP 不支持 Target.createTarget，
+                    <code>tab new/close</code> 由应用自己的 TabManager 接管，否则必报 Not supported。
+                  </p>
+                  <p>
+                    <b>权限：模式 + 规则 + 审批（不是一排开关）。</b>
+                    输入框里只有一个模式胶囊（手动审批 / 允许编辑 / 只做计划）；
+                    细粒度规则（<code>allow</code> / <code>ask</code> / <code>deny</code>）在设置页；
+                    遇到危险命令才弹审批。<code>rm -rf</code> / <code>sudo</code> / <code>curl|sh</code>
+                    无论什么模式都不自动放行。
+                  </p>
+                  <p>
+                    <b>页面在后台会自动降级：</b>WebContentsView 没显示该标签时视口是 0×0，
+                    真实鼠标事件会被丢掉（CLI 会等 5 秒再默默返回成功）。此时 click/fill 改走脚本触发，
+                    截图改整页，时间线会标出「页面在后台，改用脚本触发」。
+                  </p>
+                </div>
+
+                <!-- 区块: 会话输入框 · .design-split -->
+                <h2 class="design__h2">会话输入框：富文本胶囊 + 五类会话级设置</h2>
+                <div class="design-split">
+                  <div class="design-split__text">
+                    <p>
+                      <b>富文本 = CodeMirror 6 + 装饰层，不是 contenteditable。</b>
+                      文档仍是纯文本字符串，skill / 路径只是视觉胶囊（<code>Decoration.replace</code>），
+                      发给模型时 <code>doc.toString()</code> 直接就是带 <code>/skillname</code> 的纯文本，零转换。
+                    </p>
+                    <p>
+                      不用 contenteditable 的原因：那会把<b>选区、IME（中文输入）、撤销、粘贴</b>
+                      全部变成自研状态机，而这三样都是坑。
+                    </p>
+                    <p>
+                      <b>斜杠菜单不误触发：</b><code>/</code> 必须顶格或跟在空白后，
+                      所以 <code>https://example.com</code> 和 <code>~/projects</code> 里的斜杠不会弹菜单。
+                    </p>
+                    <p>
+                      <b>模型不单独占一行：</b>输入框底部只有一条工具条——附件 / 权限模式 / 模型胶囊 / token / 发送。
+                      模型名收进胶囊，思考强度与上下文大小在展开面板里调，与主流桌面 Agent 一致。
+                    </p>
+                    <p>
+                      <b>五个设置全部属于会话：</b>工作目录、skill、模型、思考强度、上下文大小。
+                      新会话继承默认值，随时可改，都不需要重建 Agent（直接改 <code>agent.state</code>）。
+                    </p>
+                  </div>
+                  <div class="design-code">
+                    <div class="design-code__bar"><span>composer</span><span>会话级设置</span></div>
+<pre><code>// 会话设置（全部属于这一个会话）
+interface SessionSettings {
+  workspaceRoot: string | null   // 工具根目录
+  skills: string[]               // 已启用技能
+  model: {
+    providerId: string
+    modelId: string
+    thinkingLevel: ThinkingLevel // off|minimal|low|medium|high
+    contextWindow: number        // 本次请求声明的窗口
+  }
+}
+
+// 运行时切换，均不需要重建 Agent
+agent.state.thinkingLevel = 'high'
+agent.state.model = { ...model, contextWindow: 32000 }
+
+// 思考档位必须动态生成，不写死
+getSupportedThinkingLevels(model)
+// reasoning:false → ['off']
+// reasoning:true  → ['off','minimal','low','medium','high']</code></pre>
+                  </div>
+                </div>
+                <div class="design-split__note" style="margin-top: 12px">
+                  <p>
+                    <b>中途修改只影响后续请求：</b>正在跑的脚本拿着旧参数跑完，
+                    UI 要提示「下一轮生效」，不能让用户以为立即生效。
+                  </p>
+                  <p>
+                    <b>上下文只做截断，不做摘要：</b>按「消息组」截断，
+                    绝不能把 <code>toolCall</code> 与 <code>toolResult</code> 拆开（拆了直接 400）。
+                  </p>
+                  <p>
+                    <b>技能索引常驻、正文按需：</b>system prompt 里只放 name + description（几十 token），
+                    用户 <code>/research</code> 选中后才把 SKILL.md 全文作为一条 system 消息追加。
+                  </p>
+                </div>
+
+                <!-- 区块: IPC 通道 · .design-sec -->
+                <h2 class="design__h2">IPC 通道（首版）</h2>
+                <table class="design-table">
+                  <thead>
+                    <tr>
+                      <th>channel</th>
+                      <th>方向</th>
+                      <th>参数</th>
+                      <th>返回 / 载荷</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr><td>browser:create</td><td>R→M invoke</td><td>{ url?, scope? }</td><td>TabInfo</td></tr>
+                    <tr><td>browser:close</td><td>R→M invoke</td><td>tabId</td><td>void</td></tr>
+                    <tr><td>browser:navigate</td><td>R→M invoke</td><td>(tabId, url)</td><td>TabInfo（仅 http/https）</td></tr>
+                    <tr><td>browser:back / forward / reload / stop</td><td>R→M invoke</td><td>tabId</td><td>void</td></tr>
+                    <tr><td>browser:set-bounds</td><td>R→M send</td><td>(tabId, {x,y,w,h,visible})</td><td>—（高频，静默）</td></tr>
+                    <tr><td>browser:set-active</td><td>R→M send</td><td>tabId</td><td>—（驱动 CDP 当前页）</td></tr>
+                    <tr><td>browser:changed / closed</td><td>M→R send</td><td>—</td><td>{ tab } / { tabId }</td></tr>
+                    <tr><td>browser:open-request</td><td>M→R send</td><td>—</td><td>{ tabId, url }（target=_blank）</td></tr>
+                    <tr><td>agent:send</td><td>R→M invoke</td><td>{ sessionId, text, tabId }</td><td>runId</td></tr>
+                    <tr><td>agent:delta / step / done</td><td>M→R send</td><td>—</td><td>流式增量 / 步骤 / 结束</td></tr>
+                    <tr><td>agent:cancel</td><td>R→M invoke</td><td>runId</td><td>void</td></tr>
+                    <tr><td>session:settings-get / set</td><td>R→M invoke</td><td>{ sessionId, patch }</td><td>SessionSettings</td></tr>
+                    <tr><td>workspace:pick</td><td>R→M invoke</td><td>—</td><td>{ path } | null（showOpenDialog）</td></tr>
+                    <tr><td>workspace:recent</td><td>R→M invoke</td><td>—</td><td>string[]（最近 5 个）</td></tr>
+                    <tr><td>skills:list</td><td>R→M invoke</td><td>—</td><td>{ name, description }[]</td></tr>
+                    <tr><td>skills:read</td><td>R→M invoke</td><td>(folder, file)</td><td>markdown 正文</td></tr>
+                    <tr><td>thinking:levels</td><td>R→M invoke</td><td>modelId</td><td>ThinkingLevel[]（getSupportedThinkingLevels）</td></tr>
+                    <tr><td>approval:request</td><td>M→R send</td><td>—</td><td>{ runId, kind, command, cwd, reason }</td></tr>
+                    <tr><td>approval:reply</td><td>R→M invoke</td><td>(runId, allow)</td><td>void（超时 5min 按拒）</td></tr>
+                    <tr><td>settings:get / set</td><td>R→M invoke</td><td>patch</td><td>Settings</td></tr>
+                    <tr><td>providers:list / save / test</td><td>R→M invoke</td><td>Provider</td><td>Provider[] / 连通性</td></tr>
+                  </tbody>
+                </table>
+
+                <!-- 区块: 数据目录 · .design-sec -->
+                <h2 class="design__h2">本地数据目录</h2>
+                <div class="design-split">
+                  <pre class="design-code">~/.chengzi-browser/         # CHENGZI_HOME 可覆盖
+├── settings.json          # 主题、默认引擎、AI 权限
+├── providers.json         # 厂商 / 端点 / Key（0600）
+├── models.json            # 模型能力：上下文、推理、价格
+├── browser-cdp.json       # 端口 + targetId 映射（600，退出即删）
+├── sessions/&lt;id&gt;.json      # AI 会话与步骤记录
+├── history.db             # 浏览历史（SQLite）
+├── downloads/
+└── logs/</pre>
+                  <div class="design-split__note">
+                    <p><b>没有的东西：</b>账号、token 刷新、设备注册、云端工具库、自动更新服务器。</p>
+                    <p>
+                      <b>可整目录删除：</b>卸载或执行「清除全部数据」时直接删 <code>~/.chengzi-browser</code>，
+                      不留残留。
+                    </p>
+                    <p>
+                      <b>Key 的保护：</b>文件权限 0600；渲染层永远拿不到明文，只有
+                      <code>providers:test</code> 这类主进程内调用会用一次。
+                    </p>
+                  </div>
+                </div>
+
+                <!-- 区块: 里程碑 · .design-sec -->
+                <h2 class="design__h2">实现里程碑</h2>
+                <ol class="design-miles">
+                  <li class="design-mile">
+                    <span class="design-mile__tag is-done">M0</span>
+                    <div>
+                      <div class="design-mile__title">工程骨架</div>
+                      <div class="design-mile__desc">
+                        electron-vite + Vue 3 + TS + Tailwind；主/预加载/渲染三段；单窗口。
+                      </div>
+                    </div>
+                  </li>
+                  <li class="design-mile">
+                    <span class="design-mile__tag is-done">M1</span>
+                    <div>
+                      <div class="design-mile__title">浏览器可用</div>
+                      <div class="design-mile__desc">
+                        TabManager、地址栏、占位 div 对账、setBounds、标签淘汰、⌘T/⌘W、target=_blank 处理。
+                      </div>
+                    </div>
+                  </li>
+                  <li class="design-mile">
+                    <span class="design-mile__tag is-next">M2</span>
+                    <div>
+                      <div class="design-mile__title">CDP 打通</div>
+                      <div class="design-mile__desc">
+                        remote-debugging-port=0、DevToolsActivePort 读取、targetId 捕获、browser-cdp.json 节流写入。
+                      </div>
+                    </div>
+                  </li>
+                  <li class="design-mile">
+                    <span class="design-mile__tag">M3</span>
+                    <div>
+                      <div class="design-mile__title">AI 能动页面</div>
+                      <div class="design-mile__desc">
+                        接入 pi-agent（Agent + 事件流 + 中断）、codemode 沙箱与命令白名单、plan / task 编排工具、时间线 UI（onUpdate → tool_execution_update）、停止/中断。
+                      </div>
+                    </div>
+                  </li>
+                  <li class="design-mile">
+                    <span class="design-mile__tag">M4</span>
+                    <div>
+                      <div class="design-mile__title">双协议 + 权限</div>
+                      <div class="design-mile__desc">
+                        OpenAI 兼容 / Anthropic Messages 两套适配器；读写权限分级（读页面 / 点击 / 脚本 / 新标签）。
+                      </div>
+                    </div>
+                  </li>
+                  <li class="design-mile">
+                    <span class="design-mile__tag">M5</span>
+                    <div>
+                      <div class="design-mile__title">打包与隐私收尾</div>
+                      <div class="design-mile__desc">
+                        electron-builder 三平台；agent-browser 二进制裁包（或自研 CDP 客户端）；一键清除数据。
+                      </div>
+                    </div>
+                  </li>
+                </ol>
+
+                <!-- 区块: 与 every-code 的差异 · .design-sec -->
+                <h2 class="design__h2">相对 every-code：删掉什么</h2>
+                <div class="design-drop">
+                  <div class="design-drop__col">
+                    <div class="design-drop__title">整个删掉</div>
+                    <ul>
+                      <li><code>src/renderer/src/api/*</code> 除 llm 外的 15 个文件</li>
+                      <li>WebSocket 执行通道（<code>loop/execution.ts</code>）</li>
+                      <li>自研 Agent Loop（改用 <code>pi-agent-core</code>）</li>
+                      <li>服务端工具库登记与版本校验</li>
+                      <li>MCP slug 别名同步、智能体商店安装</li>
+                      <li>schedule、updater、登录、反馈、健康检查</li>
+                    </ul>
+                  </div>
+                  <div class="design-drop__col">
+                    <div class="design-drop__title">原样保留</div>
+                    <ul>
+                      <li><code>main/browser/*</code> 七个文件（含 5 个已踩过的坑）</li>
+                      <li><code>shared/browser.ts</code> 通道与类型</li>
+                      <li><code>BrowserTabView.vue</code> 占位对账逻辑</li>
+                      <li>code mode 命令白名单 + 后台降级</li>
+                      <li>模型配置页结构与 <code>providerPresets.ts</code></li>
+                    </ul>
+                  </div>
+                  <div class="design-drop__col">
+                    <div class="design-drop__title">必须重写</div>
+                    <ul>
+                      <li>沙箱：<code>node:vm</code> → <code>pi-codemode</code>（QuickJS-WASM）</li>
+                      <li>工具签名：<code>run(args)</code> → <code>execute(id, params, signal, onUpdate)</code></li>
+                      <li>参数 schema：typebox → <code>pi-schema</code></li>
+                      <li>模型对象：用户配置自己建 <code>createProvider</code>，不用内置模型表</li>
+                      <li>权限：粗筛走 <code>beforeToolCall</code>，细筛在 <code>browser()</code> 内</li>
+                      <li>会话存储：JSON 文件替代服务端会话</li>
+                    </ul>
+                  </div>
+                </div>
+
+                <div class="design__foot">
+                  下一步：确认原型后，我按 M0 → M1 顺序落地代码（先跑起来一个能开网页、能切标签的窗口）。
+                  Agent 底座已定：<code>@earendil-works/pi-agent-core</code> + <code>pi-ai</code> + <code>pi-codemode</code> 1.10（MIT）。
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+    <script>
+      // ===== 场景切换（支持 #browser / #home / #settings / #design 直达）=====
+      const nav = document.getElementById('sceneNav')
+      const scenes = [...document.querySelectorAll('.scene')]
+      function goScene(name) {
+        const btn = [...nav.querySelectorAll('.stage-scene-btn')].find((b) => b.dataset.scene === name)
+        if (!btn) return
+        nav.querySelectorAll('.stage-scene-btn').forEach((b) => b.classList.toggle('is-active', b === btn))
+        scenes.forEach((s) => s.classList.toggle('is-active', s.dataset.scene === name))
+        if (location.hash.slice(1) !== name) history.replaceState(null, '', '#' + name)
+      }
+      nav.addEventListener('click', (e) => {
+        const btn = e.target.closest('.stage-scene-btn')
+        if (btn) goScene(btn.dataset.scene)
+      })
+      if (location.hash.length > 1) goScene(location.hash.slice(1))
+
+      // ===== 主题切换 =====
+      document.getElementById('themeBtn').addEventListener('click', () => {
+        const html = document.documentElement
+        html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark'
+      })
+
+      // ===== AI 侧栏收起 / 展开 =====
+      const winBody = document.getElementById('winBody')
+      const aiToggle = document.getElementById('aiToggle')
+      const aiCollapse = document.getElementById('aiCollapse')
+      const setPanel = (on) => {
+        winBody.classList.toggle('is-collapsed', !on)
+        aiToggle.classList.toggle('is-on', on)
+      }
+      aiToggle.addEventListener('click', () => setPanel(winBody.classList.contains('is-collapsed')))
+      aiCollapse.addEventListener('click', () => setPanel(false))
+
+      // ===== 折叠交互：思考 / 计划 / 时间线事件 / 子 agent 任务 =====
+      const foldTargets = {
+        think: () => document.getElementById('thinkCard'),
+        plan: () => document.getElementById('planCard'),
+        task: () => document.getElementById('taskCard')
+      }
+      document.querySelectorAll('[data-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.dataset.toggle
+          if (kind === 'ev') {
+            const ev = btn.closest('.ai-ev')
+            if (ev && !btn.closest('.ai-task')) ev.classList.toggle('is-open')
+            return
+          }
+          const el = foldTargets[kind]?.()
+          if (!el) return
+          if (kind === 'plan') el.classList.toggle('is-folded')
+          else el.classList.toggle('is-open')
+        })
+      })
+
+      // ===== 侧栏执行流：模拟一次真实执行（可反复播放） =====
+      const thread = document.getElementById('aiThread')
+      const sendBtn = document.getElementById('aiSend')
+      const planItems = [...document.querySelectorAll('#planList .ai-plan__item')]
+      const planCount = document.getElementById('planCount')
+      const planBar = document.getElementById('planBar')
+      const outerEvs = [...document.querySelectorAll('#timeline > .ai-ev')]
+      const taskEv = outerEvs[outerEvs.length - 1]
+      const taskStat = taskEv.querySelector('.ai-task__stat')
+      const nestedEvs = [...taskEv.querySelectorAll('.ai-tl--nested .ai-ev')]
+      const runTail = document.querySelector('.ai-run-tail')
+      const checkSvg = '<svg viewBox="0 0 16 16"><path d="M3.4 8.4l2.9 2.9L12.6 5" /></svg>'
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+      let running = false
+      let runSeq = 0
+
+      function setPlanDone(index) {
+        const el = planItems[index]
+        if (!el) return
+        el.classList.remove('is-live')
+        el.classList.add('is-done')
+        el.querySelector('.ai-plan__mark').innerHTML = checkSvg
+        const done = planItems.filter((x) => x.classList.contains('is-done')).length
+        planCount.textContent = `${done}/5`
+        planBar.style.width = `${(done / 5) * 100}%`
+      }
+
+      function resetRun() {
+        outerEvs.forEach((el) => {
+          el.classList.remove('is-done', 'is-live')
+          const node = el.querySelector('.ai-ev__node')
+          if (node && !el.classList.contains('is-live')) node.innerHTML = checkSvg
+        })
+        nestedEvs.forEach((el) => {
+          el.classList.remove('is-done', 'is-live')
+          el.querySelector('.ai-ev__node').innerHTML = checkSvg
+        })
+        planItems.forEach((el) => {
+          el.classList.remove('is-done', 'is-live')
+          el.querySelector('.ai-plan__mark').innerHTML = ''
+        })
+        planCount.textContent = '0/5'
+        planBar.style.width = '0%'
+        taskStat.textContent = '运行中 · 0 步'
+        taskStat.classList.add('is-live')
+        runTail.style.display = 'none'
+        sendBtn.classList.add('ai-send--stop')
+        sendBtn.title = '停止'
+      }
+
+      async function playRun() {
+        if (running) return
+        running = true
+        const token = ++runSeq
+        resetRun()
+        thread.scrollTop = 0
+        const stopped = () => token !== runSeq || !running
+        for (let i = 0; i < 4; i++) {
+          const ev = outerEvs[i]
+          ev.classList.add('is-live')
+          await wait(360)
+          if (stopped()) return
+          ev.classList.remove('is-live')
+          ev.classList.add('is-done')
+          if (i === 0) setPlanDone(0)
+          if (i === 1) setPlanDone(1)
+          if (i === 3) setPlanDone(2)
+        }
+
+        // 子 agent：独立执行一条嵌套时间线
+        taskEv.classList.add('is-live')
+        taskStat.textContent = '运行中 · 0 步'
+        for (let i = 0; i < nestedEvs.length; i++) {
+          const ev = nestedEvs[i]
+          ev.classList.add('is-live')
+          taskStat.textContent = `运行中 · ${i} 步`
+          await wait(320)
+          if (stopped()) return
+          ev.classList.remove('is-live')
+          ev.classList.add('is-done')
+        }
+        if (stopped()) return
+        taskStat.textContent = '已完成 · 3 步 · 4.2s'
+        taskStat.classList.remove('is-live')
+        taskEv.classList.remove('is-live')
+        taskEv.classList.add('is-done')
+        setPlanDone(3)
+
+        // 收尾：第 5 项仍在进行，正文留流式光标
+        const last = planItems[4]
+        last.classList.add('is-live')
+        planCount.textContent = '4/5'
+        planBar.style.width = '80%'
+        runTail.style.display = ''
+        sendBtn.classList.add('ai-send--stop')
+        await wait(420)
+        running = false
+      }
+
+      sendBtn.addEventListener('click', () => {
+        if (running) {
+          runSeq++
+          running = false
+          sendBtn.classList.remove('ai-send--stop')
+          sendBtn.title = '发送'
+          document.querySelectorAll('.ai-ev.is-live').forEach((el) => el.classList.remove('is-live'))
+          return
+        }
+        playRun()
+      })
+
+      // ===== Chrome 风格 ⋮ 主菜单：点开 / 点外面关 =====
+      const menuPairs = [
+        ['menuBtn', 'chromeMenu'],
+        ['menuBtnHome', 'chromeMenuHome'],
+        ['menuBtnSettings', 'chromeMenuSettings'],
+        ['menuBtnDesign', 'chromeMenuDesign']
+      ]
+      const allMenus = () => document.querySelectorAll('.chrome-menu')
+      for (const [btnId, menuId] of menuPairs) {
+        const btn = document.getElementById(btnId)
+        const menu = document.getElementById(menuId)
+        if (!btn || !menu) continue
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation()
+          const willOpen = !menu.classList.contains('is-open')
+          allMenus().forEach((m) => m.classList.remove('is-open'))
+          menu.classList.toggle('is-open', willOpen)
+        })
+      }
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('.chrome-menu')) allMenus().forEach((m) => m.classList.remove('is-open'))
+      })
+      // 菜单里「设置」跳到设置场景
+      document.querySelectorAll('.chrome-menu__item').forEach((item) => {
+        if (item.textContent.trim().startsWith('设置')) item.addEventListener('click', () => goScene('settings'))
+      })
+
+      // ===== 键盘：1/2/3/4 切场景，方便演示 =====
+      window.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return
+        const idx = '1234'.indexOf(e.key)
+        if (idx < 0) return
+        const btns = [...nav.querySelectorAll('.stage-scene-btn')]
+        btns[idx]?.click()
+      })
+
+      // 初始播一遍执行流动画
+      playRun()
+    </script>
+  </body>
+</html>

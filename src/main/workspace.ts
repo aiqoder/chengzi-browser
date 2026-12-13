@@ -1,0 +1,270 @@
+import { app, dialog, type BrowserWindow } from 'electron'
+import { randomUUID } from 'node:crypto'
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
+} from 'node:fs'
+import { opendir } from 'node:fs/promises'
+import { basename, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
+import { checkText, readText, WorkspaceFiles } from './workspace-files'
+import type { Policy } from './permissions'
+
+interface Context {
+  policy?: Policy
+  root: string | null
+  sessionId: string
+  signal: AbortSignal
+  private: boolean
+}
+
+type Args = Record<string, unknown>
+const outputBytes = 50 * 1024
+
+function object(value: unknown): Args {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('工具参数必须是对象')
+  return value as Args
+}
+
+function positive(value: unknown, fallback: number) {
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error('行号和条数必须是正整数')
+  return value
+}
+
+function readLines(text: string, args: Args) {
+  const offset = positive(args.offset, 1)
+  const limit = Math.min(positive(args.limit, 2000), 2000)
+  const lines: { number: number; content: string }[] = []
+  let bytes = 0
+  let number = 0
+  for (const content of splitLines(text)) {
+    if (++number < offset) continue
+    const line = { number, content }
+    bytes += Buffer.byteLength(JSON.stringify(line)) + 1
+    if (lines.length >= limit || bytes > outputBytes - 64) {
+      if (!lines.length) throw new Error('单行超过 50 KiB，无法完整返回')
+      return { data: { lines, next_offset: number } }
+    }
+    lines.push(line)
+  }
+  return { data: { lines, next_offset: null } }
+}
+
+function* splitLines(text: string) {
+  for (const match of text.matchAll(/([^\r\n]*)(?:\r\n?|\n|$)/g)) {
+    if (match[0]) yield match[1]
+  }
+}
+
+function editedText(text: string, args: Args) {
+  let edits = args.edits
+  if (typeof edits === 'string') {
+    try { edits = JSON.parse(edits) } catch { throw new Error('edits 不是有效的 JSON 数组') }
+  }
+  if (edits === undefined) edits = [args]
+  if (!Array.isArray(edits) || !edits.length || edits.length > 64) throw new Error('请提供 1–64 段替换')
+  for (const edit of edits) {
+    const { oldText, newText } = object(edit)
+    if (typeof oldText !== 'string' || !oldText || typeof newText !== 'string') {
+      throw new Error('每段替换需要非空 oldText 和字符串 newText')
+    }
+    const start = text.indexOf(oldText)
+    if (start < 0 || text.indexOf(oldText, start + 1) >= 0) throw new Error('oldText 必须在文件中恰好匹配一次')
+    text = text.slice(0, start) + newText + text.slice(start + oldText.length)
+    checkText(text)
+  }
+  return text
+}
+
+function globMatcher(pattern: unknown) {
+  if (typeof pattern !== 'string' || !pattern || pattern.length > 160 ||
+      /[{}()[\]!\\]/.test(pattern) || pattern.split('*').length > 9) {
+    throw new Error('请使用简单文件名通配符，如 *.ts 或 **/*.md')
+  }
+  return (name: string) => matchesGlob(pattern.includes('/') ? name : basename(name), pattern)
+}
+
+function appendAudit(directory: string, record: object) {
+  const time = new Date().toISOString()
+  const audit = join(directory, `workspace-audit-${time.slice(0, 10)}.jsonl`)
+  const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY |
+    (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+  try {
+    mkdirSync(directory, { recursive: true, mode: 0o700 })
+    const fd = openSync(audit, flags, 0o600)
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error('审计路径异常')
+      writeFileSync(fd, JSON.stringify({ time, ...record }) + '\n')
+    } finally {
+      closeSync(fd)
+    }
+  } catch { console.warn('无法保存工作目录操作摘要') }
+}
+
+export class Workspaces {
+  private readonly files: WorkspaceFiles
+  private readonly directory: string
+  private readonly history: string
+
+  constructor(directory: string) {
+    this.directory = directory
+    this.history = join(directory, 'workspace-recent.json')
+    const appPath = app?.getAppPath?.()
+    this.files = new WorkspaceFiles(appPath ? [directory, appPath] : [directory])
+  }
+
+  async choose(win: BrowserWindow, path?: string, ephemeral = false): Promise<string | null> {
+    if (path === undefined) {
+      const result = await dialog.showOpenDialog(win, {
+        properties: ephemeral ? ['openDirectory', 'dontAddToRecent'] : ['openDirectory']
+      })
+      if (result.canceled || !result.filePaths.length) return null
+      path = result.filePaths[0]
+    }
+    const root = await this.files.root(path)
+    if (!ephemeral) {
+      const recent = [root, ...this.recent().filter(item => item !== root)].slice(0, 5)
+      mkdirSync(this.directory, { recursive: true, mode: 0o700 })
+      const temp = `${this.history}.${randomUUID()}.tmp`
+      writeFileSync(temp, JSON.stringify(recent), { flag: 'wx', mode: 0o600 })
+      renameSync(temp, this.history)
+    }
+    return root
+  }
+
+  recent(): string[] {
+    try {
+      const stat = lstatSync(this.history)
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024) return []
+      const list = JSON.parse(readFileSync(this.history, 'utf8'))
+      if (Array.isArray(list)) return list.filter(item => typeof item === 'string' && isAbsolute(item)).slice(0, 5)
+    } catch { /* 首次运行或历史文件损坏 */ }
+    return []
+  }
+
+  async execute(name: string, args: unknown, ctx: Context): Promise<unknown> {
+    ctx.signal.throwIfAborted()
+    const search = name === 'find' || name === 'grep'
+    if (!search && name !== 'read' && name !== 'write' && name !== 'edit') throw new Error('不支持的文件工具')
+    const root = await this.files.root(ctx.root)
+    const params = object(args)
+    if (params.path !== undefined && params.file_path !== undefined && params.path !== params.file_path) {
+      throw new Error('path 与 file_path 不一致')
+    }
+    const input = params.path ?? params.file_path ?? (search ? '.' : undefined)
+    if (typeof input !== 'string') throw new Error('请提供 path 或 file_path')
+    const file = this.files.resolve(root, input)
+    const policy = ctx.policy?.settings
+    const checkPermissions = () => {
+      ctx.signal.throwIfAborted()
+      if (policy !== ctx.policy?.settings) {
+        throw new Error('权限已变更，文件操作已取消，请重新发起')
+      }
+    }
+    const readRule = ctx.policy?.fileRule(root, file, false)
+    if (readRule === 'deny') throw new Error('文件访问被 Read 规则拒绝')
+    if (search) {
+      const results = await this.search(name, params, root, file, ctx)
+      checkPermissions()
+      return results
+    }
+    if (file === root) throw new Error('请指定工作目录内的文件')
+    if (name === 'read') {
+      checkPermissions()
+      const { text } = await this.files.snapshot(file, 'read')
+      checkPermissions()
+      return readLines(text, params)
+    }
+    return this.write(name, params, root, file, ctx, checkPermissions)
+  }
+
+  private async write(name: 'write' | 'edit', args: Args, root: string, file: string, ctx: Context, checkPermissions: () => void) {
+    const path = relative(root, file)
+    let ok = false
+    let bytes: number | undefined
+    try {
+      const rule = ctx.policy?.fileRule(root, file, true)
+      if (rule === 'deny') throw new Error('文件访问被 Write 规则拒绝')
+      const before = await this.files.snapshot(file, name)
+      checkPermissions()
+      const text = name === 'edit' ? editedText(before.text, args) : args.content
+      checkText(text)
+      bytes = Buffer.byteLength(text)
+      checkPermissions()
+      await this.files.commit(before, text, ctx.signal, checkPermissions)
+      ok = true
+      return { ok, path, bytes }
+    } finally {
+      if (!ctx.private) {
+        appendAudit(this.directory, { sessionId: ctx.sessionId, tool: name, path, bytes, ok })
+      }
+    }
+  }
+
+  private async search(name: string, args: Args, root: string, start: string, ctx: Context) {
+    const { signal } = ctx
+    const pattern = args.pattern
+    if (typeof pattern !== 'string' || !pattern || pattern.length > 512) throw new Error('请提供 1–512 个字符的 pattern')
+    const matches = globMatcher(name === 'find' ? pattern : args.glob ?? '*')
+    const limit = Math.min(positive(args.limit, 100), 100)
+    const results: (string | { path: string; line: number; content: string })[] = []
+    const queue = [start]
+    let entries = 0
+    let remaining = 16 * 1024 * 1024
+    let output = 0
+    while (queue.length) {
+      signal.throwIfAborted()
+      const file = queue.pop()!
+      const rule = ctx.policy?.fileRule(root, file, false)
+      if (rule === 'deny') {
+        if (file === start) throw new Error('目录不允许批量检索，请使用 read 单独读取')
+        continue
+      }
+      const stat = await this.files.inspect(file).catch(error => {
+        if (file === start) throw error
+        return null
+      })
+      if (!stat) continue
+      if (stat.isDirectory()) {
+        const dir = await opendir(file).catch(error => {
+          if (file === start) throw error
+          return null
+        })
+        if (!dir) continue
+        for await (const entry of dir) {
+          signal.throwIfAborted()
+          if (++entries > 5000) throw new Error('搜索范围超过 5000 项，请缩小目录')
+          if (entry.isDirectory() && entry.name === 'node_modules') continue
+          if (!entry.isSymbolicLink() && !entry.name.startsWith('.')) queue.push(join(file, entry.name))
+        }
+        continue
+      }
+      const path = relative(root, file).split(sep).join('/')
+      if (!matches(relative(start, file).split(sep).join('/') || basename(file))) continue
+      if (name === 'find') {
+        results.push(path)
+      } else {
+        remaining -= stat.size
+        if (remaining < 0) throw new Error('搜索范围超过 16 MiB，请缩小目录或指定 glob')
+        const text = await readText(file, stat).catch(error => {
+          if (file === start) throw error
+          return null
+        })
+        signal.throwIfAborted()
+        if (!text) continue
+        let line = 0
+        for (const content of splitLines(text)) {
+          line++
+          if (!content.includes(pattern)) continue
+          const hit = { path, line, content }
+          output += Buffer.byteLength(JSON.stringify(hit)) + 1
+          if (output > outputBytes) throw new Error('匹配内容超过 50 KiB，请缩小搜索范围')
+          results.push(hit)
+          if (results.length >= limit) return results
+        }
+      }
+      if (results.length >= limit) break
+    }
+    return results
+  }
+}

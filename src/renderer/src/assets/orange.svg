@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="coral" x1="0" y1=".65" x2=".92" y2=".2">
+      <stop stop-color="#dc303c"/><stop offset=".47" stop-color="#ff5040"/><stop offset="1" stop-color="#ff7731"/>
+    </linearGradient>
+    <linearGradient id="sun" x1=".56" y1="0" x2=".45" y2="1">
+      <stop stop-color="#ff9708"/><stop offset=".32" stop-color="#ffca1a"/><stop offset="1" stop-color="#ffe459"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1=".18" y1="0" x2=".86" y2=".92">
+      <stop stop-color="#82db53"/><stop offset=".54" stop-color="#20bf78"/><stop offset="1" stop-color="#009985"/>
+    </linearGradient>
+    <path id="slice" d="M-15-52Q0-26 15-52L73-152Q82-171 61-178A188 188 0 0 0-61-178Q-82-171-73-152Z"/>
+  </defs>
+  <g transform="translate(512 512)">
+    <circle r="472" fill="url(#leaf)"/>
+    <path fill="url(#sun)" d="M-16 471.73A472 472 0 0 0 416-223L0-234 0 0 193 112Z"/>
+    <path fill="url(#coral)" d="M-400-250.6A472 472 0 0 1 416-223H0L-193 112Z"/>
+    <circle cy="12" r="231" fill="#7b3200" opacity=".13"/>
+    <circle r="230" fill="#fffdf3"/>
+    <use xlink:href="#slice" fill="#ffb215"/>
+    <use xlink:href="#slice" fill="#ff9711" transform="rotate(60)"/>
+    <use xlink:href="#slice" fill="#ff7e0b" transform="rotate(120)"/>
+    <use xlink:href="#slice" fill="#ff6211" transform="rotate(180)"/>
+    <use xlink:href="#slice" fill="#ff7312" transform="rotate(240)"/>
+    <use xlink:href="#slice" fill="#ff9611" transform="rotate(300)"/>
+  </g>
+</svg>

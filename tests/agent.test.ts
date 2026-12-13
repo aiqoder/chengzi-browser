@@ -1,0 +1,208 @@
+// node --experimental-strip-types --test tests/agent.test.ts
+import { strict as assert } from 'node:assert'
+import { test } from 'node:test'
+import {
+  fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall as call
+} from '@earendil-works/pi-ai/providers/faux'
+import { runAgent, runWithProvider, thinkingLevels } from '../src/main/agent.ts'
+import type { ChatEvent } from '../src/shared/types.ts'
+
+function fixture() {
+  const events: ChatEvent[] = []
+  const controller = new AbortController()
+  const faux = fauxProvider({ tokenSize: { min: 1, max: 1 } })
+  const options: Parameters<typeof runAgent>[0] = {
+    config: { provider: 'openai', model: 'qwen3:8b', hasKey: false, endpoint: 'http://localhost:11434/v1' },
+    request: {
+      id: 'r', sessionId: 's', thinking: 'medium', contextWindow: 32000,
+      history: [{ role: 'assistant', content: '上轮回答' }], prompt: '本轮问题',
+      profile: 'default', service: '', skills: [], workspace: null
+    },
+    content: '当前网页和问题', system: '只按用户指令操作', signal: controller.signal,
+    send: event => events.push(event), runCode: async () => '脚本输出'
+  }
+  const snapshot = () => events.map(event => {
+    if (event.type === 'plan') return event.todos.map(item => item.status).join(',')
+    if (event.type === 'timeline') return `${event.step.title}:${event.step.status}`
+    if (event.type === 'text') return event.value
+    return event.type
+  })
+  return { events, options, controller, faux, snapshot, run: () => runWithProvider(options, faux.provider) }
+}
+
+test('M3-80: pi 循环、计划推进、正文流和用量', async () => {
+  const { options, events, faux, snapshot, run } = fixture()
+  const trace: unknown[] = []
+  options.runCode = async (code, ms, signal, parent) => {
+    trace.push([code, ms, signal.aborted, parent])
+    return '脚本输出'
+  }
+  faux.setResponses([
+    (ctx, stream) => {
+      trace.push(ctx.messages.map(m => m.role), stream?.identity?.attribution, stream?.sessionId)
+      return reply(call('plan', { todos: [{ text: '摘取标题', status: 'in_progress' }] }))
+    },
+    reply(call('codemode', { code: 'emit(1)', timeoutMs: 1000 })),
+    ctx => {
+      trace.push(JSON.stringify(ctx.messages.at(-1)).includes('脚本输出'))
+      return reply([fauxThinking('私有内容'), fauxText('<think>隐藏</think>完毕'), fauxText('。')])
+    }
+  ])
+  await run()
+  assert.deepEqual(trace, [['system', 'assistant', 'user'], null, 's', ['emit(1)', 1000, false, undefined], true])
+  assert.deepEqual(snapshot(), ['usage', 'in_progress', 'usage', 'completed', '完毕', '。', 'usage'])
+  assert.ok(events.every(event => event.type !== 'usage' || event.tokens > 0))
+})
+
+test('M3-80: 权限拦截回传工具错误，不能虚报完成', async () => {
+  const { options, faux, snapshot, run } = fixture()
+  options.runCode = async () => {
+    throw Object.assign(new Error('文件访问被 Write 规则拒绝'), { name: 'CommandError' })
+  }
+  const errors: boolean[] = []
+  faux.setResponses([
+    reply([call('plan', { todos: [{ text: '写入', status: 'completed' }] }), call('codemode', { code: 'await write({file_path:"a.txt",content:"a"})' })]),
+    ctx => {
+      for (const m of ctx.messages) if (m.role === 'toolResult') errors.push(m.isError)
+      return reply('拒绝')
+    }
+  ])
+  await run()
+  assert.deepEqual(errors, [true, true])
+  assert.deepEqual(snapshot(), ['usage', '拒绝', 'usage'])
+})
+
+test('M3-80: 父任务中断传播到子任务和沙箱，等待清理后才返回', async () => {
+  const { options, controller, faux, snapshot, run } = fixture()
+  let settled = false
+  const calls: string[] = []
+  options.runCode = async (code, _, signal) => {
+    calls.push(code)
+    controller.abort()
+    await new Promise(resolve => setImmediate(resolve))
+    settled = signal.aborted
+    throw new Error('private')
+  }
+  faux.setResponses([
+    reply(call('task', { description: '摘录', prompt: '摘录内容' })),
+    reply([call('codemode', { code: 'first' }), call('codemode', { code: 'second' })])
+  ])
+  await assert.rejects(run, { name: 'AbortError' })
+  assert.equal(settled, true)
+  assert.deepEqual(calls, ['first'])
+  assert.equal(faux.state.callCount, 2)
+  assert.deepEqual(snapshot(), ['usage', '摘录:running', '摘录:cancelled'])
+})
+
+test('子任务并行、独立上下文，父任务只得到最终摘要', { timeout: 3000 }, async () => {
+  const { options, events, faux, run } = fixture()
+  const parents: (string | undefined)[] = []
+  let release!: () => void
+  const barrier = new Promise<void>(resolve => { release = resolve })
+  options.runCode = async (_, __, ___, parent) => {
+    parents.push(parent)
+    if (parents.length === 2) release()
+    await barrier
+    return '仅子任务可见'
+  }
+  const transcripts: string[] = []
+  faux.setResponses([
+    reply(['A', 'B'].map(description => call('task', { description, prompt: description }))),
+    ...['A', 'B'].map(code => (ctx: unknown) => {
+      transcripts.push(JSON.stringify(ctx))
+      return reply([fauxText('中间内容'), call('codemode', { code })])
+    }),
+    reply('摘要1'), reply('摘要2'),
+    ctx => { transcripts.push(JSON.stringify(ctx)); return reply('汇总') }
+  ])
+  await run()
+  const steps = events.flatMap(e => e.type === 'timeline' ? [e.step] : [])
+  assert.deepEqual(steps.map(s => s.status), ['running', 'running', 'done', 'done'])
+  assert.equal(new Set(parents).size, 2)
+  assert.deepEqual(new Set(parents), new Set(steps.map(s => s.id)))
+  for (const transcript of transcripts.slice(0, 2)) {
+    assert.doesNotMatch(transcript, /上轮回答|当前网页和问题|"name":"(?:task|plan)"/)
+    assert.match(transcript, /"name":"codemode"/)
+  }
+  assert.match(transcripts[2], /摘要1/)
+  assert.match(transcripts[2], /摘要2/)
+  assert.doesNotMatch(transcripts[2], /中间内容|仅子任务可见/)
+  assert.doesNotMatch(JSON.stringify(events), /中间内容|仅子任务可见/)
+})
+
+test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetch）', async t => {
+  const { options, events } = fixture()
+  const captured: Request[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    captured.push(new Request(input, init))
+    return Response.json({ error: { message: 'private-response-body' } }, { status: 401 })
+  })
+  assert.deepEqual(thinkingLevels(options.config), ['off', 'minimal', 'low', 'medium', 'high'])
+  assert.deepEqual(thinkingLevels({ ...options.config, reasoning: false }), ['off'])
+  await assert.rejects(runAgent(options), error => !String(error).includes('private-response-body'))
+  options.config = { provider: 'anthropic', endpoint: 'https://example.invalid/v1', model: 'claude-sonnet-4-6', hasKey: true }
+  options.key = 'private-test-key'
+  await assert.rejects(runAgent(options), error => !/private/.test(String(error)))
+  assert.deepEqual(captured.map(r => r.redirect), ['error', 'error'])
+  assert.deepEqual(captured.map(r => new URL(r.url).pathname), ['/v1/chat/completions', '/v1/messages'])
+  assert.equal(captured[0].headers.get('authorization'), 'Bearer local')
+  assert.equal(captured[1].headers.get('x-api-key'), options.key)
+  const [openai, anthropic] = await Promise.all(captured.map(r => r.json()))
+  assert.equal(openai.enable_thinking, true)
+  assert.equal(openai.reasoning_effort, undefined)
+  assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name), ['codemode', 'plan', 'task'])
+  assert.equal(anthropic.thinking.display, 'omitted')
+  assert.doesNotMatch(JSON.stringify(events), /private/)
+})
+
+test('模型拒绝工具声明时仅重试一次普通问答', async t => {
+  const { options, snapshot } = fixture()
+  const toolCounts: number[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const { tools } = await new Request(input, init).json()
+    toolCounts.push(tools?.length ?? 0)
+    if (tools) return Response.json({ error: { message: 'model does not support tools' } }, { status: 400 })
+    const chunk = { choices: [{ delta: { content: '答案', reasoning_content: '隐藏' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 } }
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  })
+  await runAgent(options)
+  assert.deepEqual(toolCounts, [3, 0])
+  assert.deepEqual(snapshot(), ['答案', 'usage'])
+})
+
+test('无效工具调用也计入轮数，不会无限重试', async () => {
+  const { faux, run } = fixture()
+  faux.setResponses(Array.from({ length: 31 }, () => reply(call('unknown', {}))))
+  await assert.rejects(run, /执行上限/)
+  assert.equal(faux.state.callCount, 30)
+})
+
+test('每轮只允许四个子任务，并行批次部分失败不能推进计划', async () => {
+  const { events, faux, run } = fixture()
+  const results: boolean[] = []
+  faux.setResponses([
+    reply(call('plan', { todos: [{ text: '抽取', status: 'in_progress' }] })),
+    reply(['A', 'B', 'C', 'D', 'E'].map(description => call('task', { description, prompt: description }))),
+    ...['A', 'B', 'C', 'D'].map(text => reply(text)),
+    ctx => {
+      for (const m of ctx.messages) if (m.role === 'toolResult' && m.toolName === 'task') results.push(m.isError)
+      return reply('部分完成')
+    }
+  ])
+  await run()
+  assert.deepEqual(results, [false, false, false, false, true])
+  assert.equal(events.filter(e => e.type === 'timeline' && e.step.status === 'done').length, 4)
+  assert.equal(events.filter(e => e.type === 'plan').length, 1)
+})
+
+test('默认允许将工作目录内的编辑请求交给沙箱校验', async () => {
+  const { options, faux, run } = fixture()
+  options.request.workspace = '/workspace'
+  const edit = 'await edit({file_path:"a.txt",oldText:"a",newText:"b"})'
+  const calls: string[] = []
+  options.runCode = async code => { calls.push(code); return '成功' }
+  faux.setResponses([reply(call('codemode', { code: edit })), reply('已编辑')])
+  await run()
+  assert.deepEqual(calls, [edit])
+})

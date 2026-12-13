@@ -1,0 +1,412 @@
+<script setup lang="ts">
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import {
+  Activity, ArrowUp, ChevronDown, Copy, FileText, History, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
+  Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
+} from 'lucide-vue-next'
+import type { Chat, ChatRequest, Turn } from '../../../shared/types'
+import { active, api, cleanError, copy, manage, model, navigate, notes, panel, profile, searchMode, searchURL, toast } from '@/stores/browser'
+import { chats, defaults, forget, persist, service } from '@/stores/conversations'
+import SearchMode from './SearchMode.vue'
+import EditorCm from './composer/EditorCm.vue'
+import ModelPicker from './composer/ModelPicker.vue'
+import UiButton from './ui/UiButton.vue'
+import TurnTimeline from './TurnTimeline.vue'
+import AnswerBody from './AnswerBody.vue'
+import orange from '@/assets/orange.svg'
+
+const emit = defineEmits<{ find: [text: string] }>()
+const tools = computed(() => model.value?.provider === 'openai' || model.value?.provider === 'anthropic')
+const inFlight = new Map<string, { turn: Turn; owner: Chat }>()
+const list = computed(() => chats.value.filter(c => c.profile === profile.value).sort((a,b) => b.updated - a.updated))
+const current = ref('')
+const chat = computed(() => list.value.find(c => c.id === current.value))
+const readonly = computed(() => !!chat.value && (!model.value || chat.value.service !== service.value))
+const pending = ref(new Set<string>())
+const progress = ref<Record<string, string>>({})
+const running = computed(() => chat.value?.turns.find(t => pending.value.has(t.id)))
+const input = ref<InstanceType<typeof EditorCm>>()
+const flow = ref<HTMLElement>()
+const draft = ref('')
+const menu = ref<'history' | 'workspace' | 'model' | ''>('')
+const skills = ref<{name: string; description: string}[]>([])
+const selectedSkills = ref<string[]>([])
+const recent = ref({ home: '', paths: [] as string[] })
+const fresh = ref(defaults())
+const options = computed(() => chat.value?.settings ?? fresh.value)
+const expanded = ref(new Set<string>())
+const unread = ref(false)
+const positions = new Map<string, number>()
+let pinned = true
+const time = (stamp: number) => stamp ? new Date(stamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''
+const shorten = (path: string) => recent.value.home && (path === recent.value.home || path.startsWith(recent.value.home + '/') || path.startsWith(recent.value.home + '\\'))
+  ? '~' + path.slice(recent.value.home.length) : path
+const usage = computed(() => (chat.value?.turns.at(-1)?.tokens ?? 0) + draft.value.length)
+const privateMode = computed(() => !!profile.value?.startsWith('private_'))
+const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
+
+function focus() { nextTick(() => input.value?.focus()) }
+async function refreshOptions() {
+  const key = service.value
+  try {
+    const [items, folders] = await Promise.all([api.skills(), api.recent()])
+    if (key !== service.value) return
+    skills.value = items
+    recent.value = folders
+  } catch (error) { toast(cleanError(error)) }
+}
+watch([service, panel], () => { if (panel.value && model.value) void refreshOptions() }, { immediate: true })
+watch(options, (value, old) => {
+  if (value === old && chat.value) persist(chat.value, true)
+}, { deep: true })
+async function workspace(path?: string | null) {
+  const p = profile.value
+  if (!p || running.value || !tools.value || readonly.value) return
+  const target = options.value
+  menu.value = ''
+  if (chat.value && !window.confirm('切换工作目录后，之前对话里引用的相对路径会按新目录解析。继续吗？')) return
+  try {
+    const selected = path === null ? null : await api.workspace(p, path)
+    if (target !== options.value || running.value || (!selected && path !== null)) return
+    target.workspace = selected
+    recent.value = await api.recent()
+  } catch (error) { toast(cleanError(error)) }
+}
+function drop(e: DragEvent) {
+  const file = e.dataTransfer?.files[0]
+  if (!file) return
+  e.preventDefault()
+  e.stopPropagation()
+  const path = api.droppedDirectory(file)
+  if (path) void workspace(path)
+}
+function remember() {
+  if (chat.value && flow.value) positions.set(chat.value.id, flow.value.scrollTop)
+}
+function restore() {
+  const top = positions.get(current.value)
+  unread.value = false
+  nextTick(() => {
+    if (!flow.value) return
+    flow.value.scrollTop = top ?? flow.value.scrollHeight
+    onScroll()
+  })
+}
+function onScroll() {
+  const el = flow.value
+  pinned = !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 40
+  if (pinned) unread.value = false
+}
+function newChat() {
+  remember()
+  fresh.value = defaults()
+  selectedSkills.value = []
+  unread.value = false
+  current.value = ''
+  draft.value = ''
+  menu.value = ''
+  if (panel.value) focus()
+}
+function launch(question = '') {
+  panel.value = true
+  if (question) {
+    newChat()
+    if (model.value) void send(question)
+    else draft.value = question
+  }
+  focus()
+}
+function resume(id: string) {
+  const selected = list.value.find(item => item.id === id)
+  if (!selected) return
+  panel.value = true
+  openChat(selected)
+  focus()
+}
+defineExpose({ launch, resume })
+watch([profile, service], ([space], [previous]) => {
+  const unsent = space === previous ? draft.value : ''
+  newChat()
+  draft.value = unsent
+}, { immediate: true })
+watch(panel, visible => { if (!visible) { remember(); menu.value = '' } else restore() })
+function scroll(force = true) {
+  if (!panel.value) return
+  if (!force && !pinned) { unread.value = true; return }
+  pinned = true
+  unread.value = false
+  nextTick(() => { if (flow.value) flow.value.scrollTop = flow.value.scrollHeight })
+}
+function openChat(c: Chat) {
+  remember()
+  current.value = c.id
+  menu.value = ''
+  draft.value = ''
+  selectedSkills.value = []
+  restore()
+}
+function remove(c: Chat) {
+  c.turns.forEach(t => { if (pending.value.has(t.id)) api.stop(t.id) })
+  forget(c)
+  positions.delete(c.id)
+  if (current.value === c.id) newChat()
+}
+function execute(turn: Turn) {
+  const action = turn.action
+  if (!action) return
+  if (action.type === 'find') emit('find', action.value)
+  else navigate(action.type === 'search' ? searchURL(action.value) : action.value, true, false)
+  turn.action = undefined
+  if (chat.value) persist(chat.value, true)
+}
+function clickLink(e: MouseEvent) {
+  const link = (e.target as HTMLElement).closest('a')
+  if (!link) return
+  e.preventDefault()
+  navigate(link.href, true, false)
+}
+function saveNote(text: string) {
+  notes.value.unshift({ text, time: Date.now(), profile: profile.value! })
+  toast('已保存到笔记')
+}
+const unsubscribe = api.onChat(event => {
+  const flight = inFlight.get(event.id)
+  if (!flight) return
+  const { turn, owner } = flight
+  if (event.type === 'end') {
+    turn.duration = Date.now() - turn.started
+    for (const step of turn.steps) if (step.status === 'running') step.status = 'cancelled'
+    pending.value.delete(event.id)
+    delete progress.value[event.id]
+    inFlight.delete(event.id)
+  }
+  if (event.type === 'timeline') {
+    const existing = turn.steps.find(s => s.id === event.step.id)
+    if (existing) Object.assign(existing, event.step)
+    else turn.steps.push({ ...event.step })
+  }
+  if (event.type === 'plan') turn.plan = event.todos
+  if (event.type === 'usage') turn.tokens = event.tokens
+  if (event.type === 'text') turn.text += event.value
+  if (event.type === 'status') progress.value[event.id] = event.value
+  if (event.type === 'error') turn.error = event.value
+  if (event.type === 'step') turn.steps.push({ id: crypto.randomUUID(), title: event.value, args: '', status: 'done', started: Date.now(), duration: 0 })
+  if (event.type === 'proposal') turn.action = event.action
+  owner.updated = Date.now()
+  persist(owner, event.type === 'end')
+  if (chat.value === owner) scroll(false)
+})
+onUnmounted(unsubscribe)
+function toggleStep(turn: Turn, id: string) {
+  const step = turn.steps.find(s => s.id === id)
+  if (!step || !chat.value) return
+  step.expanded = !(step.expanded ?? (step.task && step.status === 'running'))
+  persist(chat.value)
+}
+function collapse(turn: Turn, key: 'collapsed' | 'planCollapsed', value: boolean) {
+  turn[key] = value
+  if (chat.value) persist(chat.value)
+}
+
+async function send(value = draft.value, retry?: Turn) {
+  const prompt = value.trim()
+  if (!profile.value || !prompt || running.value || readonly.value) return
+  if (!model.value) return toast('请先选择或配置模型')
+  if (prompt.length > 12000) return toast('每条消息最多 12000 字符')
+  if (!chat.value) {
+    const id = crypto.randomUUID()
+    chats.value.unshift({ id, profile: profile.value, service: service.value, name: model.value.model,
+      turns: [], settings: { ...fresh.value }, updated: Date.now() })
+    current.value = id
+  }
+  menu.value = ''
+  const c = chat.value!
+  const id = crypto.randomUUID()
+  const completed = c.turns.filter(t => !t.error && t.text && t !== retry)
+  const history: ChatRequest['history'] = completed.slice(-6)
+    .flatMap(t => [{ role: 'user' as const, content: t.prompt.slice(0, 6000) },
+      { role: 'assistant' as const, content: t.text.slice(0, 6000) }])
+  c.turns.push({ id, prompt, text: '', steps: [],
+    skills: [...(retry?.skills ?? selectedSkills.value)], started: Date.now() })
+  const turn = c.turns.at(-1)!
+  inFlight.set(id, { turn, owner: c })
+  persist(c, true)
+  pending.value.add(id)
+  draft.value = ''
+  selectedSkills.value = []
+  scroll()
+  try {
+    await api.ask({ id, prompt, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
+      search: searchMode.value, ...c.settings, sessionId: c.id,
+      profile: c.profile, service: c.service, skills: [...turn.skills] })
+  } catch (error) {
+    turn.error = cleanError(error)
+    turn.duration = Date.now() - turn.started
+    persist(c, true)
+    pending.value.delete(id)
+    inFlight.delete(id)
+  }
+}
+</script>
+
+<template>
+  <aside class="ai-panel" @keydown.esc="menu = ''">
+    <header class="row">
+      <img :src="orange" width="25" alt="">
+      <UiButton class="title" quaternary size="small" @click="menu = menu === 'history' ? '' : 'history'">
+        <strong class="clip">{{ chat?.turns[0]?.prompt || '浏览器 Agent' }}</strong><ChevronDown />
+      </UiButton>
+      <span class="spacer" />
+      <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
+      <button class="ico" title="历史对话" @click="menu = menu === 'history' ? '' : 'history'"><History /></button>
+      <button class="ico" title="收起助手" @click="panel = false"><PanelRightClose /></button>
+    </header>
+    <div v-if="menu === 'history'" class="history-list">
+      <div class="row"><strong>历史对话</strong><span class="spacer" /><button class="ico" @click="menu = ''"><X /></button></div>
+      <template v-if="!list.length">
+        <p class="muted">当前空间还没有对话。</p>
+        <UiButton size="small" @click="menu = ''; focus()">开始提问</UiButton>
+      </template>
+      <div v-for="c in list" :key="c.id" class="row entry">
+        <button class="clip" @click="openChat(c)">{{ c.turns[0]?.prompt }}<small>{{ c.name }} · {{ c.turns.length }} 轮
+          {{ c.turns.some(t => pending.has(t.id)) ? ' · 运行中' : '' }}</small></button>
+        <button class="ico" title="删除对话" @click="remove(c)"><Trash2 /></button>
+      </div>
+    </div>
+    <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
+      <div v-if="!chat" class="intro">
+        <img :src="orange" width="48" alt="">
+        <h2>你好，我是橙子</h2>
+        <template v-if="!model">
+          <p>请先在下方选择模型，或在设置中添加模型服务。</p>
+          <button class="suggest" @click="manage('settings', 'model')"><Settings2 />配置模型服务</button>
+        </template>
+        <template v-else-if="active?.url && !active.error">
+          <p>我可以阅读网页、检查视频，也能按你的要求点击和填写。操作前会请你确认。</p>
+          <div class="row page-context"><span class="clip">{{ active.title }}</span></div>
+          <button class="suggest" @click.stop="send('请总结当前网页的要点，用简短的列表回答。')"><FileText />总结当前网页</button>
+          <button class="suggest" @click.stop="send('请概括选中文字的要点。')"><ScanText />概括选中文字</button>
+          <button class="suggest" @click.stop="send('查看当前网页有哪些可操作的控件，按用途简要列出，不要点击。')"><MousePointer2 />查看可操作的控件</button>
+          <button class="suggest" @click.stop="send('检查当前网页的音视频、播放状态和分辨率，说明哪些可以直接下载，先不要下载。')"><Video />识别音视频与下载方式</button>
+          <button class="suggest" @click.stop="send('检查当前网页的加载耗时、慢请求和控制台错误计数，区分观测结果和推测。')"><Activity />分析页面加载情况</button>
+        </template>
+        <template v-else>
+          <p>告诉我想打开的网址和要完成的任务，或直接向我提问。</p>
+          <button v-if="searchMode !== 'off'" class="suggest" @click.stop="send('查询今天有哪些热点新闻')"><Newspaper />今天有哪些热点新闻？</button>
+          <button class="suggest" @click.stop="draft = '打开 '; focus()"><MousePointer2 />打开网页并执行任务…</button>
+          <button class="suggest" @click.stop="draft = '搜索 '; focus()"><Sparkles />帮我搜索…</button>
+        </template>
+      </div>
+      <article v-for="turn in chat?.turns" :key="turn.id">
+        <div class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
+        <div class="meta">
+          <UiButton v-if="turn.prompt.length > 160 || turn.prompt.split('\n').length > 6" size="tiny" quaternary
+            @click="expanded.has(turn.id) ? expanded.delete(turn.id) : expanded.add(turn.id)">{{ expanded.has(turn.id) ? '收起' : '展开' }}</UiButton>
+          {{ time(turn.started) }}
+        </div>
+        <div class="row by"><img :src="orange" width="20" alt="">橙子 <span class="muted clip">{{ chat?.name }}</span></div>
+        <div class="answer">
+        <TurnTimeline :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
+          :collapsed="turn.collapsed" :plan-collapsed="turn.planCollapsed"
+          @update:collapsed="collapse(turn, 'collapsed', $event)" @update:plan-collapsed="collapse(turn, 'planCollapsed', $event)"
+          @toggle="toggleStep(turn, $event)" @retry="send(turn.prompt, turn)" />
+        <AnswerBody v-if="turn.text" :text="turn.text" :running="pending.has(turn.id)" @click="clickLink" />
+        <div v-if="turn.error" class="failure">{{ turn.error }}</div>
+        <div v-if="turn.action" class="action">
+          <b>{{ names[turn.action.type] }}</b><p dir="ltr">{{ turn.action.value }}</p>
+          <button class="primary" @click="execute(turn)">确认执行</button>
+          <button class="plain" @click="turn.action = undefined; chat && persist(chat, true)">取消</button>
+        </div>
+        <div v-if="pending.has(turn.id)" class="row muted"><LoaderCircle class="spin" />{{ turn.steps.find(s => s.status === 'running')?.title || progress[turn.id] || '处理中…' }}</div>
+        <div v-else class="row tools">
+          <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
+          <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
+          <button v-if="!readonly && !running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turn.prompt, turn)"><RefreshCw /></button>
+          <span class="spacer" />
+          <small v-if="turn.tokens">{{ turn.tokens }} tokens · </small>
+          <small v-if="turn.started && turn.duration !== undefined">{{ (turn.duration / 1000).toFixed(1) }}s</small>
+        </div>
+        </div>
+      </article>
+    </div>
+    <footer v-if="readonly"><p class="muted">模型服务已变更，原会话只读。</p><button class="primary" @click="newChat">开始新对话</button></footer>
+    <footer v-else @dragover.prevent @drop.capture="drop">
+      <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>
+      <div v-if="menu === 'workspace'" class="composer-menu">
+        <UiButton block @click="workspace()">选择工作目录…</UiButton>
+        <p class="muted">仅选择允许助手读写的工作目录。助手默认可编辑其中的普通文本文件，读取的内容可能发送给模型。</p>
+        <UiButton v-for="path in recent.paths" :key="path" block quaternary size="small" :title="path"
+          @click="workspace(path)"><span class="clip">{{ shorten(path) }}</span></UiButton>
+        <UiButton v-if="options.workspace" size="small" @click="workspace(null)">移除工作目录</UiButton>
+      </div>
+      <div class="composer">
+        <div class="row attachments">
+          <SearchMode />
+          <UiButton v-if="tools" size="tiny" class="folder" quaternary :disabled="!!running"
+            :title="options.workspace || '选择工作目录，也可拖入文件夹'" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+            <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '工作目录' }}</span>
+          </UiButton>
+        </div>
+        <EditorCm :key="current + service + profile" ref="input" v-model="draft" :skills="model ? skills : []"
+          @focus="menu = ''" @selected="selectedSkills = $event" @submit="send()" />
+        <div class="row controls">
+          <ModelPicker :open="menu === 'model'" :disabled="!!running"
+            v-model:thinking="options.thinking" v-model:context-window="options.contextWindow"
+            @update:open="menu = $event ? 'model' : ''" />
+          <span class="spacer" />
+          <small v-if="tools" :class="{ high: usage > options.contextWindow * .8 }" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
+          <UiButton v-if="running" class="submit stop" title="停止" @click="api.stop(running.id)"><Square fill="currentColor" /></UiButton>
+          <UiButton v-else class="submit" type="primary" title="发送" :disabled="!model || !draft.trim()" @click="send()"><ArrowUp /></UiButton>
+        </div>
+      </div>
+      <div v-if="model" class="tip">{{ privateMode ? '隐私会话不保存 · ' : '' }}点击和填写前需确认 · Enter 发送 · Shift + Enter 换行</div>
+    </footer>
+  </aside>
+</template>
+
+<style scoped>
+.ai-panel { height:100%; display:flex; flex-direction:column; position:relative; background:var(--paper); border-left:1px solid var(--line); min-width:0; container-type:inline-size }
+header { padding:9px 12px 9px 16px; border-bottom:1px solid var(--line); gap:3px }
+.title { min-width:0; font-size:14px }
+.title svg { width:13px }
+.history-list { position:absolute; inset:53px 0 0; background:var(--paper); z-index:2; overflow:auto; padding:14px 20px }
+.entry { text-align:left; padding:10px; width:100%; color:var(--secondary); border-radius:9px }
+.entry:hover,.suggest:hover { background:var(--soft) }
+.entry .clip { flex:1; text-align:left }
+.entry small { display:block; margin-top:5px; color:var(--muted) }
+.flow { flex:1; padding:16px 14px; overflow:auto; user-select:text; overflow-wrap:anywhere }
+.intro { margin:clamp(12px,4vh,44px) 2px 24px }
+.intro h2 { font-size:22px; margin:13px 0 9px }
+.intro p,.action p { color:var(--muted); line-height:1.8; margin:6px 0 20px }
+.page-context { font-size:12px; color:var(--secondary); margin:0 2px 12px }
+.page-context::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--accent); flex:none }
+.suggest { display:flex; align-items:center; width:100%; padding:13px; gap:10px; font-size:13px; border:1px solid var(--line); margin-top:9px; border-radius:12px }
+.suggest svg { color:var(--accent) }
+article { margin-bottom:16px }
+.question { white-space:pre-wrap; width:fit-content; max-width:88%; margin-left:auto; padding:9px 13px; background:var(--tint); border-radius:12px 12px 4px; line-height:1.65 }
+.folded { display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden }
+.meta { text-align:right; margin-top:4px; color:var(--muted); font-size:10px }
+.by { margin:16px 0 8px; font-weight:600; font-size:13px }
+.by span,.tools,.tip { font-size:11px; color:var(--muted); font-weight:400 }
+.answer { margin-left:10px; padding-left:16px; border-left:1px solid var(--line) }
+.tools { gap:2px; margin-top:10px; border-top:1px dashed var(--line); padding-top:3px }
+.tools svg { width:15px }
+.action { background:var(--soft); padding:14px; margin:12px 0; border-radius:13px }
+.action pre { max-height:220px; overflow:auto; white-space:pre-wrap; font-size:12px }
+.action .ui-btn + .ui-btn { margin-left:8px }
+footer { padding:8px 12px 10px; position:relative }
+.unread.ui-btn { position:absolute; right:16px; bottom:100%; box-shadow:var(--shadow); background:var(--paper) }
+.composer { border:1px solid var(--edge); padding:8px; border-radius:15px; font-size:12px }
+.composer:focus-within,.composer:has([aria-expanded=true]) { border-color:var(--focus); box-shadow:0 0 0 3px var(--tint) }
+.composer-menu { position:absolute; bottom:calc(100% - 3px); left:12px; right:12px; max-height:245px; overflow:auto; background:var(--paper); border:1px solid var(--line); box-shadow:var(--shadow); padding:12px; border-radius:14px; font-size:13px; z-index:1 }
+.folder.ui-btn { min-width:0; padding:3px; max-width:38%; color:var(--ec-success) }
+.folder svg { width:14px; height:14px }
+.controls,.attachments { gap:4px }
+.controls small,.tools small { font:10px ui-monospace,monospace; white-space:nowrap }
+.high { color:var(--ec-attention) }
+.submit.ui-btn { border-radius:50%; width:28px; height:28px; min-height:0; padding:0; flex:none }
+.stop.ui-btn { color:var(--ec-danger); border-color:currentColor }
+.stop svg { width:12px; height:12px }
+.tip { text-align:center; margin-top:7px; font-size:10px }
+@container (width < 380px) { .controls small { display:none } .attachments { gap:2px } }
+</style>
