@@ -4,3 +4,5 @@ release/
 .DS_Store
 .env*
 *.log
+# 内置 ffmpeg 二进制由 npm run media:fetch 下载，不进版本库
+resources/media/

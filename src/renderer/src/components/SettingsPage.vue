@@ -23,7 +23,7 @@ const scroll = ref<HTMLElement>()
 const sections = {
   profiles: { icon: UserRound, label: '账号空间', detail: '新建、编辑空间和清除网站数据' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
-  search: { icon: Search, label: '搜索引擎', detail: `地址栏搜索 · ${Object.keys(engines).join('、')}` },
+  search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
   model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
   about: { icon: Info, label: '关于橙子浏览器', detail: `版本 ${version}、检查更新、清除全部浏览数据与设置` },
   design: { icon: Workflow, label: '浏览器架构与数据流', detail: '网页隔离、浏览器 Agent 与工具权限' }
@@ -74,7 +74,7 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
               <UiSwitch v-model:value="showBookmarkBar" aria-label="显示书签栏" /></div>
           </template>
           <label v-else-if="section === 'search'" class="row setting">
-            地址栏使用的搜索引擎<span class="spacer" />
+            地址栏和助手共用的搜索引擎<span class="spacer" />
             <select v-model="engine" class="field"><option v-for="(_, key) in engines" :key="key">{{ key }}</option></select>
           </label>
           <div v-else-if="section === 'about'">

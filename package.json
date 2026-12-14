@@ -9,6 +9,7 @@
   "main": "dist/main/index.cjs",
   "scripts": {
     "dev": "electron-vite dev",
+    "media:fetch": "node scripts/fetch-media.mjs",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && electron-vite build",
     "start": "electron .",
@@ -31,7 +32,14 @@
       "target": "AppImage",
       "category": "Network"
     },
-    "extraResources": ["icon.png"],
+    "extraResources": [
+      "icon.png",
+      {
+        "from": "resources/media/${platform}-${arch}",
+        "to": "media/${platform}-${arch}",
+        "filter": ["**/*"]
+      }
+    ],
     "files": [
       "dist/**/*"
     ],

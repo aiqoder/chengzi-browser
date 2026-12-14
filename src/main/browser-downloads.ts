@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { shell, type DownloadItem, type Session } from 'electron'
-import { isPrivate, type Download, type ExtraAction } from '../shared/browser-extra'
+import { type Download, type ExtraAction } from '../shared/browser-extra'
 import { httpUrl } from './browser-store'
 
 interface Transfer {
@@ -11,12 +11,29 @@ interface Transfer {
   path?: string
 }
 
-// Paths never come from the renderer. Only an explicit native Save As can create a file.
+// Paths never come from the renderer. Downloads land straight in the data
+// directory; a native Save As would interrupt whatever the user is doing.
 export class Downloads {
   private readonly transfers = new Map<string, Transfer>()
   private timer?: NodeJS.Timeout
 
   constructor(private readonly directory: string, private readonly publish: () => void) {}
+
+  /**
+   * Pick a path that does not collide with an existing file, so silently
+   * saving never overwrites anything the user already has.
+   */
+  private freePath(name: string): string {
+    const target = join(this.directory, name)
+    if (!existsSync(target)) return target
+    const extension = extname(name)
+    const stem = extension ? name.slice(0, -extension.length) : name
+    for (let index = 2; index < 1000; index++) {
+      const candidate = join(this.directory, `${stem} (${index})${extension}`)
+      if (!existsSync(candidate)) return candidate
+    }
+    return join(this.directory, `${stem} (${Date.now()})${extension}`)
+  }
 
   attach(ses: Session, profile: string, allowed: () => boolean) {
     const start = (event: Electron.Event, item: DownloadItem) => {
@@ -25,20 +42,21 @@ export class Downloads {
         return
       }
       const name = basename(item.getFilename()).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '') || '下载文件'
-      let defaultPath: string | undefined
+      // 必须显式 setSavePath 才会跳过系统「另存为」弹窗；
+      // 只设 setSaveDialogOptions 等于主动把弹窗调出来。
+      let path: string | undefined
       try {
         mkdirSync(this.directory, { recursive: true, mode: 0o700 })
-        defaultPath = join(this.directory, name)
-      } catch { /* Let the user select a writable location. */ }
-      item.setSaveDialogOptions({
-        title: '下载文件', buttonLabel: '保存', defaultPath,
-        properties: isPrivate(profile) ? ['showOverwriteConfirmation', 'dontAddToRecent'] : ['showOverwriteConfirmation']
-      })
+        path = this.freePath(name)
+        item.setSavePath(path)
+      } catch {
+        // 目录不可写时没有更好的选择，只能让 Electron 退回默认行为
+      }
       const info: Download = {
         time: Date.now(), host: new URL(item.getURL()).hostname,
         id: randomUUID(), profile, name, status: 'progressing', received: 0, total: item.getTotalBytes()
       }
-      const transfer: Transfer = { info, item }
+      const transfer: Transfer = { info, item, path }
       this.transfers.set(info.id, transfer)
       const update = () => {
         info.received = item.getReceivedBytes()

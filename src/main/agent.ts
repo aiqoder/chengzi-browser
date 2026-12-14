@@ -7,6 +7,8 @@ import { calculateContextTokens, estimateContextTokens } from '@earendil-works/p
 import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
 import type { ChatEvent, ChatRequest, ModelConfig, TimelineStep, TodoItem } from '../shared/types'
 import type { BrowserAgent } from './browser-agent'
+import { browserHelp } from './browser-agent'
+import { lookupModel } from './model-catalog'
 
 interface AgentOptions {
   config: ModelConfig
@@ -22,32 +24,48 @@ interface AgentOptions {
 
 type Model = ReturnType<Provider['getModels']>[number]
 const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
-const maxSteps = 30
+const maxSteps = 9999
 const maxTasks = 4
 const maxTodos = 20
 
+/**
+ * 由用户配置构造 pi 的模型描述。
+ *
+ * 模型能力（是否支持思考、思考格式、兼容开关）一律取自 pi 自带目录，
+ * 不再用正则猜模型名：目录随 pi 升级自动更新，这里无需跟着改。
+ *
+ * 两项必须由用户配置决定，不能采用目录值：
+ * - `baseUrl`：用户可能指向自建或代理端点，目录里存的是官方地址。
+ * - `contextWindow`：同一模型在不同渠道的窗口不一致，以用户填写为准。
+ *
+ * 目录里查不到（私有部署、内网模型）时不猜：按最保守的方式声明，
+ * 宁可少开思考，也不发出模型不支持的参数。
+ */
 function modelFor(config: ModelConfig, contextWindow = config.contextWindow ?? 200_000): Model {
   const { model: id, provider } = config
   const anthropic = provider === 'anthropic'
-  const qwen = /qwen[-_]?3/i.test(id)
-  const deepseek = /deepseek[-_/](?:r1|reasoner|v[34])/i.test(id)
-  const adaptive = /claude-(?:(?:opus|sonnet)-4[.-][6-9]|(?:opus|sonnet|fable)-5|mythos)/i.test(id)
-  const reasoning = config.reasoning ?? (qwen || deepseek || adaptive ||
-    /(?:^|\/)(?:o[134]\b|gpt-5|gpt-oss|claude-(?:3[.-]7|(?:haiku|sonnet|opus)-4)|glm-4[.-][5-9]|glm-5|kimi-k2[.-]5)|thinking|reasoner/i.test(id))
+  const api = anthropic ? 'anthropic-messages' as const : 'openai-completions' as const
+  const entry = lookupModel(id)
+  const found = entry?.model
   const endpoint = config.endpoint.replace(/\/+$/, '')
   const custom = !anthropic && URL.parse(endpoint)?.hostname !== 'api.openai.com'
   const window = Math.min(contextWindow, config.contextWindow ?? contextWindow)
+  // 用户显式勾选优先，其次目录，最后保守取 false。
+  const reasoning = config.reasoning ?? found?.reasoning ?? false
   return {
     id, name: config.name || id, provider: custom ? 'openai-compatible' : provider,
-    api: anthropic ? 'anthropic-messages' : 'openai-completions',
+    api,
     // The Anthropic SDK itself appends /v1/messages.
     baseUrl: anthropic ? endpoint.replace(/\/v1$/, '') : endpoint,
-    input: ['text'], cost, contextWindow: window, maxTokens: Math.min(window, 8192),
+    input: ['text'], cost, contextWindow: window,
+    // 用户填写的窗口可能小于目录值，上限必须跟着窗口走。
+    maxTokens: Math.min(found?.maxTokens ?? window, window, 8192),
     reasoning,
-    compat: anthropic ? { forceAdaptiveThinking: adaptive, supportsMessageThreads: false } : {
-      ...(custom && { supportsStore: false, maxTokensField: 'max_tokens' }),
-      ...(!endpoint.includes('openrouter.ai') && qwen && { thinkingFormat: 'qwen', supportsReasoningEffort: false }),
-      ...(!endpoint.includes('openrouter.ai') && deepseek && { thinkingFormat: 'deepseek' })
+    // 目录的 compat 只描述它自己那条协议；与我们的协议不一致时必须丢弃，
+    // 否则会把 responses 之类我们发不出的参数混进来。
+    compat: {
+      ...(found && found.api === api ? found.compat : undefined),
+      ...(anthropic ? { supportsMessageThreads: false } : custom && { supportsStore: false, maxTokensField: 'max_tokens' })
     }
   }
 }
@@ -114,12 +132,12 @@ function createPlan({ request: { id }, send }: AgentOptions) {
   return { tool, complete }
 }
 
-const codeArgs = obj({ code: str({ minLength: 1 }), timeoutMs: opt(int({ minimum: 1, maximum: 120000 })) })
+const codeArgs = obj({ code: str({ minLength: 1 }), timeoutMs: opt(int({ minimum: 1, maximum: 600000 })) })
 const browserArgs = obj({ action: str(), target: opt(str()), value: opt(str()) })
 function browserTool(browser: BrowserAgent): AgentTool<typeof browserArgs> {
   return {
     name: 'browser', label: '浏览器', parameters: browserArgs, executionMode: 'sequential',
-    description: '按系统指令观察和操作任务网页。先用 elements 或 media 获取 ref，再将 ref 作为 target。每次操作后检查结果。',
+    description: browserHelp,
     async execute(_, args, abort) {
       try {
         const data = await browser.run(args, abort)
@@ -210,7 +228,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   let sentText = false
   const code: AgentTool<typeof codeArgs> = {
     name: 'codemode', label: '执行脚本', parameters: codeArgs, executionMode: 'sequential',
-    description: '在隔离沙箱中执行 JavaScript，只能使用系统指令提供的能力；输出精简结果。超时默认 60 秒。',
+    description: '在隔离沙箱中执行 JavaScript，只能使用系统指令提供的能力；输出精简结果。超时默认 60 秒，做视频转码等耗时操作可传 timeoutMs（上限 600000）。',
     async execute(_, { code, timeoutMs }, abort = signal) {
       try {
         return result(await runCode(code, timeoutMs, abort, parent))

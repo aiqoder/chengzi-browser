@@ -8,7 +8,6 @@ import { chats } from '@/stores/conversations'
 import UiButton from './ui/UiButton.vue'
 import orchard from '@/assets/orchard.svg'
 import { links, editLink } from '@/stores/links'
-import SearchMode from './SearchMode.vue'
 
 const emit = defineEmits<{ ask: [text: string]; resume: [id: string] }>()
 const recent = computed(() => chats.value.filter(c => c.profile === profile.value && c.turns.length)
@@ -63,11 +62,10 @@ function enter(e: KeyboardEvent) {
             <button type="button" :class="{ selected: ai }" @click="mode(true)"><Sparkles />问 AI</button>
           </div>
           <span class="spacer" />
-          <SearchMode v-if="ai" />
           <button v-if="ai" type="button" class="subtle" @click="manage('settings', 'model')">
             <span class="clip">{{ model?.model ?? '配置模型' }}</span><ChevronDown />
           </button>
-          <label v-else class="engine">
+          <label class="engine" title="地址栏搜索与助手的联网检索共用这个搜索引擎">
             <Globe2 />{{ engine }}<ChevronDown />
             <select v-model="engine" aria-label="搜索引擎">
               <option v-for="(_, key) in engines" :key="key">{{ key }}</option>

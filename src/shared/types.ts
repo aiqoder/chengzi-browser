@@ -44,7 +44,6 @@ export interface ModelConfig {
   models?: string[]
   id?: string; name?: string; contextWindow?: number; reasoning?: boolean
 }
-export type SearchMode = 'auto' | 'always' | 'off'
 export interface SessionOptions {
   workspace: string | null
   thinking: string
@@ -57,7 +56,8 @@ export interface ChatRequest extends SessionOptions {
   service: string
   skills: string[]
   prompt: string
-  search?: SearchMode
+  /** 地址栏选定的搜索引擎前缀，Agent 自己开结果页时用。 */
+  engine?: string
   history: { role: 'user' | 'assistant'; content: string }[]
   skippedMessages?: number
 }

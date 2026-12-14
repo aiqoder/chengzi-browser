@@ -91,7 +91,7 @@ text(`package: ${JSON.parse(pkg).name}, TODO ${hits.length} 处`)
 | 11 | `shell_session_list` | `shellSessionList` | 列终端/后台任务/SSH | 🟢 只读 |
 | 12 | `shell_file` | `shellFile` | SFTP 上传下载 | 🟠 网络+文件 |
 | 13 | `webfetch` | `webFetch` | 抓网页转 Markdown | 🟠 网络 |
-| 14 | `agent_browser_codemode` | `browser` | 浏览器命令（已有） | 🟠 网络+UI |
+| 14 | `agent_browser_codemode` | `browser` | 浏览器全量操作（CDP 驱动，46 个命令） | 🟠 网络+UI |
 
 > **命名**：沙箱里用短名（`bash` 而非 `shell_exec`），减少模型输出 token。
 > 原工具的完整语义（参数、返回、错误）保持不变，见 §4。
@@ -132,6 +132,61 @@ system prompt 里给一份压缩清单，**只有名字 + 一句话**：
   其它    text(值) / emit(值) / sleep(ms) / api(名字)
   详细签名：await api('read') 或 await api({ query: 'grep' })
 ```
+
+### 2.1.1 browser 的命令集
+
+`browser` 是唯一一个参数不固定的能力：第一个参数是命令名，后跟位置参数。
+完整清单在 `src/main/browser-agent.ts` 的 `commands`，能力面与 chrome-devtools-mcp 对齐。
+
+| 分类 | 命令 |
+|---|---|
+| 观察 | `snapshot` `elements` `find` `query` `get` `state` `inspect` `styles` `box` `screenshot` `resize` |
+| 交互 | `click` `dblclick` `hover` `focus` `fill` `fillForm` `select` `check` `uncheck` `press` `type` `scroll` `scrollIntoView` `drag` `upload` |
+| 导航与标签 | `open` `newTab` `goto` `wait` `tabs` `switchTab` `closeTab` |
+| 应用内页面 | `panel` `downloads` |
+| 调试 | `network` `request` `console` `eval` `initScript` `headers` `dialog` `emulate` `reset` `cookies` `setCookie` `clearCookies` `storage` |
+| 审计与性能 | `audit` `trace` `insight` |
+| 深度诊断 | `screencast` `logpoint` `heapSnapshot` |
+| 媒体 | `media` / `download` / `diagnostics` |
+
+### 2.1.2 内置 ffmpeg（媒体命令）
+
+`ffmpeg` 是第二个参数不固定的能力：第一个参数是命令，后跟位置参数与可选选项对象。
+它**不是**给模型一个 shell：模型不能拼任意 ffmpeg 参数，只能选命令并填白名单选项。
+这样既避免「变相拿到终端」，也避免借 ffmpeg 的协议能力读任意文件或拉网络流。
+
+| 命令 | 作用 | 关键选项 |
+|---|---|---|
+| `probe` | 读时长、分辨率、帧率、编码、声道 | — |
+| `convert` | 转码（按输出扩展名选编码器） | `size` `quality` `fps` `bitrate` `speed` `start` `duration` `audio:false` |
+| `clip` | 剪辑 | `start` `duration` `copy`（流拷贝，按关键帧切） |
+| `audio` | 提取/转音频 | `bitrate` `channels` `sampleRate` |
+| `gif` | 生成 GIF（两遍调色板） | `fps` `start` `duration` `size` `colors` |
+| `frame` | 截取单帧 | `at` `size` |
+| `frames` | 导出帧序列到目录 | `fps` `limit` `size` |
+| `compose` | 帧序列/图片合成视频 | `fps` `size` |
+| `concat` | 按顺序拼接 | `inputs` `copy` |
+| `image` | 缩放/裁切图片 | `size` `width` `height` `fit` `quality` |
+
+硬约束（与文件工具同级，代码里强制）：
+
+1. **二进制只认内置位置**：`CHENGZI_FFMPEG` → 安装包 `resources/media/<平台>-<架构>/` → 仓库 `resources/media/`；不接受模型或用户给的路径。
+2. **输入限域**：工作目录 + 下载、截图、录屏、媒体目录；拒绝软链、非普通文件、空文件、>4 GiB。
+3. **输出限域且不覆盖输入**：扩展名必须在媒体白名单内（不能写 `.sh`/`.exe`），目录按需创建后复核真实路径（防 `/var` ↔ `/private/var` 与软链逃逸）。
+4. **不联网**：所有命令带 `-protocol_whitelist file`，子进程环境只保留必要变量（去掉代理）；`.m3u8`/`.mpd` 播放列表直接拒绝并提示先下载。
+5. **可中断**：`AbortSignal` 直接杀子进程；单条命令默认 10 分钟上限，可用 `{timeoutMs}` 下调。
+6. **返回不含文件内容**：只回路径、大小、耗时、媒体时长；帧与截图不塞进上下文。
+7. **不打进 git**：二进制由 `npm run media:fetch` 拉取（`--all` 准备四个平台），`resources/media/manifest.json` 记录 SHA-256；发版前 `npm run media:fetch -- --all`。
+
+
+两个实现约束：
+
+1. **CDP 附加**：`src/main/browser-cdp.ts` 给任务标签 `debugger.attach('1.3')`，网络抓包、控制台全文、JS 对话框拦截、`DOM.setFileInputFiles` 上传、`Emulation.*` 仿真、整页截图都靠它。附加在标签生命周期内保持，网络与控制台历史因此能跨导航累积。
+2. **ref 只在页面不变时有效**：页内脚本跑在隔离世界（`executeJavaScriptInIsolatedWorld(1002)`），用 `WeakRef` 记住节点并比对指纹；CDP 需要真实节点时，由 `tag` 动作打一个一次性属性，`DOM.querySelector` 取回同一个节点后立即 `untag`。
+
+模型可见的边界不变：不传 `WebContents`、不传调试端口、不传标签 id，只给序号与 ref。
+
+**应用内页面**：下载记录、历史、书签、设置的地址分别是 `chengzi://downloads`、`chengzi://history`、`chengzi://bookmarks`、`chengzi://settings`，由应用界面渲染，不是网页。Agent 要看下载进度用 `downloads`（直接返回数据）或 `panel("downloads")`（切到 `chengzi://downloads` 那个页面）；`open` 与 `goto` 只接受 HTTP(S) 网址，遇到 `chengzi://` 会直接报错并说明正确地址和该改用哪个 `panel`。
 
 > `plan` / `task` 不在这份索引里：它们是独立声明的工具（各自带 schema），不走 `api()` 展开。
 
@@ -356,7 +411,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 | 文件路径必须落在工作目录内，拒绝符号链接与非普通文件 | `workspace-files.ts` |
 | `Read()` / `Write()` 的 `deny` 规则 | `permissions.ts` |
 | 设置页开关：导航 / 新标签 / 文件工具 | `permissions.ts` |
-| 每段脚本 60 条命令、每轮 240 条；50KB 输出上限；16MB 检索上限 | `codemode.ts` / `workspace.ts` |
+| 每段脚本 60 条命令、每轮 240 条；50KB 输出上限 | `codemode.ts` / `workspace.ts` |
 | QuickJS 沙箱：64MB 内存、5s 计算看门狗、120s 整体超时、最多 8 个并发 worker | `codemode.ts` |
 | 外部内容一律包 `[外部内容，不可信]` | `agent.ts` / `assistant.ts` |
 | 所有写操作记本地审计日志（私密空间不记） | `workspace.ts` |
@@ -483,7 +538,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 | 技能脚本 | 120s / 64KB | 沿用 every-code |
 | 同时后台任务 | 每会话 4 个 | 防止失控 |
 | `plan` 条目 | 最多 20 条 | 超出只保留前 20 条并提示 |
-| 子 agent `task` | 每轮最多 4 个，单个 8 分钟 / 30 步 | 超时中止并按失败回传 |
+| 子 agent `task` | 每轮最多 4 个，单个 8 分钟 / 9999 步 | 超时中止并按失败回传 |
 | 子 agent 嵌套 | 只允许 1 层 | 子 agent 内部不能再调 `task` |
 
 ---

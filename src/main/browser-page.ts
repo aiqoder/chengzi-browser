@@ -3,8 +3,8 @@ import type { Page } from '../shared/types'
 
 // Runs in a separate JS world. Keep this function self-contained; the site
 // cannot replace the DOM prototypes used here or supply any executable code.
-function visiblePage(expected: string): Page | null {
-  if (location.href !== expected || !document.body) return null
+function visiblePage(): Page | null {
+  if (!document.body) return null
   const textLimit = 32_000
   const selectionLimit = 8_000
   const selection = window.getSelection()
@@ -54,17 +54,17 @@ function visiblePage(expected: string): Page | null {
   }
 }
 
-export async function readPage(wc: WebContents, expected: string): Promise<Page> {
-  const code = `(${visiblePage.toString()})(${JSON.stringify(expected)})`
+export async function readPage(wc: WebContents): Promise<Page> {
+  const code = `(${visiblePage.toString()})()`
   let timer: NodeJS.Timeout | undefined
   try {
-    const page: Page | null = await Promise.race([
-      wc.executeJavaScriptInIsolatedWorld(1001, [{ code }]),
+    const page = await Promise.race([
+      wc.executeJavaScriptInIsolatedWorld(1001, [{ code }]) as Promise<Page | null>,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => reject(new Error('读取网页超时，请稍后重试')), 8000)
       })
     ])
-    if (!page || page.url !== expected) throw new Error('页面已变化，请在目标网页重新提问')
+    if (!page) throw new Error('页面已变化，请在目标网页重新提问')
     return page
   } finally {
     clearTimeout(timer)

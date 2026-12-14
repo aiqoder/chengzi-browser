@@ -1,6 +1,6 @@
 import { computed, ref, watch } from 'vue'
-import { isPrivate, type ManagementPage } from '../../../shared/browser-extra'
-import type { BrowserAction, BrowserState, ModelConfig, SearchMode, Site } from '../../../shared/types'
+import { internalPages, isPrivate, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
+import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../shared/types'
 
 export const api = window.chengzi
 export const mac = api.platform === 'darwin'
@@ -30,13 +30,7 @@ watch(() => [active.value?.id, active.value?.url] as const, ([id, url], [old, pr
 })
 
 // Internal tabs have an empty web URL; only the omnibox interprets these addresses.
-export const internalPages = {
-  bookmarks: 'chengzi://bookmarks', history: 'chengzi://history', downloads: 'chengzi://downloads',
-  settings: 'chengzi://settings', appearance: 'chengzi://settings/appearance', search: 'chengzi://settings/search',
-  profiles: 'chengzi://settings/profiles', model: 'chengzi://settings/model',
-  design: 'chengzi://design', about: 'chengzi://about', newtab: 'chengzi://newtab'
-} as const
-export type SettingsSection = Exclude<keyof typeof internalPages, ManagementPage | 'newtab'>
+export { internalPages, type SettingsSection } from '../../../shared/browser-extra'
 export const settingsSection = ref<SettingsSection>('appearance')
 export function manage(page: ManagementPage, section: SettingsSection = 'appearance') {
   dialog.value = ''
@@ -98,7 +92,6 @@ export const engines = {
 export const engine = saved<keyof typeof engines>('engine', 'Bing')
 export const showBookmarkBar = saved('showBookmarkBar', false)
 export const showHome = saved('showHome', true)
-export const searchMode = saved<SearchMode>('assistant-search', 'auto')
 // Filter at serialization time, not just on insert: private notes may be edited
 // in memory, and the next normal bookmark must never flush those private rows.
 function profileData<T extends { profile: string }>(key: string) {

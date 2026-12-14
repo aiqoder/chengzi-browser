@@ -5,9 +5,8 @@ import {
   Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
 } from 'lucide-vue-next'
 import type { Chat, ChatRequest, Turn } from '../../../shared/types'
-import { active, api, cleanError, copy, manage, model, navigate, notes, panel, profile, searchMode, searchURL, toast } from '@/stores/browser'
+import { active, api, cleanError, copy, engine, engines, manage, model, navigate, notes, panel, profile, searchURL, toast } from '@/stores/browser'
 import { chats, defaults, forget, persist, service } from '@/stores/conversations'
-import SearchMode from './SearchMode.vue'
 import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
@@ -237,7 +236,7 @@ async function send(value = draft.value, retry?: Turn) {
   scroll()
   try {
     await api.ask({ id, prompt, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
-      search: searchMode.value, ...c.settings, sessionId: c.id,
+      engine: engines[engine.value], ...c.settings, sessionId: c.id,
       profile: c.profile, service: c.service, skills: [...turn.skills] })
   } catch (error) {
     turn.error = cleanError(error)
@@ -292,7 +291,7 @@ async function send(value = draft.value, retry?: Turn) {
         </template>
         <template v-else>
           <p>告诉我想打开的网址和要完成的任务，或直接向我提问。</p>
-          <button v-if="searchMode !== 'off'" class="suggest" @click.stop="send('查询今天有哪些热点新闻')"><Newspaper />今天有哪些热点新闻？</button>
+          <button class="suggest" @click.stop="send('查询今天有哪些热点新闻')"><Newspaper />今天有哪些热点新闻？</button>
           <button class="suggest" @click.stop="draft = '打开 '; focus()"><MousePointer2 />打开网页并执行任务…</button>
           <button class="suggest" @click.stop="draft = '搜索 '; focus()"><Sparkles />帮我搜索…</button>
         </template>
@@ -341,7 +340,6 @@ async function send(value = draft.value, retry?: Turn) {
       </div>
       <div class="composer">
         <div class="row attachments">
-          <SearchMode />
           <UiButton v-if="tools" size="tiny" class="folder" quaternary :disabled="!!running"
             :title="options.workspace || '选择工作目录，也可拖入文件夹'" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '工作目录' }}</span>

@@ -7,6 +7,30 @@ export const pageTitles = {
 }
 export type ManagementPage = keyof typeof pageTitles
 
+/**
+ * 应用内页面地址。只在地址栏和应用界面里解释，永远不会作为网站加载；
+ * 地址形如 chengzi://downloads，是应用内的页面标识，不是网页。
+ */
+export const internalPages = {
+  bookmarks: 'chengzi://bookmarks', history: 'chengzi://history', downloads: 'chengzi://downloads',
+  settings: 'chengzi://settings', appearance: 'chengzi://settings/appearance', search: 'chengzi://settings/search',
+  profiles: 'chengzi://settings/profiles', model: 'chengzi://settings/model',
+  design: 'chengzi://design', about: 'chengzi://about', newtab: 'chengzi://newtab'
+} as const
+export type InternalPage = keyof typeof internalPages
+export type SettingsSection = Exclude<InternalPage, ManagementPage | 'newtab'>
+
+/** 把 `chengzi://…` 解析成内部页面；不是内部页面时返回 undefined。 */
+export function internalPage(raw: string) {
+  const value = raw.trim().toLowerCase().replace(/\/+$/, '')
+  const key = (Object.keys(internalPages) as InternalPage[]).find(name => internalPages[name] === value)
+  if (!key || key === 'newtab') return
+  if (key === 'bookmarks' || key === 'history' || key === 'downloads') return { page: key } as
+    { page: ManagementPage; section?: SettingsSection }
+  return { page: 'settings', section: key as SettingsSection } as
+    { page: ManagementPage; section?: SettingsSection }
+}
+
 export interface Download {
   id: string
   profile: string

@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
-import { defaultProfile, isPrivate, pageTitles, profileColors } from '../shared/browser-extra'
+import { defaultProfile, isPrivate, pageTitles, profileColors, type ManagementPage } from '../shared/browser-extra'
 import type { BrowserAction, BrowserState, Page, Rect, Site, Tab } from '../shared/types'
 import { Downloads } from './browser-downloads'
 import { readPage } from './browser-page'
@@ -16,7 +16,11 @@ interface Entry {
   consoleCounts?: { warnings: number; errors: number }
   lastUsed: number
   holds: number
-  revision: number
+  /**
+   * 文档代号：跨文档导航（含刷新）才换，同文档路由变化不换。
+   * Agent 用它确认「还是我发起任务时的那一份文档」，ref 也只在这份文档里有效。
+   */
+  doc: string
   pending?: boolean
   find?: number
 }
@@ -56,7 +60,7 @@ export class Browser {
 
   constructor(
     private readonly win: BrowserWindow,
-    directory: string,
+    private readonly directory: string,
     private readonly bindShortcuts: (wc: WebContents) => void
   ) {
     this.file = join(directory, 'tabs.json')
@@ -72,7 +76,7 @@ export class Browser {
         void dialog.showMessageBox(this.win, { message: '上次浏览器未正常退出，如网站登录失效，请重新登录。' })
       })
     }
-    this.entries = saved.tabs.map(tab => ({ tab, lastUsed: this.serial++, revision: 0, holds: 0 }))
+    this.entries = saved.tabs.map(tab => this.entry(tab))
     this.active = this.entries.find(e => e.tab.id === saved.active)!
     while (this.entries.length > this.limit) this.remove(this.entries[0] === this.active ? 1 : 0)
     this.activate(this.active)
@@ -141,9 +145,7 @@ export class Browser {
       case 'manage': {
         const { page } = action
         if (typeof page !== 'string' || !Object.hasOwn(pageTitles, page)) throw new Error('未知的内部页面')
-        const existing = this.entries.find(e => e.tab.profile === entry.tab.profile && e.tab.page === page)
-        if (existing) this.activate(existing)
-        else this.insert({ ...newTab(entry.tab.profile), page, title: pageTitles[page] }, this.entries.length)
+        this.showPage(entry.tab.profile, page)
         break
       }
       case 'copy-to-profile': {
@@ -230,10 +232,10 @@ export class Browser {
   // The native view sits above the shell. Keep a transient backdrop while a
   // toolbar popup covers it, never returning a frame from a different document.
   async preview(id: string) {
-    const { tab, view, revision } = this.active
+    const { tab, view, doc } = this.active
     if (!view || view !== this.visible || tab.id !== id || view.webContents.isDestroyed()) return ''
     const frame = await view.webContents.capturePage()
-    if (view !== this.visible || this.active.revision !== revision || frame.isEmpty()) return ''
+    if (view !== this.visible || this.active.doc !== doc || frame.isEmpty()) return ''
     return `data:image/jpeg;base64,${frame.toJPEG(90).toString('base64')}`
   }
 
@@ -251,68 +253,215 @@ export class Browser {
     this.layout()
   }
 
-  // Only the main process can resolve an Agent target. A model never supplies
-  // a tab id, WebContents id, profile or a debugging endpoint.
+  /**
+   * Agent 的目标只由它自己持有的标签 id 解析，跟窗口当前激活哪个标签无关：
+   * 用户切标签不该让任务失效，agent 也不该在用户切走之后突然操作到别的页面上。
+   * 文档身份用 `doc` 表示——跨文档导航（含刷新、进程崩溃后重建）才换，
+   * 页面内的路由变化不换，因为 ref 是绑在文档上的，不是绑在 URL 上的。
+   */
   agentTarget(id: string, profile: string) {
-    const { tab, revision, view, consoleCounts } = this.active
-    if (this.disposed || tab.id !== id || tab.profile !== profile || this.cleaning.has(profile)) {
-      throw new Error('目标标签或账号空间已切换，请在目标页面重新发起任务')
+    const entry = this.entries.find(item => item.tab.id === id)
+    if (this.disposed || !entry || entry.tab.profile !== profile || this.cleaning.has(profile)) {
+      throw new Error('目标标签已关闭或账号空间已切换，请在目标页面重新发起任务')
     }
+    const { tab, doc, view, consoleCounts } = entry
     const wc = view?.webContents
-    return { revision, url: tab.url, wc, consoleCounts: { ...consoleCounts },
+    return {
+      id, doc, url: tab.url, title: tab.title, page: tab.page, wc,
+      back: tab.back, forward: tab.forward,
+      active: entry === this.active,
+      visible: !!view && view === this.visible,
+      consoleCounts: { ...consoleCounts },
       ready: !!wc && !wc.isDestroyed() && !tab.error && !tab.loading && !wc.isLoadingMainFrame() &&
-        wc.getURL() === tab.url && !!httpUrl(tab.url) }
+        wc.getURL() === tab.url && !!httpUrl(tab.url)
+    }
+  }
+
+  /**
+   * 截图、录屏、改视口这类操作只能落在窗口里真正渲染的那个标签上。
+   * 任务绑定的标签在后台时，把它切到前台并如实告诉调用方切过。
+   */
+  agentFocus(id: string) {
+    const entry = this.entries.find(item => item.tab.id === id)
+    if (!entry) throw new Error('标签已关闭，请在目标页面重新发起任务')
+    const switched = entry !== this.active
+    if (switched) this.activate(entry)
+    return { switched }
+  }
+
+  /**
+   * 真正改视口尺寸。Electron 下 CDP 的 Emulation.setDeviceMetricsOverride
+   * 只对 deviceScaleFactor 生效，width/height 会被忽略，所以视口仿真
+   * 只能落到 BrowserWindow 上。用 setContentSize 直接定内容区，
+   * 不必去推算侧栏/工具栏/边框的差值。
+   * 窗口只有一个，所以改尺寸必然作用在窗口当前显示的标签上：
+   * 任务标签在后台时先把它切到前台，不让尺寸改动落到别人的页面上。
+   */
+  agentResize(id: string, width: number, height: number) {
+    const entry = this.entries.find(item => item.tab.id === id)
+    if (!entry) throw new Error('标签已关闭，请在目标页面重新发起任务')
+    const focused = this.agentFocus(id)
+    const win = this.win
+    if (!win || win.isDestroyed()) throw new Error('窗口不可用')
+    win.setContentSize(
+      Math.min(8000, Math.max(200, Math.round(width))),
+      Math.min(8000, Math.max(200, Math.round(height)))
+    )
+    // 窗口尺寸变了，WebContentsView 的 bounds 必须跟着重算，否则页面不会重排
+    if (this.area) this.bounds(this.area)
+    const [contentWidth, contentHeight] = win.getContentSize()
+    const [windowWidth, windowHeight] = win.getSize()
+    return {
+      requested: { width, height },
+      content: { width: contentWidth, height: contentHeight },
+      window: { width: windowWidth, height: windowHeight },
+      ...(focused.switched && { notice: '任务标签已切到前台，改视口会同时改变窗口尺寸' })
+    }
   }
 
   openAgentTab(url: string, profile: string) {
-    if (!httpUrl(url) || this.disposed || this.active.tab.profile !== profile || this.entries.length >= this.limit) {
+    if (!httpUrl(url) || this.disposed || this.entries.length >= this.limit) {
       throw new Error('无法新开任务标签，请检查地址、账号空间和标签数量')
+    }
+    if (!this.profiles.some(item => item.id === profile) || this.cleaning.has(profile)) {
+      throw new Error('账号空间已切换，请在当前页面重新发起任务')
     }
     const tab = newTab(profile, url)
     this.insert(tab, this.entries.length)
     return tab.id
   }
 
-  async confirmAgent(origin: string, operation: string, signal: AbortSignal) {
-    const { response } = await dialog.showMessageBox(this.win, {
-      type: 'question', message: `允许浏览器 Agent 操作 ${origin}？`,
-      detail: operation.replace(/[\u202a-\u202e\u2066-\u2069]/g, ''),
-      buttons: ['取消', '执行'], defaultId: 0, cancelId: 0, signal
-    })
-    return response === 1
+  /** Only tabs of the Agent's own profile space are visible to it. */
+  agentTabs(profile: string) {
+    return this.entries
+      .filter(entry => entry.tab.profile === profile)
+      .map(entry => ({ id: entry.tab.id, title: entry.tab.title, url: entry.tab.url }))
   }
 
-  async saveAgentScreenshot(wc: WebContents, check: () => void) {
-    const frame = await wc.capturePage()
-    check()
-    if (frame.isEmpty()) throw new Error('当前网页无法截图')
-    const result = await dialog.showSaveDialog(this.win, {
-      title: '保存当前网页可见区域', defaultPath: '网页截图.png',
-      filters: [{ name: 'PNG', extensions: ['png'] }]
-    })
-    check()
-    if (result.canceled || !result.filePath) return false
-    if (!/\.png$/i.test(result.filePath)) throw new Error('截图仅支持保存为 PNG')
-    await writeFile(result.filePath, frame.toPNG()).catch(() => { throw new Error('截图保存失败') })
-    return true
+  agentSelectTab(id: string) {
+    const entry = this.entries.find(item => item.tab.id === id)
+    if (!entry) throw new Error('标签已关闭，请重新查看标签列表')
+    this.activate(entry)
   }
 
-  async read(id: string, expectedUrl: string): Promise<Page> {
+  /**
+   * 应用内页面（书签、历史、下载记录、设置）只在应用界面里渲染，地址是
+   * chengzi://downloads 这类形式，不是网页，Agent 想「打开下载页」时必须走这里。
+   */
+  agentOpenPage(profile: string, page: ManagementPage) {
+    if (this.disposed || this.cleaning.has(profile)) {
+      throw new Error('账号空间已切换，请在当前页面重新发起任务')
+    }
+    if (!this.profiles.some(item => item.id === profile)) {
+      throw new Error('账号空间不存在，请在当前页面重新发起任务')
+    }
+    return this.showPage(profile, page)
+  }
+
+  /** 下载记录页是 chengzi://downloads，不是网页，Agent 直接读数据即可。 */
+  agentDownloads(profile: string) {
+    return this.downloads.state().filter(item => item.profile === profile)
+  }
+
+  private showPage(profile: string, page: ManagementPage) {
+    const existing = this.entries.find(e => e.tab.profile === profile && e.tab.page === page)
+    if (existing) {
+      this.activate(existing)
+      return existing.tab.id
+    }
+    const tab = { ...newTab(profile), page, title: pageTitles[page] }
+    this.insert(tab, this.entries.length)
+    return tab.id
+  }
+
+  agentCloseTab(id: string) {
+    const index = this.entries.findIndex(item => item.tab.id === id)
+    if (index < 0) throw new Error('标签已关闭')
+    const { profile } = this.entries[index].tab
+    this.close(index)
+    // 关闭当前标签会把相邻标签拉到前面，可能属于别的账号空间：切回本空间的标签
+    if (this.active.tab.profile !== profile) {
+      const same = this.entries.find(item => item.tab.profile === profile)
+      if (same) this.activate(same)
+    }
+  }
+
+  agentNavigate(id: string, action: 'url' | 'back' | 'forward' | 'reload', url?: string) {
+    const entry = this.entries.find(item => item.tab.id === id)
+    if (!entry) throw new Error('标签已关闭，请在目标页面重新发起任务')
+    const wc = entry.view?.webContents
+    if (action === 'url') {
+      const target = httpUrl(url)
+      if (!target) throw new Error('仅支持不含账号密码的 HTTP 或 HTTPS 地址')
+      this.load(entry, target)
+      return
+    }
+    if (action === 'back') {
+      if (!wc?.navigationHistory.canGoBack()) throw new Error('没有可后退的历史记录')
+      wc.navigationHistory.goBack()
+      return
+    }
+    if (action === 'forward') {
+      if (!wc?.navigationHistory.canGoForward()) throw new Error('没有可前进的历史记录')
+      wc.navigationHistory.goForward()
+      return
+    }
+    if (!entry.tab.url) throw new Error('当前没有可重新加载的网页')
+    if (entry.tab.error || !wc) this.load(entry, entry.tab.url)
+    else wc.reload()
+  }
+
+  /** Screenshots are written straight to the data directory, no dialog. */
+  async saveAgentScreenshot(buffer: Buffer, label: string, format: 'png' | 'jpeg' | 'webp' = 'png') {
+    const dir = join(this.directory, 'screenshots')
+    await mkdir(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const name = label === '整页截图' ? 'full' : label === '元素截图' ? 'element' : 'viewport'
+    const path = join(dir, `${name}-${stamp}.${format === 'jpeg' ? 'jpg' : format}`)
+    await writeFile(path, buffer)
+    return path
+  }
+
+  /** Trace JSON and heap snapshots are too large to return to the model. */
+  async saveAgentArtifact(kind: 'trace' | 'heap', content: string, suffix = '.json') {
+    const dir = join(this.directory, kind === 'trace' ? 'traces' : 'heaps')
+    await mkdir(dir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+    const path = join(dir, `${kind}-${stamp}${suffix}`)
+    await writeFile(path, content)
+    return path
+  }
+
+  /** Screencast frames land as numbered PNGs so the agent can inspect or compose them. */
+  async saveAgentFrames(frames: { data: string; time: number }[]) {
+    if (!frames.length) return ''
+    const dir = join(this.directory, 'screencasts', new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19))
+    await mkdir(dir, { recursive: true })
+    for (let index = 0; index < frames.length; index++) {
+      const name = `${String(index).padStart(4, '0')}.png`
+      await writeFile(join(dir, name), Buffer.from(frames[index].data, 'base64'))
+    }
+    await writeFile(join(dir, 'frames.json'), JSON.stringify(
+      frames.map((frame, index) => ({ file: `${String(index).padStart(4, '0')}.png`, time: frame.time })), null, 2))
+    return dir
+  }
+
+  async read(id: string, expectedDoc: string): Promise<Page> {
     const entry = this.entries.find(e => e.tab.id === id)
     const wc = entry?.view?.webContents
     if (!entry) throw new Error('提问时的标签已关闭，请打开网页后重新提问')
-    if (!wc || !httpUrl(expectedUrl)) throw new Error('请先打开要读取的网页')
+    if (!wc || !httpUrl(entry.tab.url)) throw new Error('请先打开要读取的网页')
     entry.lastUsed = this.serial++
-    const revision = entry.revision
     const check = () => {
+      // 只校验文档身份：同一文档内的路由变化不影响正文，URL 变了也不该判死
       if (this.disposed || entry.view?.webContents !== wc || wc.isDestroyed() ||
           entry.tab.error || entry.tab.loading || wc.isLoadingMainFrame() ||
-          entry.revision !== revision || entry.tab.url !== expectedUrl || wc.getURL() !== expectedUrl) {
+          entry.doc !== expectedDoc || wc.getURL() !== entry.tab.url) {
         throw new Error('页面正在加载或已变化，请在目标网页加载完成后重新提问')
       }
     }
     check()
-    const page = await readPage(wc, expectedUrl)
+    const page = await readPage(wc)
     check()
     return page
   }
@@ -500,10 +649,14 @@ export class Browser {
     return candidates.reduce((a, b) => a.lastUsed < b.lastUsed ? a : b)
   }
 
+  private entry(tab: Tab): Entry {
+    return { tab, lastUsed: this.serial++, doc: randomUUID(), holds: 0 }
+  }
+
   private insert(tab: Tab, index: number, background = false): void {
     const oldest = this.evictionCandidate()
     if (oldest) this.remove(this.entries.indexOf(oldest))
-    const entry: Entry = { tab, lastUsed: this.serial++, revision: 0, holds: 0 }
+    const entry = this.entry(tab)
     this.entries.splice(index, 0, entry)
     if (background && tab.url) this.load(entry, tab.url)
     else this.activate(entry)
@@ -542,7 +695,8 @@ export class Browser {
     tab.error = undefined
     tab.loading = true
     entry.pending = true
-    entry.revision++
+    // 主动 load 一定是新文档（即使 URL 相同，例如刷新）
+    entry.doc = randomUUID()
     this.publish()
     void wc.loadURL(url).catch(error => {
       // did-fail-load normally provides a better error. Superseded loads and
@@ -615,7 +769,8 @@ export class Browser {
     const commit = (raw: string, sameDocument: boolean) => {
       if (!live()) return
       const url = httpUrl(raw)
-      entry.revision++
+      // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
+      if (!sameDocument) entry.doc = randomUUID()
       entry.pending = false
       if (!url) {
         this.fail(entry, '不支持的地址')
@@ -635,8 +790,9 @@ export class Browser {
     }
     wc.on('did-start-navigation', event => {
       if (!live() || !event.isMainFrame) return
-      entry.revision++
       if (event.isSameDocument || !httpUrl(event.url)) return
+      // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
+      entry.doc = randomUUID()
       entry.consoleCounts = { warnings: 0, errors: 0 }
       tab.loading = true
       if (tab.error) entry.pending = true

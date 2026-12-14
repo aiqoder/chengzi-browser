@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { BrowserState, Tab } from '../shared/types'
-import { pageTitles } from '../shared/browser-extra'
+import { pageTitles, type ManagementPage } from '../shared/browser-extra'
 import { atomicWrite, persistentId, restoreProfiles } from './browser-profiles'
 
 export { defaultProfile } from '../shared/browser-extra'
