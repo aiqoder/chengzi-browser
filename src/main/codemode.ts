@@ -18,27 +18,17 @@ const signatures = {
 导航：open(网址) 新标签 / goto("url|back|forward|reload", [网址]) / wait(文本|ref:xxx|load, [超时毫秒]) / tabs() / newTab(网址) / switchTab(序号) / closeTab([序号]) / trail() 本标签访问足迹（当前页、能否前进后退、依次到过的网址）。
 应用内页面：地址是 chengzi://downloads、chengzi://history、chengzi://bookmarks、chengzi://settings，只在应用界面渲染，不是网页，open/goto/eval 都不走这类地址。打开用 panel("downloads|history|bookmarks|settings")，下载进度也可直接 downloads() 读数据。
 调试：network([网址关键词], [类型]) / request(id, [true 含响应体]) / console([级别], [数量]) / eval(JS 表达式) / dialog("accept|dismiss", [文本]) / emulate(JSON) / reset() / cookies() / setCookie(JSON) / clearCookies() / storage()。
-媒体：media([关键词]) / download(ref) / diagnostics()。
+媒体：media([关键词]) / download(网址|ref, [并发数|超时毫秒]) / diagnostics()。download 由主进程直连下载，自动带当前页的 Cookie 与 Referer，等到文件真正落盘才返回 {saved, name, bytes, total, relative}，不需要轮询 downloads。
 ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在产生它的那份文档里有效，跨文档导航或刷新后必须重新获取；但点链接、提交表单引起的跳转不算失败，会跟到新页面，用 trail() 看走到哪了。操作后重新观察核对，不能把“已点击”当成“已完成”。`,
   read: 'await read({file_path,offset?:行号,limit?:行数}) 读文本',
   find: 'await find({pattern:"*.md",path?:目录,limit?:条数}) 查文件',
   grep: 'await grep({pattern:关键词,path?:目录,glob?:"*.md",limit?:条数}) 搜索文本',
   write: 'await write({file_path,content}) 写入文档',
   edit: 'await edit({file_path,oldText,newText}) 唯一匹配替换',
-  ffmpeg: `脚本内 await ffmpeg(命令, 参数1?, 参数2?) 处理本地音视频与图片，内置 ffmpeg/ffprobe，不联网。
-注意与浏览器命令 media 区分：那个 media 是识别网页里的音视频，这个 ffmpeg 是处理本地文件。
-probe(路径) 读时长、分辨率、帧率、编码、声道，先看再动手。
-convert(输入, 输出, {size:"720p|1280x720|宽度", quality:"high|medium|low|0-51", fps?, bitrate?, speed?:倍速, start?, duration?, audio?:false}) 转码。
-clip(输入, 输出, {start, duration, copy?}) 剪辑；audio(输入, 输出) 提取或转音频。
-gif(输入, 输出.gif, {fps?, start?, duration?, size?, colors?}) 生成动图；frame(输入, 输出.png, {at:"00:00:03"}) 截一帧。
-frames(输入, 输出目录, {fps?, limit?}) 导出帧序列；compose(帧目录, 输出.mp4, {fps?}) 合成视频；concat(输出, {inputs:[...]}) 拼接。
-image(输入图片, 输出图片, {size?|width?/height?, fit?, quality?}) 缩放裁切。
-run(参数数组) 直接跑任意 ffmpeg 参数，固定命令集不够时用，例如：
-  run(["-i","v.m4s","-i","a.m4s","-c","copy","-movflags","+faststart","out.mp4"]) 把分离的音视频流复用一个 mp4；
-  run(["-i","in.mp4","-vn","-af","loudnorm","out.m4a"]) 调音量；run(["-i","in.mp4","-ss","10","-t","5","-c","copy","cut.mp4"])。
-输入不按扩展名限制，.m4s/.dash/.ts 等分片只要内容是标准容器都能读；但必须是本地文件，不能传网址或播放列表。
-输入必须在工作目录或下载、截图、录屏目录内，输出同样限域；路径写相对路径即可。时间写秒数或 00:01:30。
-大文件转码会超过脚本默认 60 秒，给 codemode 传 timeoutMs（上限 600000）或把任务拆小。`
+  // ffmpeg 语义模型已经熟悉，这里只说清这个封装与沙箱边界。
+  ffmpeg: `脚本内 await ffmpeg(命令, 参数1?, 参数2?, 选项?) 调内置 ffmpeg/ffprobe，不联网；与 browser 的 media（识别网页音视频）不是一回事。
+命令是白名单，名字不对时错误里会列出全部可用命令。run(参数数组) 可直接传任意 ffmpeg 参数。
+输入只认本地文件（不能传网址或 .m3u8/.mpd），限工作目录与下载、截图、录屏、媒体目录；相对路径先按工作目录找。大文件给 codemode 传 timeoutMs（上限 600000）。`
 }
 const titles = { read: '读取文件', find: '查找文件', grep: '搜索内容', write: '写入文件', edit: '编辑文件', ffmpeg: '媒体处理' }
 const clip = (s: string, limit: number) => s.length > limit ? s.slice(0, limit - 7) + '…（已截断）' : s
@@ -67,36 +57,39 @@ export function codeRunner(
   const { id } = request
   let queue = Promise.resolve()
   let total = 0
-  const mediaSpec = (command: string, rest: unknown[]): MediaSpec => {
-    const list = [...rest]
-    const last = list.at(-1)
-    const options = last && typeof last === 'object' && !Array.isArray(last) ? list.pop() as MediaOptions : {}
-    // timeoutMs 是控制项，不属于 ffmpeg 选项
-    delete options.timeoutMs
-    const [first, second] = list
-    if (command === 'probe') return { input: String(first ?? ''), options }
-    if (command === 'run') {
-      // 参数可以写成数组，也可以平铺：run("-i","in.m4s","-c","copy","out.mp4")
-      const args = (Array.isArray(first) ? first : list).map(item => String(item))
-      return { args, options }
-    }
-    if (command === 'concat') {
-      const inputs = (Array.isArray(second) ? second : list.slice(1)).map(item => String(item))
-      return { output: String(first ?? ''), inputs, options }
-    }
-    if (command === 'frames') return { input: String(first ?? ''), output: String(second ?? ''), options }
-    if (command === 'compose') {
-      const source = String(first ?? '')
-      return { output: String(second ?? ''), options, ...(source.includes('%') ? { pattern: source } : { input: source }) }
-    }
-    return { input: String(first ?? ''), output: String(second ?? ''), options }
+function mediaSpecFor(command: string, rest: unknown[]): MediaSpec {
+  const list = [...rest]
+  const last = list.at(-1)
+  const options = last && typeof last === 'object' && !Array.isArray(last) ? list.pop() as MediaOptions : {}
+  // timeoutMs 是控制项，不属于 ffmpeg 选项
+  delete options.timeoutMs
+  const [first, second, third] = list
+  if (command === 'probe') return { input: String(first ?? ''), options }
+  if (command === 'run') {
+    // 参数可以写成数组，也可以平铺：run("-i","in.m4s","-c","copy","out.mp4")
+    const args = (Array.isArray(first) ? first : list).map(item => String(item))
+    return { args, options }
   }
+  if (command === 'concat') {
+    const inputs = (Array.isArray(second) ? second : list.slice(1)).map(item => String(item))
+    return { output: String(first ?? ''), inputs, options }
+  }
+  if (command === 'merge') {
+    return { input: String(first ?? ''), audio: String(second ?? ''), output: String(third ?? ''), options }
+  }
+  if (command === 'frames') return { input: String(first ?? ''), output: String(second ?? ''), options }
+  if (command === 'compose') {
+    const source = String(first ?? '')
+    return { output: String(second ?? ''), options, ...(source.includes('%') ? { pattern: source } : { input: source }) }
+  }
+  return { input: String(first ?? ''), output: String(second ?? ''), options }
+}
   const runMedia = async (command: unknown, rest: unknown[], abort: AbortSignal, limit: number, parent?: string) => {
     if (typeof command !== 'string' || !(mediaCommands as readonly string[]).includes(command)) {
       throw new CommandError(`未知媒体命令 ${String(command)}。可用：${mediaCommands.join('、')}`)
     }
     if (parent) throw new Error('子任务不能处理媒体文件')
-    return media.run(command as MediaCommand, mediaSpec(command, rest), { root: request.workspace, signal: abort }, limit)
+    return media.run(command as MediaCommand, mediaSpecFor(command, rest), { root: request.workspace, signal: abort }, limit)
   }
   const mediaTitle = (command: unknown) => typeof command === 'string' && (mediaCommands as readonly string[]).includes(command)
     ? mediaTitles[command as MediaCommand] : '媒体处理'

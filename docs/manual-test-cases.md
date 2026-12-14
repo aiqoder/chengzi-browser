@@ -216,6 +216,9 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M3-46 | 伪地址拦截 | 任意页 | 让 AI `goto("chrome://settings")` | 报错提示「只接受 http(s) 网址，请用 panel("settings")」，不产生错误页也不导航 |
 | M3-47 | 内部页不重复开 | 已停在下载记录页 | 再让 AI 打开下载页 | 复用当前页（返回 `opened:false`），不多出一个同名标签 |
 | M3-48 | 内部地址被当网址 | 任意页 | 让 AI `open("chengzi://downloads")` | 报错说明 `chengzi://downloads` 是应用内页面地址、不是网页，并提示 `panel("downloads")`；不导航 |
+| M3-49 | 网页视频下载一次到位 | B 站这类 DASH 分离流页面（未登录） | 让它「下载这个视频」 | `download(网址)` 由主进程直连，自动带 Referer/Cookie，**一次调用就落盘并返回 `{saved, bytes, total, relative}`**；不出现连续 20 次 `downloads` 轮询，也不需要用户手动点下载按钮 |
+| M3-50 | 音视频合并一条命令 | 已下载视频流与音频流两个分片 | 让它合成 mp4 | 走 `ffmpeg merge(视频流, 音频流, 输出.mp4)`；时间线显示「合并音视频 · 已生成 · xx MB」；不出现模型自己拼 `run([...])` 的试错 |
+| M3-51 | 真实鼠标点击可用 | 任意可点按钮 | 让它 `click(@ref)` | 走 CDP 真实鼠标事件；**不出现** `Either objectId or executionContextId or uniqueContextId must be specified` |
 
 ### 4.7 对话与时间线 UI 契约
 
@@ -442,7 +445,10 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M7-11 | 目录属于会话 | 会话 A 设为 dirA | 新建会话 B | B 不继承 dirA（除非 dirA 是全局最近第一个）；A 的设置不变 |
 | M7-12 | 中途切换要确认 | 会话进行中已有对话 | 改工作目录 | 弹确认，说明「相对路径会按新目录解析」；取消则不改 |
 | M7-13 | 脚本运行时禁止切换 | 脚本正在跑 | 尝试改工作目录 | 控件置灰或提示先停止；**不能中途换** |
-| M7-14 | 未设目录时的降级 | 新会话未设目录 | 让它读文件 | 明确报「还没设置工作目录」并给操作指引；**浏览器与 webFetch 仍可用** |
+| M7-14 | 未选目录时的默认值 | 新会话不点工作目录 | 让它下载一个文件或在工作目录里写文件 | 文件落在 `downloads/yyyy-mm-dd/会话id/`；胶囊显示「默认目录」，悬停给出完整路径；**不报「还没设置工作目录」** |
+| M7-14b | 默认目录可读写 | 同上 | 让它 `read`/`write`/`find` 这个目录里的文件 | 全部成功；**不因位于应用数据目录而被拒** |
+| M7-14c | 应用目录仍受限 | 同上 | 让它读 `~/.chengzi-browser/providers.json` | 报「不允许访问应用目录」；下载目录子树不受影响 |
+| M7-14d | 刚生成的文件立刻可用 | 让它把视频转码到工作目录 | 立刻用相对文件名 `probe` 它 | 成功读到；**不出现「找不到输入文件」** |
 | M7-15 | 路径宽松与严格 | 设工作目录为 `~/proj` | `read({path:'/etc/hosts'})` vs `rm({path:'/etc/hosts'})` | `read` 成功（宽松）；`rm` 报越界（严格）；错误信息解释原因 |
 | M7-16 | 软链不逃逸 | 工作目录内有 `link -> /etc` | `rm({path:'link/passwd'})` | 报「经软链解析后不在工作目录内」；**文件未被删** |
 | M7-17 | 最近目录 | 选过几个目录 | 重开选择器 | 列出最近 5 个；可一键切 |

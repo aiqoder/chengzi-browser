@@ -42,6 +42,8 @@ const shorten = (path: string) => recent.value.home && (path === recent.value.ho
   ? '~' + path.slice(recent.value.home.length) : path
 const usage = computed(() => (chat.value?.turns.at(-1)?.tokens ?? 0) + draft.value.length)
 const privateMode = computed(() => !!profile.value?.startsWith('private_'))
+/** 未显式选目录时的默认工作目录：下载/日期/会话id。新会话还没有 id，先给目录样式。 */
+const defaultWorkspace = computed(() => shorten(`~/.chengzi-browser/downloads/${new Date().toISOString().slice(0, 10)}/${chat.value?.id ?? '<会话id>'}`))
 const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
 
 function focus() { nextTick(() => input.value?.focus()) }
@@ -333,7 +335,7 @@ async function send(value = draft.value, retry?: Turn) {
       <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>
       <div v-if="menu === 'workspace'" class="composer-menu">
         <UiButton block @click="workspace()">选择工作目录…</UiButton>
-        <p class="muted">仅选择允许助手读写的工作目录。助手默认可编辑其中的普通文本文件，读取的内容可能发送给模型。</p>
+        <p class="muted">不选时每个会话自动使用 <code>下载/日期/会话id</code> 作为工作目录，下载的文件和转码产物都落在那里。选择后仅该会话生效</p>
         <UiButton v-for="path in recent.paths" :key="path" block quaternary size="small" :title="path"
           @click="workspace(path)"><span class="clip">{{ shorten(path) }}</span></UiButton>
         <UiButton v-if="options.workspace" size="small" @click="workspace(null)">移除工作目录</UiButton>
@@ -341,8 +343,8 @@ async function send(value = draft.value, retry?: Turn) {
       <div class="composer">
         <div class="row attachments">
           <UiButton v-if="tools" size="tiny" class="folder" quaternary :disabled="!!running"
-            :title="options.workspace || '选择工作目录，也可拖入文件夹'" @click="menu = menu === 'workspace' ? '' : 'workspace'">
-            <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '工作目录' }}</span>
+            :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+            <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '默认目录' }}</span>
           </UiButton>
         </div>
         <EditorCm :key="current + service + profile" ref="input" v-model="draft" :skills="model ? skills : []"

@@ -149,7 +149,7 @@ export function findSlashToken(text: string, caret: number): SlashToken | null {
 ```ts
 interface SessionSettings {
   sessionId: string
-  workspaceRoot: string | null    // 绝对路径；null = 未设置，文件类工具不可用
+  workspaceRoot: string | null    // 绝对路径；null = 使用默认会话目录
   skills: string[]                // 已启用技能名
   model: {
     providerId: string
@@ -161,6 +161,15 @@ interface SessionSettings {
 ```
 
 **一个会话一个工作目录**，存在会话文件里。切换只影响本会话，不影响其他会话或全局默认。
+
+未手动选择时，工作目录默认是：
+
+```
+<应用数据目录>/downloads/<yyyy-mm-dd>/<会话id>
+```
+
+下载的文件、转码产物、脚本写的文件都落在这里，模型直接用相对路径就能互相引用。
+界面上的胶囊显示「默认目录」，悬停给出完整路径。
 
 ### 3.2 切换时机与限制
 

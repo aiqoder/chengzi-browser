@@ -360,10 +360,9 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
 
   // ---- download：接受网址或 ref，都不依赖页面里有没有可点的元素 ----
   //
-  // 关键：必须由页面自己发起请求。主进程的 webContents.downloadURL 不带页面
-  // 上下文，CDN 会因缺少 Referer/Cookie 返回 403；而在 downloadURL 上硬塞
-  // 跨域 Referer 会被 Chromium 判为 invalid referrer 直接取消。
-  // 用 <a download> + 真实点击，请求就来自当前页面，请求头自然正确。
+  // 这里只负责「在页面里解析出真实媒体地址」，真正落盘由主进程的
+  // browser-fetch 完成：它用 net.request + session cookies + referrer，
+  // 既不缺 Referer/Cookie，也不受合成点击「每个文档只放行一次下载」的限制。
   if (action === 'download') {
     const direct = URL.parse(ref)
     const media = el instanceof HTMLMediaElement ? mediaUrl(el) : ''
@@ -395,19 +394,10 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
       return { error: '页面里没有可直接下载的媒体。请传 download(网址)，网址可先用 eval 从播放信息里取' }
     }
 
-    // 页面内触发下载：a[download] + click，请求头由浏览器按当前页面自动补齐。
-    // 不要加 rel=noreferrer：那会抹掉 Referer，CDN 会因此返回 403。
-    const link = document.createElement('a')
-    link.href = url
-    link.download = ''
-    link.style.display = 'none'
-    document.body.appendChild(link)
-    try {
-      link.click()
-    } finally {
-      link.remove()
-    }
-    return { download: url, data: { triggered: true } }
+    // 只解析地址，不在这里触发下载。真正的落盘由主进程负责：
+    // 合成点击没有用户手势，Chromium 每个文档只放行第一个下载，
+    // 后续全部静默丢弃，反而让模型以为是「下载被拦住」。
+    return { download: url }
   }
 
   if (action === 'get') {

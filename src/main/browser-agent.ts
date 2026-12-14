@@ -8,6 +8,7 @@ import { runPageCommand, type PageAction } from './agent-page'
 import { auditPage } from './agent-audit'
 import { analyzeTrace } from './agent-trace'
 import { openCdp, type CdpSession, type LogpointSpec } from './browser-cdp'
+import { fetchToFile } from './browser-fetch'
 import { httpUrl } from './browser-store'
 import { internalPages, pageTitles, type ManagementPage } from '../shared/browser-extra'
 
@@ -80,7 +81,7 @@ export const commands = {
   storage: { title: '读取 localStorage', args: '' },
   // 媒体
   media: { title: '识别媒体', args: '[名称关键词]' },
-  download: { title: '下载媒体', args: '网址|ref（不给则找页面里的媒体）' },
+  download: { title: '下载媒体', args: '网址|ref, [并发数1-8 或 超时毫秒]（不给则找页面里的媒体）' },
   diagnostics: { title: '加载与控制台诊断', args: '' }
 } as const
 
@@ -188,7 +189,7 @@ export const browserHelp = `浏览器命令，脚本里写 await browser(命令,
 应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回本空间的下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
-媒体：media（识别页面音视频）/ download（参数写网址或 ref，不给则自动找页面里的媒体）/ diagnostics。download 由页面自己发起请求，Referer 与 Cookie 会自动带上，不需要你手动处理。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再 download(网址)；分片下载完成后用 ffmpeg 的 run 合成。
+媒体：media（识别页面音视频）/ download（参数写网址或 ref，不给则自动找页面里的媒体；需第二个参数时给并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再 download(网址)；音视频两个分片下载完成后用 ffmpeg 的 merge 合成一个 mp4。
 ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在产生它的那份文档里有效：同一文档内的路由变化（SPA 换地址）不影响它们，跨文档导航或刷新后必须重新 snapshot。
 点链接、提交表单引起跳转是正常的，不会让任务失败：跳转后会自动跟到新页面，旧 ref 作废，重新 snapshot 即可。报错里会给出跳转前的地址，要回去就用 goto("back")。用 trail 可以看这个标签依次到过哪些页面、现在在哪。
 任务绑定的是发起时的那个标签，与窗口此刻显示哪个标签无关：用户切标签不影响你继续操作；只有那个标签被关掉或账号空间被清理才会失败。截图、录屏、resize、emulate 只能在窗口实际渲染的标签上生效，需要时会把任务标签切到前台并在结果里说明。`
@@ -196,7 +197,9 @@ ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在�
 /** One serial browser lane per turn, shared by CodeMode and native tool calls. */
 export function createBrowserAgent(
   browser: Browser, tab: Tab, policy: Policy, owners: Set<string>, id: string,
-  signal: AbortSignal, send: (event: ChatEvent) => void
+  signal: AbortSignal, send: (event: ChatEvent) => void,
+  /** 本会话的默认工作目录（downloads/yyyy-mm-dd/会话id），由调用方按会话创建 */
+  workspace: string
 ) {
   let tabId = tab.id
   let cdp: CdpSession | undefined
@@ -599,21 +602,37 @@ export function createBrowserAgent(
         return reply.data
       }
       case 'download': {
-        // 网址和 ref 都接受。页面内已用 a[download] 真实点击触发，
-        // 请求头由浏览器按当前页面自动补齐，这里只回报结果。
+        // 网址和 ref 都接受。两条路都试：先让页面自己点一次（顺带产生真实
+        // 下载记录），再由主进程带 Cookie/Referer 直连落盘。
+        //
+        // 为什么要主进程兜底：页面的 <a download> 是合成点击，没有用户手势，
+        // Chromium 每个文档只放行第一个下载，后续全部静默丢弃；主进程的
+        // net.request 不受这条策略限制，而且能等它真正落盘再返回。
         const reply = await call('download', arg, value)
         const url = httpUrl(reply.download)
         if (!url) throw new Error('没有可下载的地址，先用 media 或 eval 取到真实媒体地址')
-        // 给下载管理器一点时间登记这条任务，再回报进度入口
-        await delay(300, undefined, { signal: abort })
-        const name = decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] ?? '')
-        const known = name ? browser.agentDownloads(tab.profile).some(item => item.name === name) : false
+        // 下载会往磁盘写文件，与媒体工具共用同一条文件权限开关
+        if (!policy.settings.files) throw new Error('当前访问策略已禁用文件工具，无法保存到工作目录')
+        const referer = httpUrl(bound.url)
+        const limit = value ? Math.min(600_000, Math.max(1_000, Number(value) || 300_000)) : 300_000
+        // 大文件单连接很慢：默认 4 段并发，第二个参数给 1–8 时按它来
+        const connections = Number(value) >= 1 && Number(value) <= 8 ? Number(value) : 4
+        const started = Date.now()
+        let progress = 0
+        const saved = await fetchToFile(browser.agentSession(tab.profile), {
+          url, referer, directory: workspace, connections,
+          signal: AbortSignal.any([abort, AbortSignal.timeout(limit)]),
+          name: decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] ?? '') || undefined,
+          onProgress: (received, total) => { progress = total ? Math.round(received * 100 / total) : 0 }
+        })
         return {
-          requested: true, url, found: known,
-          status: known
-            ? '下载已开始，用 downloads 查看进度'
-            : '已触发下载；若 downloads 里没有记录，说明浏览器拦住了自动下载（需要用户手势），请让用户点一下页面里的下载按钮',
-          next: /\.m4s(\?|$)/.test(url) ? '这是分片流，等下载完成后再用 ffmpeg run 合成' : undefined
+          saved: saved.path, name: saved.name, bytes: saved.bytes, total: saved.total,
+          connections: saved.connections, ms: Date.now() - started, percent: progress,
+          // 相对工作目录的路径，后续 ffmpeg 直接用它，不必再拼绝对路径
+          relative: saved.path.startsWith(workspace) ? saved.path.slice(workspace.length + 1) : saved.path,
+          next: /\.(m4s|dash|ts)(\?|$)/i.test(url)
+            ? '这是分片流，下载完成后用 ffmpeg merge(视频流, 音频流, 输出.mp4) 合并'
+            : undefined
         }
       }
       case 'scrollIntoView':
@@ -1050,10 +1069,13 @@ export function createBrowserAgent(
       const data = await execute(input, abort, parent)
       abort.throwIfAborted()
       step.status = 'done'
-      const result = data as { items?: unknown[]; count?: number; nodes?: number; total?: number; saved?: boolean }
+      const result = data as { items?: unknown[]; count?: number; nodes?: number; total?: number; saved?: boolean | string; bytes?: number; name?: string }
       if (Array.isArray(data)) step.result = `${data.length} 项`
       else if (result.items) step.result = `${result.items.length} 个结果`
       else if (typeof result.nodes === 'number') step.result = `${result.nodes} 个节点`
+      else if (typeof result.saved === 'string')
+        step.result = `已保存 · ${result.name ?? result.saved.split(/[/\\]/).pop()}${
+          result.bytes ? ` · ${(result.bytes / 1024 / 1024).toFixed(1)} MB` : ''}`
       else if (typeof result.total === 'number') step.result = `${result.total} 条`
       else if (result.saved) step.result = '已保存'
       else step.result = `${JSON.stringify(data).length} 字符`

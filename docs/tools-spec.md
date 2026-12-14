@@ -166,23 +166,40 @@ system prompt 里给一份压缩清单，**只有名字 + 一句话**：
 | `frames` | 导出帧序列到目录 | `fps` `limit` `size` |
 | `compose` | 帧序列/图片合成视频 | `fps` `size` |
 | `concat` | 按顺序拼接 | `inputs` `copy` |
+| `merge` | **合并 DASH 分离的音视频流** | `transcode:true` `size` `start` `duration` `quality` `bitrate` |
 | `image` | 缩放/裁切图片 | `size` `width` `height` `fit` `quality` |
 
 硬约束（与文件工具同级，代码里强制）：
 
 1. **二进制只认内置位置**：`CHENGZI_FFMPEG` → 安装包 `resources/media/<平台>-<架构>/` → 仓库 `resources/media/`；不接受模型或用户给的路径。
-2. **输入限域**：工作目录 + 下载、截图、录屏、媒体目录；拒绝软链、非普通文件、空文件、>4 GiB。
+2. **输入限域**：工作目录 + 下载、截图、录屏、媒体目录；拒绝软链、非普通文件、空文件、>4 GiB。相对路径按「工作目录 → 下载 → 媒体 → 截图 → 录屏」顺序查找。
 3. **输出限域且不覆盖输入**：扩展名必须在媒体白名单内（不能写 `.sh`/`.exe`），目录按需创建后复核真实路径（防 `/var` ↔ `/private/var` 与软链逃逸）。
 4. **不联网**：所有命令带 `-protocol_whitelist file`，子进程环境只保留必要变量（去掉代理）；`.m3u8`/`.mpd` 播放列表直接拒绝并提示先下载。
 5. **可中断**：`AbortSignal` 直接杀子进程；单条命令默认 10 分钟上限，可用 `{timeoutMs}` 下调。
 6. **返回不含文件内容**：只回路径、大小、耗时、媒体时长；帧与截图不塞进上下文。
 7. **不打进 git**：二进制由 `npm run media:fetch` 拉取（`--all` 准备四个平台），`resources/media/manifest.json` 记录 SHA-256；发版前 `npm run media:fetch -- --all`。
 
+**`download` 由主进程直连**（`src/main/browser-fetch.ts`），不在页面里点 `<a download>`：
+
+| 维度 | 旧做法（页面点击） | 现在（`net.request`） |
+|---|---|---|
+| 请求头 | 靠页面上下文，合成点击可能缺 Referer | `useSessionCookies` + `referrer` 选项 + `Referer` 头，实测两者都到服务端 |
+| 用户手势 | 无手势时 Chromium 每个文档只放行第一个下载 | 不受限制 |
+| 何时返回 | 只知「请求已发出」，靠轮询 `downloads` | 等文件真正落盘，返回 `{saved, name, bytes, total, relative}` |
+| 大文件 | 单连接 | Range 分段并发（默认 4，可给 1–8），失败自动退回单连接 |
+
+> `ses.fetch()` 不能替代：把 Referer 当普通请求头会触发 Chromium 的 `invalid referrer`
+> 直接取消请求；只有 `net.request` 的 `referrer` 选项能过校验，`setHeader` 才真正发出去。
+
+
 
 两个实现约束：
 
 1. **CDP 附加**：`src/main/browser-cdp.ts` 给任务标签 `debugger.attach('1.3')`，网络抓包、控制台全文、JS 对话框拦截、`DOM.setFileInputFiles` 上传、`Emulation.*` 仿真、整页截图都靠它。附加在标签生命周期内保持，网络与控制台历史因此能跨导航累积。
 2. **ref 只在页面不变时有效**：页内脚本跑在隔离世界（`executeJavaScriptInIsolatedWorld(1002)`），用 `WeakRef` 记住节点并比对指纹；CDP 需要真实节点时，由 `tag` 动作打一个一次性属性，`DOM.querySelector` 取回同一个节点后立即 `untag`。
+   `DOM.resolveNode` 返回的是 `{ object: RemoteObject }`，`objectId` 在 `object.objectId` 上 —— 解构错顶层会让 `Runtime.callFunctionOn` 报
+   `Either objectId or executionContextId or uniqueContextId must be specified`，
+   连带 `realClick` / `hover` / `drag` / `press` / 元素截图全部失效。
 
 模型可见的边界不变：不传 `WebContents`、不传调试端口、不传标签 id，只给序号与 ref。
 
@@ -269,11 +286,33 @@ function resolveWorkspacePathStrict(workspace: string, input?: unknown): string 
 
 > **软链检查不能省**。`workspace/link → /etc` 这种，字面检查能过，实际指向系统目录。
 
-### 3.4 工作目录未设置时
+### 3.4 默认工作目录：每个会话一个
+
+会话没有手动选目录时，自动使用：
+
+```
+<应用数据目录>/downloads/yyyy-mm-dd/<会话id>
+```
+
+- **为什么不是平铺的 downloads**：下载、转码产物、脚本产出都落在同一个目录，
+  相对路径永远指得到刚下载的文件；按日期分层便于事后清理，按会话 id 分层
+  避免不同会话互相覆盖同名文件。
+- **`WorkspaceFiles` 的放行例外**：应用数据目录整体禁止访问，但 `downloads`
+  子树必须放行，否则默认会话目录自己就用不了。放行只针对这棵子树，
+  祖先路径里的 `.chengzi-browser` 不参与段名校验。
+- **媒体工具的相对路径根**：先是会话工作目录，然后是下载、媒体、截图、录屏
+  目录。输入按这个顺序找文件，输出写回工作目录 —— 这样「刚生成的成品」
+  立刻能用相对路径 probe / 转码，不会再报「找不到输入文件」。
+- **用户显式选了目录**：以用户的为准，默认目录不再生效。
+
+以前固定用 `downloads`（输入）和 `media`（输出）两个不同目录，是上面那个
+「找不到输入文件」错误的直接原因。
+
+### 3.5 工作目录真的不可用的时候
 
 ```ts
 if (!sessionSettings.workspaceRoot) {
-  // 文件类与命令类工具直接不可用，错误信息要可操作
+  // 默认目录会先建出来；只有建目录本身失败时才走到这里
   throw new Error('这个会话还没设置工作目录。点输入框上方的工作目录按钮选一个文件夹，或让用户先设置。')
 }
 ```

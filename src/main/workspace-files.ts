@@ -84,16 +84,30 @@ export async function readText(file: string, expected: Stats) {
 
 export class WorkspaceFiles {
   private readonly excluded: string[]
+  /**
+   * 位于应用数据目录内、但仍允许作为工作目录的子树。默认会话目录
+   * （下载/日期/会话）就在这里面，所以必须在排除规则之前先认出来。
+   */
+  private readonly allowed: string[]
 
-  constructor(protectedPaths: string[]) {
+  constructor(protectedPaths: string[], allowedPaths: string[] = []) {
     this.excluded = protectedPaths.map(path => {
       try { return realpathSync.native(path) } catch { return localPath(resolve(path)) }
     })
     this.excluded.push(join(homedir(), 'Library'), join(homedir(), 'AppData'))
+    this.allowed = allowedPaths.map(path => {
+      try { return realpathSync.native(path) } catch { return localPath(resolve(path)) }
+    })
   }
 
   private allow(file: string) {
     const key = file.normalize().toLowerCase()
+    const allowed = this.allowed.find(dir => inside(dir.normalize().toLowerCase(), key))
+    if (allowed) {
+      // 只看这棵子树内部的段名，祖先里的 `.chengzi-browser` 不该让路径作废
+      for (const part of relative(allowed, file).split(sep)) if (part) checkName(part)
+      return
+    }
     if (this.excluded.some(dir => inside(dir.normalize().toLowerCase(), key))) throw new Error('不允许访问应用目录')
     const parts = file.slice(parse(file).root.length).split(sep)
     if (systemPath.test('/' + parts.join('/'))) throw new Error('不允许访问系统目录')

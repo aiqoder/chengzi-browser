@@ -363,6 +363,12 @@ export class Browser {
     return this.downloads.state().filter(item => item.profile === profile)
   }
 
+  /** 该账号空间的 Electron 会话，主进程侧下载要用它复用 Cookie。 */
+  agentSession(profile: string) {
+    this.requireProfile(profile)
+    return this.sessionFor(profile)
+  }
+
   private showPage(profile: string, page: ManagementPage) {
     const existing = this.entries.find(e => e.tab.profile === profile && e.tab.page === page)
     if (existing) {

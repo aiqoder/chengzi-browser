@@ -561,7 +561,15 @@ export class CdpSession {
 
   // ---------- 节点定位 ----------
 
-  /** Resolve the temporary attribute written by the page-world `tag` action. */
+  /**
+   * Resolve the temporary attribute written by the page-world `tag` action.
+   *
+   * `DOM.resolveNode` 返回的是 `{ object: RemoteObject }`，`objectId` 在
+   * `object.objectId` 上而不是顶层。以前直接解构顶层会拿到 undefined，
+   * `Runtime.callFunctionOn` 随后报「Either objectId or executionContextId
+   * or uniqueContextId must be specified」——所有依赖 CDP 真实鼠标事件的
+   * 操作（realClick、hover、drag、press、截图取框）都会因此失败。
+   */
   async nodeForMarker(marker: string) {
     const root = await this.send('DOM.getDocument', { depth: 0, pierce: false })
     const found = await this.send('DOM.querySelector', { nodeId: root.root.nodeId, selector: `[data-cz-node="${marker}"]` })
@@ -579,7 +587,10 @@ export class CdpSession {
 
   async evaluateOnMarker(marker: string, expression: string) {
     const { backendNodeId } = await this.nodeForMarker(marker)
-    const { objectId } = await this.send('DOM.resolveNode', { backendNodeId })
+    const resolved = await this.send('DOM.resolveNode', { backendNodeId })
+    // 协议规定在 object 里；保留顶层兜底，避免不同 Chromium 版本差异再次打断点击
+    const objectId = resolved?.object?.objectId ?? resolved?.objectId
+    if (!objectId) throw new Error('无法定位该元素，请重新 snapshot')
     const response = await this.send('Runtime.callFunctionOn', {
       objectId,
       functionDeclaration: `function (value) { ${expression} }`,

@@ -4,7 +4,7 @@
  */
 
 export const mediaCommands = [
-  'probe', 'convert', 'clip', 'audio', 'gif', 'frame', 'frames', 'compose', 'concat', 'image', 'run'
+  'probe', 'convert', 'clip', 'audio', 'gif', 'frame', 'frames', 'compose', 'concat', 'merge', 'image', 'run'
 ] as const
 export type MediaCommand = typeof mediaCommands[number]
 
@@ -18,6 +18,7 @@ export const mediaTitles: Record<MediaCommand, string> = {
   frames: '导出帧',
   compose: '合成视频',
   concat: '拼接媒体',
+  merge: '合并音视频',
   image: '处理图片',
   run: '自定义 ffmpeg 命令'
 }
@@ -58,6 +59,8 @@ export type MediaOptions = Record<string, unknown>
 export interface MediaSpec {
   input?: string
   output?: string
+  /** merge 的音频流；其他命令不用 */
+  audio?: string
   inputs?: string[]
   options?: MediaOptions
   /** concat 用的列表文件，由调用方写入本地 */
@@ -318,10 +321,48 @@ function concatArgs(spec: MediaSpec): string[] {
   return [...base, ...list, ...codecs, output]
 }
 
+/**
+ * DASH 音视频合并：B 站这类站点的视频流与音频流是分开的两个文件。
+ *
+ * 这一步是网页视频下载最常见的收尾动作，模型此前只能自己拼 `run([...])`，
+ * 拼错一次就白等一轮。默认流拷贝（不重新编码，秒级完成），
+ * `transcode: true` 时把视频转成 H.264 + AAC，兼容性更好但要花几分钟。
+ */
+function mergeArgs(spec: MediaSpec): string[] {
+  const video = text(spec.input, '视频流')
+  const audio = text(spec.audio, '音频流')
+  const output = text(spec.output, '输出文件')
+  const options = spec.options ?? {}
+  const ext = extension(output)
+  kindOf(output)
+  const size = optional(options.size, value => sizeOf(value, '尺寸'))
+  const resize = size
+    ? size.size[1] === -2 ? `scale=${size.size[0]}:-2` : `scale=${size.size[0]}:${size.size[1]}`
+    : ''
+  const start = optional(options.start, value => stamp(value, '开始时间'))
+  const duration = optional(options.duration, value => stamp(value, '时长'))
+  const copy = options.transcode !== true
+  const maps = [
+    '-map', '0:v:0', '-map', '1:a:0',
+    ...(copy ? [] : ['-map_metadata', '-1'])
+  ]
+  const codecs = copy
+    ? ['-c', 'copy', '-avoid_negative_ts', 'make_zero']
+    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf(options.quality)),
+      '-pix_fmt', 'yuv420p', ...(resize ? ['-vf', resize] : []),
+      '-c:a', 'aac', '-b:a', bitrate(options.bitrate) || '160k']
+  return [...base, '-protocol_whitelist', 'file',
+    ...(start ? ['-ss', start] : []), '-i', video, ...(start ? ['-ss', start] : []), '-i', audio,
+    ...(duration ? ['-t', duration] : []),
+    ...maps, ...codecs,
+    ...(['.mp4', '.mov', '.m4v'].includes(ext) ? ['-movflags', '+faststart'] : []), output]
+}
+
 export function buildArgs(command: MediaCommand, spec: MediaSpec): MediaPlan {
   const options = spec.options ?? {}
   if (command === 'probe') return { command, args: [] }
   if (command === 'run') return { command, args: runArgs(spec) }
+  if (command === 'merge') return { command, args: mergeArgs(spec) }
   if (command === 'concat') {
     if (!spec.inputs?.length) fail('concat 需要至少一个输入文件')
     return { command, args: concatArgs(spec) }

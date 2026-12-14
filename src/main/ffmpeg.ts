@@ -173,6 +173,18 @@ export class Media {
     if (sensitive.test(parse(raw).base)) throw new Error(`${label}文件名看起来是敏感文件，已拒绝`)
   }
 
+  /**
+   * 相对路径的候选根，按优先级：会话工作目录 → 下载 → 媒体 → 截图 → 录屏。
+   *
+   * 以前输入固定落在 downloads、输出固定落在 media，刚生成的成品用相对路径
+   * 立刻 probe 就会「找不到输入文件」。现在两处共用同一组候选根，先看文件
+   * 实际在哪，再决定用哪个根。
+   */
+  private bases(root: string | null) {
+    return [...new Set([root, join(this.directory, 'downloads'), join(this.directory, 'media'),
+      join(this.directory, 'screenshots'), join(this.directory, 'screencasts')].filter(Boolean) as string[])]
+  }
+
   private async input(root: string | null, value: unknown, label = '输入文件', directory = false) {
     if (typeof value !== 'string' || !value.trim()) throw new Error(`${label}需要一个路径`)
     const raw = value.trim()
@@ -185,9 +197,17 @@ export class Media {
     // ffmpeg 按内容嗅探容器，`.m4s` 这类 DASH 分片其实是标准 mp4 片段。
     const declared = extension(raw)
     if (playlists.has(declared)) throw new Error(`${declared} 播放列表会访问网络，请先把视频下载到本地`)
-    const fallback = root ?? join(this.directory, 'downloads')
-    const file = resolve(isAbsolute(raw) ? raw : join(fallback, raw))
     const roots = await this.roots(root)
+    let file: string | undefined
+    if (isAbsolute(raw)) {
+      file = resolve(raw)
+    } else {
+      for (const base of this.bases(root)) {
+        const candidate = resolve(base, raw)
+        if (await lstat(candidate).then(() => true, () => false)) { file = candidate; break }
+      }
+      file ??= resolve(this.bases(root)[0], raw)
+    }
     let real: string
     try { real = await realpath(file) } catch { throw new Error(`找不到${label}：${raw}`) }
     if (!this.permit(roots, file, real)) throw new Error(`${label}只能位于工作目录或下载、截图、录屏目录内`)
@@ -327,9 +347,12 @@ export class Media {
   }
 
   private async exists(root: string | null, raw: string) {
-    const fallback = root ?? join(this.directory, 'downloads')
-    const file = resolve(isAbsolute(raw) ? raw : join(fallback, raw))
-    try { await lstat(file); return true } catch { return false }
+    const file = isAbsolute(raw) ? resolve(raw) : undefined
+    if (file) return lstat(file).then(() => true, () => false)
+    for (const base of this.bases(root)) {
+      if (await lstat(resolve(base, raw)).then(() => true, () => false)) return true
+    }
+    return false
   }
 
   async run(command: MediaCommand, spec: MediaSpec, ctx: MediaContext, timeoutMs: number,
@@ -375,6 +398,12 @@ export class Media {
         const dir = await this.input(ctx.root, source, '帧序列目录', true)
         prepared.pattern = join(dir, 'frame-%04d.jpg')
       }
+    } else if (command === 'merge') {
+      prepared.input = await this.input(ctx.root, spec.input, '视频流')
+      prepared.audio = await this.input(ctx.root, spec.audio, '音频流')
+      if (prepared.input === prepared.audio) throw new Error('视频流与音频流不能是同一个文件')
+      prepared.output = await this.output(ctx.root, spec.output, prepared.input)
+      if (prepared.output === prepared.audio) throw new Error('输出文件不能与音频流相同')
     } else {
       prepared.input = await this.input(ctx.root, spec.input)
       prepared.output = await this.output(ctx.root, spec.output, prepared.input)

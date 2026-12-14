@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
 } from 'node:fs'
-import { opendir } from 'node:fs/promises'
+import { mkdir, opendir } from 'node:fs/promises'
 import { basename, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { checkText, readText, WorkspaceFiles } from './workspace-files'
 import type { Policy } from './permissions'
@@ -110,7 +110,38 @@ export class Workspaces {
     this.directory = directory
     this.history = join(directory, 'workspace-recent.json')
     const appPath = app?.getAppPath?.()
-    this.files = new WorkspaceFiles(appPath ? [directory, appPath] : [directory])
+    // 默认会话目录在下载目录下，属于应用数据目录的例外，必须显式放行
+    this.files = new WorkspaceFiles(
+      appPath ? [directory, appPath] : [directory],
+      [join(directory, 'downloads')]
+    )
+  }
+
+  /**
+   * 默认工作目录：`downloads/yyyy-mm-dd/会话id`。
+   *
+   * 每个会话一个独立目录：下载、转码产物、脚本生成的文件都落在同一处，
+   * 相对路径因此永远指得到刚下载的文件；按日期分层便于事后清理。
+   */
+  async session(sessionId: string): Promise<string> {
+    if (!/^[\w-]{8,64}$/.test(sessionId)) throw new Error('会话标识无效')
+    const now = new Date()
+    const two = (value: number) => String(value).padStart(2, '0')
+    const dir = join(this.directory, 'downloads',
+      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, sessionId)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    return dir
+  }
+
+  /**
+   * 会话的默认工作目录。只读创建出来的路径，不落盘，
+   * 供界面显示「未选择时文件会去哪」。
+   */
+  defaultPath(sessionId: string): string {
+    const now = new Date()
+    const two = (value: number) => String(value).padStart(2, '0')
+    return join(this.directory, 'downloads',
+      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, sessionId)
   }
 
   async choose(win: BrowserWindow, path?: string, ephemeral = false): Promise<string | null> {
