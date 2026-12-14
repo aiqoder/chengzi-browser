@@ -15,7 +15,7 @@ import { internalPages, pageTitles, type ManagementPage } from '../shared/browse
 /**
  * The command set mirrors chrome-devtools-mcp, minus the pieces that only make
  * sense for a debugging client (lighthouse, performance traces, screencast).
- * Every command is reachable from a codemode script as `browser(name, ...args)`.
+ * Every command is a browser tool call: action is the name, target and value are the arguments.
  */
 export const commands = {
   // 观察
@@ -182,19 +182,19 @@ function webOnly(command: string, raw: string): never {
     : `${command} 只接受 http(s) 网址，不支持 ${scheme}: 这类地址`)
 }
 
-export const browserHelp = `浏览器命令，脚本里写 await browser(命令, 参数...)，返回值见 ok/data。
+export const browserHelp = `调用本工具操作当前标签，不要写脚本。action 是命令名，target、value 依次是该命令的参数。
 观察：snapshot（页面结构树，带 ref）/ elements（控件列表）/ find（按文本找）/ query（CSS 选择器）/ get（title|url|text|html|selection|ref）/ state（控件状态与选项）/ inspect / styles（计算样式与命中规则）/ box（坐标）/ screenshot（视口、整页或元素截图）/ resize（宽, 高）/ audit（无障碍、SEO、最佳实践、agent 可操作性审计）。
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
 导航：open（新标签打开 http(s) 网址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
 应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回本空间的下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
-媒体：media（识别页面音视频）/ download（参数写网址或 ref，不给则自动找页面里的媒体；需第二个参数时给并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再 download(网址)；音视频两个分片下载完成后用 ffmpeg 的 merge 合成一个 mp4。
+媒体：media（识别页面音视频）/ download（target 写网址或 ref，不给则自动找页面里的媒体；value 为并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再把地址作为 download 的 target；音视频两个分片下载完成后调用 ffmpeg，command 填 merge，合成一个 mp4。
 ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在产生它的那份文档里有效：同一文档内的路由变化（SPA 换地址）不影响它们，跨文档导航或刷新后必须重新 snapshot。
-点链接、提交表单引起跳转是正常的，不会让任务失败：跳转后会自动跟到新页面，旧 ref 作废，重新 snapshot 即可。报错里会给出跳转前的地址，要回去就用 goto("back")。用 trail 可以看这个标签依次到过哪些页面、现在在哪。
+点链接、提交表单引起跳转是正常的，不会让任务失败：跳转后会自动跟到新页面，旧 ref 作废，重新 snapshot 即可。报错里会给出跳转前的地址，要回去就把 goto 的 target 填 back。用 trail 可以看这个标签依次到过哪些页面、现在在哪。
 任务绑定的是发起时的那个标签，与窗口此刻显示哪个标签无关：用户切标签不影响你继续操作；只有那个标签被关掉或账号空间被清理才会失败。截图、录屏、resize、emulate 只能在窗口实际渲染的标签上生效，需要时会把任务标签切到前台并在结果里说明。`
 
-/** One serial browser lane per turn, shared by CodeMode and native tool calls. */
+/** One serial browser lane per turn. */
 export function createBrowserAgent(
   browser: Browser, tab: Tab, policy: Policy, owners: Set<string>, id: string,
   signal: AbortSignal, send: (event: ChatEvent) => void,
@@ -1092,7 +1092,7 @@ export function createBrowserAgent(
 
   return {
     run(args: unknown, outer = signal, parent?: string) {
-      // codemode 用位置参数调用，这里先做一次归一化
+      // 兼容把命令按位置参数传入的调用
       if (Array.isArray(args)) {
         const [action, target, value] = args
         args = { action, target, value }

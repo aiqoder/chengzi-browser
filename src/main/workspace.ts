@@ -1,12 +1,14 @@
+import { spawn } from 'node:child_process'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
 } from 'node:fs'
-import { mkdir, opendir } from 'node:fs/promises'
+import { lstat, mkdir, opendir, rm, unlink } from 'node:fs/promises'
 import { basename, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { checkText, readText, WorkspaceFiles } from './workspace-files'
 import type { Policy } from './permissions'
+import { dependencyDir, dependencyHint, shellRemoves } from './shell-guard'
 
 interface Context {
   policy?: Policy
@@ -120,7 +122,7 @@ export class Workspaces {
   /**
    * 默认工作目录：`downloads/yyyy-mm-dd/会话id`。
    *
-   * 每个会话一个独立目录：下载、转码产物、脚本生成的文件都落在同一处，
+   * 每个会话一个独立目录：下载、转码产物和写出的文件都落在同一处，
    * 相对路径因此永远指得到刚下载的文件；按日期分层便于事后清理。
    */
   async session(sessionId: string): Promise<string> {
@@ -207,6 +209,65 @@ export class Workspaces {
       return readLines(text, params)
     }
     return this.write(name, params, root, file, ctx, checkPermissions)
+  }
+
+  async remove(input: string, ctx: Context) {
+    ctx.signal.throwIfAborted()
+    if (typeof input !== 'string' || !input.trim()) throw new Error('请提供 path')
+    let noted = input
+    let ok = false
+    try {
+      const root = await this.files.root(ctx.root)
+      const file = this.files.removalTarget(root, input)
+      noted = relative(root, file).split(sep).join('/')
+      if (ctx.policy?.fileRule(root, file, true) === 'deny') throw new Error('文件访问被 Write 规则拒绝')
+      const stat = await lstat(file).catch(error => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('文件不存在')
+        throw new Error('无法读取要删除的路径')
+      })
+      if (stat.isSymbolicLink()) throw new Error('不允许删除软链')
+      const again = await lstat(file)
+      if (again.isSymbolicLink() || again.ino !== stat.ino || again.isDirectory() !== stat.isDirectory()) {
+        throw new Error('路径在删除前已改变，请重新确认后再试')
+      }
+      let kind: 'file' | 'directory'
+      if (stat.isDirectory()) {
+        if (!dependencyDir(basename(file)) && !await pythonVenv(file)) {
+          throw new Error(`不能删除整个文件夹。只有依赖库目录可以整棵删除：${dependencyHint}。其他目录请改为删除其中的文件。`)
+        }
+        kind = 'directory'
+        await rm(file, Object.assign({ recursive: true, force: false }, { signal: ctx.signal }))
+      } else if (stat.isFile()) {
+        if (stat.nlink !== 1 || stat.mode & 0o7000) throw new Error('不允许删除特殊文件或硬链接')
+        kind = 'file'
+        await unlink(file)
+      } else throw new Error('只能删除普通文件或依赖库目录')
+      ok = true
+      return { ok, path: noted, kind }
+    } finally {
+      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: 'rm', path: noted, ok })
+    }
+  }
+
+  async shell(command: string, ctx: Context) {
+    ctx.signal.throwIfAborted()
+    if (typeof command !== 'string' || !command.trim()) throw new Error('请提供 command')
+    const refusal = shellRemoves(command)
+    if (refusal) throw new Error(refusal)
+    let ok = false
+    try {
+      const root = await this.files.root(ctx.root)
+      if (ctx.policy?.fileRule(root, root, true) === 'deny') throw new Error('文件访问被 Write 规则拒绝')
+      const output = await runBash(command, root, ctx.signal)
+      if (output.code !== 0) {
+        const detail = (output.stderr || output.stdout || '命令失败').trim()
+        throw new Error(`退出码 ${output.code}\n${detail}`.slice(0, 1200))
+      }
+      ok = true
+      return { ok, stdout: output.stdout, stderr: output.stderr, ...(output.truncated && { truncated: true }) }
+    } finally {
+      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: 'bash', path: command.slice(0, 200), ok })
+    }
   }
 
   private async write(name: 'write' | 'edit', args: Args, root: string, file: string, ctx: Context, checkPermissions: () => void) {
@@ -298,4 +359,63 @@ export class Workspaces {
     }
     return results
   }
+}
+
+async function pythonVenv(dir: string) {
+  const file = async (path: string) => {
+    try {
+      const stat = await lstat(path)
+      return stat.isFile() && !stat.isSymbolicLink()
+    } catch { return false }
+  }
+  if (!await file(join(dir, 'pyvenv.cfg'))) return false
+  return await file(join(dir, 'bin', 'python')) || await file(join(dir, 'bin', 'python3'))
+    || await file(join(dir, 'Scripts', 'python.exe'))
+}
+
+function shellEnvironment() {
+  const env: Record<string, string> = {}
+  const keep = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'SYSTEMROOT', 'WINDIR']
+  for (const key of keep) {
+    const value = process.env[key]
+    if (value && !/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PASSWD)/i.test(key)) env[key] = value
+  }
+  return env
+}
+
+function runBash(command: string, cwd: string, signal: AbortSignal) {
+  const cap = 16_000
+  return new Promise<{ code: number, stdout: string, stderr: string, truncated: boolean }>((resolve, reject) => {
+    const child = spawn('bash', ['--noprofile', '--norc', '-c', command], {
+      cwd, env: shellEnvironment(), detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    })
+    let stdout = ''
+    let stderr = ''
+    let truncated = false
+    const take = (current: string, chunk: string) => {
+      if (current.length >= cap) { truncated = true; return current }
+      const next = current + chunk
+      if (next.length > cap) { truncated = true; return next.slice(0, cap) }
+      return next
+    }
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => { stdout = take(stdout, chunk) })
+    child.stderr.on('data', (chunk: string) => { stderr = take(stderr, chunk) })
+    const kill = () => {
+      if (!child.pid) return
+      try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
+    }
+    signal.addEventListener('abort', kill, { once: true })
+    child.on('error', error => {
+      signal.removeEventListener('abort', kill)
+      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
+      reject(new Error(missing ? '未找到 bash' : `无法执行命令：${error.message}`))
+    })
+    child.on('close', code => {
+      signal.removeEventListener('abort', kill)
+      if (signal.aborted) reject(new DOMException('已停止', 'AbortError'))
+      else resolve({ code: code ?? 1, stdout, stderr, truncated })
+    })
+  })
 }

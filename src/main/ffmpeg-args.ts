@@ -71,6 +71,38 @@ export interface MediaSpec {
   args?: string[]
 }
 
+/** ffmpeg 工具的参数。timeoutMs 是调用超时，不属于 ffmpeg 选项。 */
+export interface MediaRequest {
+  command: string
+  input?: string
+  output?: string
+  audio?: string
+  inputs?: string[]
+  args?: string[]
+  pattern?: string
+  options?: MediaOptions
+}
+
+/** 把工具参数收成 MediaSpec。compose 的 pattern 含 % 时当作帧文件名模板。 */
+export function mediaSpecFrom(args: MediaRequest): MediaSpec {
+  const raw = args.options
+  const options = raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+  delete options.timeoutMs
+  const command = args.command
+  if (command === 'probe') return { input: args.input ?? '', options }
+  if (command === 'run') return { args: (args.args ?? []).map(item => String(item)), options }
+  if (command === 'concat') return { output: args.output ?? '', inputs: (args.inputs ?? []).map(item => String(item)), options }
+  if (command === 'merge') {
+    return { input: args.input ?? '', audio: args.audio ?? '', output: args.output ?? '', options }
+  }
+  if (command === 'frames') return { input: args.input ?? '', output: args.output ?? '', options }
+  if (command === 'compose') {
+    const source = args.pattern ?? args.input ?? ''
+    return { output: args.output ?? '', options, ...(source.includes('%') ? { pattern: source } : { input: source }) }
+  }
+  return { input: args.input ?? '', output: args.output ?? '', options }
+}
+
 export interface MediaPlan {
   command: MediaCommand
   args: string[]

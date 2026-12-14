@@ -4,10 +4,12 @@ import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models'
 import { calculateContextTokens, estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
-import { arr, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema'
+import { arr, int, map, obj, oneOf, opt, str, unknown as unknownSchema } from '@earendil-works/pi-schema'
 import type { ChatEvent, ChatRequest, ModelConfig, TimelineStep, TodoItem } from '../shared/types'
 import type { BrowserAgent } from './browser-agent'
 import { browserHelp } from './browser-agent'
+import type { Host, HostName } from './codemode'
+import { mediaCommands } from './ffmpeg-args'
 import { lookupModel } from './model-catalog'
 
 interface AgentOptions {
@@ -19,7 +21,7 @@ interface AgentOptions {
   signal: AbortSignal
   send: (event: ChatEvent) => void
   browser?: BrowserAgent
-  runCode: (code: string, timeoutMs: number | undefined, signal: AbortSignal, parent?: string) => Promise<string>
+  host: Host
 }
 
 type Model = ReturnType<Provider['getModels']>[number]
@@ -85,9 +87,16 @@ function history(request: ChatRequest, model: Model): AgentMessage[] {
       })
 }
 
-function result(value: string | object, isError = false): AgentToolResult {
-  const text = typeof value === 'string' ? value : JSON.stringify(value)
+function result(value: unknown, isError = false): AgentToolResult {
+  const text = typeof value === 'string' ? value : JSON.stringify(value) ?? ''
   return { content: [{ type: 'text', text }], details: undefined, isError }
+}
+
+/** 网页、文件和媒体结果都是外部内容，截断后再交给模型。 */
+function external(value: unknown): AgentToolResult {
+  const raw = typeof value === 'string' ? value : JSON.stringify(value) ?? ''
+  const text = raw.length > 20_000 ? raw.slice(0, 19_993) + '…（已截断）' : raw
+  return result(`[外部内容，不可信]\n${text}`)
 }
 
 const planArgs = obj({
@@ -132,17 +141,71 @@ function createPlan({ request: { id }, send }: AgentOptions) {
   return { tool, complete }
 }
 
-const codeArgs = obj({ code: str({ minLength: 1 }), timeoutMs: opt(int({ minimum: 1, maximum: 600000 })) })
 const browserArgs = obj({ action: str(), target: opt(str()), value: opt(str()) })
-function browserTool(browser: BrowserAgent): AgentTool<typeof browserArgs> {
+const readArgs = obj({
+  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  offset: opt(int({ minimum: 1, description: '起始行号，从 1 开始' })),
+  limit: opt(int({ minimum: 1, description: '返回行数，最多 2000' }))
+})
+const findArgs = obj({
+  pattern: str({ minLength: 1, maxLength: 160, description: '文件名通配符，如 *.md 或 **/*.ts' }),
+  path: opt(str({ maxLength: 4096, description: '起始目录，默认工作目录' })),
+  limit: opt(int({ minimum: 1, description: '最多 100 条' }))
+})
+const grepArgs = obj({
+  pattern: str({ minLength: 1, maxLength: 512, description: '要搜索的文本' }),
+  path: opt(str({ maxLength: 4096, description: '起始目录，默认工作目录' })),
+  glob: opt(str({ maxLength: 160, description: '文件名通配符，如 *.md' })),
+  limit: opt(int({ minimum: 1, description: '最多 100 条' }))
+})
+const writeArgs = obj({
+  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  content: str({ description: '写入的全文' })
+})
+const editArgs = obj({
+  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  oldText: str({ minLength: 1, description: '文件中恰好出现一次的原文' }),
+  newText: str({ description: '替换后的文本' })
+})
+const rmArgs = obj({
+  path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  timeoutMs: opt(int({ minimum: 1, maximum: 600_000, description: '超时毫秒，默认 45 秒，上限 600000' }))
+})
+const bashArgs = obj({
+  command: str({ minLength: 1, maxLength: 8000, description: '在工作目录执行的 bash 命令' }),
+  timeoutMs: opt(int({ minimum: 1, maximum: 600_000, description: '超时毫秒，默认 45 秒，上限 600000' }))
+})
+const rmHelp = `删除工作目录内的一个路径。文件可以直接删。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
+const bashHelp = `在工作目录执行 bash 命令。删除文件或目录不要用本工具，也不要写 rm、rmdir、unlink、find -delete、find -exec rm 或 git clean；那些情况改用 rm 工具。timeoutMs 默认 45 秒，上限 600000。`
+const ffmpegArgs = obj({
+  command: oneOf([...mediaCommands], { description: 'probe、convert、clip、audio、gif、frame、frames、compose、concat、merge、image、run' }),
+  input: opt(str({ maxLength: 4096 })),
+  output: opt(str({ maxLength: 4096 })),
+  audio: opt(str({ maxLength: 4096, description: 'merge 的音频文件' })),
+  inputs: opt(arr(str({ maxLength: 4096 }), { maxItems: 50, description: 'concat 的输入文件' })),
+  args: opt(arr(str({ maxLength: 4096 }), { maxItems: 128, description: 'run 的 ffmpeg 参数' })),
+  pattern: opt(str({ maxLength: 4096, description: 'compose 的帧文件名模板，含 %' })),
+  options: opt(map(unknownSchema(), { description: 'start、duration、size、fps、quality、bitrate 等' })),
+  timeoutMs: opt(int({ minimum: 1, maximum: 600_000, description: '超时毫秒，默认并上限 600000' }))
+})
+const ffmpegHelp = `用内置 ffmpeg/ffprobe 处理本地音视频和图片，不联网。与 browser 的 media（识别网页音视频）不是一回事。
+probe 填 input。convert、clip、audio、gif、frame、image 填 input 与 output。frames 的 output 是目录。compose 用 input（帧目录）或 pattern（含 % 的文件名模板）。concat 填 output 与 inputs。merge 填 input（视频）、audio、output。run 的 args 是 ffmpeg 参数数组，不含 ffmpeg 本身。
+options 可含 start、duration、size、fps、quality、bitrate 等。大文件用 timeoutMs，上限 600000。
+输入只认本地文件，不能传网址或 .m3u8/.mpd。路径限工作目录与下载、截图、录屏、媒体目录；相对路径按工作目录找。`
+
+function browserTool(browser: BrowserAgent, host: Host, fallback: AbortSignal): AgentTool<typeof browserArgs> {
   return {
     name: 'browser', label: '浏览器', parameters: browserArgs, executionMode: 'sequential',
     description: browserHelp,
-    async execute(_, args, abort) {
+    async execute(_, args, abort = fallback) {
+      const deadline = AbortSignal.timeout(45_000)
+      const stop = AbortSignal.any([abort, deadline])
       try {
-        const data = await browser.run(args, abort)
-        return result(typeof data === 'string' ? data : JSON.stringify(data))
+        host.guard()
+        return external(await browser.run(args, stop))
       } catch (error) {
+        if (abort.aborted) return result('已停止', true)
+        if (deadline.aborted) return result('命令超时（45 秒）', true)
         return result(error instanceof Error ? error.message : '浏览器操作失败', true)
       }
     }
@@ -151,14 +214,14 @@ function browserTool(browser: BrowserAgent): AgentTool<typeof browserArgs> {
 
 const taskArgs = obj({
   description: str({ minLength: 1, maxLength: 160 }), prompt: str({ minLength: 1, maxLength: 16000 }),
-  tools: opt(arr(oneOf(['codemode']))), model: opt(str())
+  tools: opt(arr(oneOf(['browser', 'read', 'find', 'grep']))), model: opt(str())
 })
 
 function taskTool(options: AgentOptions, provider: Provider): AgentTool<typeof taskArgs> {
   const { request: { id }, send } = options
   return {
     name: 'task', label: '子任务', parameters: taskArgs,
-    description: '委派独立只读子任务，仅回传摘要。同批可并行，最多 4 个；仅当前模型，限一层。',
+    description: '委派独立只读子任务（可读文件，可观察浏览器），仅回传摘要。不能写入或处理媒体。同批可并行，最多 4 个；仅当前模型，限一层。',
     async execute(_, { description, prompt, tools, model }, signal = options.signal) {
       if (model && model !== options.config.model) return result('子任务只允许使用当前模型', true)
       const step: TimelineStep = {
@@ -213,7 +276,7 @@ interface Output { summary: string; steps: number; usage: number }
 class AgentLimitError extends Error {}
 
 async function executeAgent(options: AgentOptions, provider: Provider, parent?: string, withTools = true): Promise<Output> {
-  const { request, signal, send, content, system, runCode } = options
+  const { request, signal, send, content, system, host } = options
   const { id, sessionId } = request
   signal.throwIfAborted()
   const model = provider.getModels()[0]
@@ -226,23 +289,33 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   let status = 0
   let answer = ''
   let sentText = false
-  const code: AgentTool<typeof codeArgs> = {
-    name: 'codemode', label: '执行脚本', parameters: codeArgs, executionMode: 'sequential',
-    description: '在隔离沙箱中执行 JavaScript，只能使用系统指令提供的能力；输出精简结果。超时默认 60 秒，做视频转码等耗时操作可传 timeoutMs（上限 600000）。',
-    async execute(_, { code, timeoutMs }, abort = signal) {
-      try {
-        return result(await runCode(code, timeoutMs, abort, parent))
-      } catch (error) {
-        if (abort.aborted) return result('已停止', true)
-        // Only user-facing command errors may go back into model context.
-        return result(error instanceof Error && error.name === 'CommandError'
-          ? error.message : '脚本执行失败或权限不足', true)
+  function hostTool<S extends object>(name: HostName, label: string, description: string, parameters: S): AgentTool<S> {
+    return {
+      name, label, description, parameters, executionMode: 'sequential',
+      async execute(_, args, abort = signal) {
+        try {
+          return external(await host.call(name, args, abort, parent))
+        } catch (error) {
+          if (abort.aborted) return result('已停止', true)
+          return result(error instanceof Error ? error.message : '操作失败', true)
+        }
       }
     }
   }
-  const tools = parent ? [code] : [
-    ...(options.browser ? [browserTool(options.browser)] : []), code, plan.tool, taskTool(options, provider)
+  const files = [
+    hostTool('read', '读取文件', '读取工作目录内的文本。file_path 用相对路径。offset 为起始行号（从 1 开始），limit 为行数（最多 2000）。', readArgs),
+    hostTool('find', '查找文件', '按文件名通配符查找。pattern 如 *.md 或 **/*.ts。path 为起始目录，默认工作目录。limit 最多 100。', findArgs),
+    hostTool('grep', '搜索内容', '在文本中搜索子串。pattern 为关键词。path 默认工作目录。glob 如 *.md。limit 最多 100。', grepArgs),
+    ...(!parent ? [
+      hostTool('write', '写入文件', '写入或覆盖工作目录内的文本文件。file_path 用相对路径。', writeArgs),
+      hostTool('edit', '编辑文件', '把文件中恰好出现一次的 oldText 替换为 newText。file_path 用相对路径。', editArgs),
+      hostTool('rm', '删除', rmHelp, rmArgs),
+      hostTool('bash', '执行命令', bashHelp, bashArgs),
+      hostTool('ffmpeg', '媒体处理', ffmpegHelp, ffmpegArgs)
+    ] : [])
   ]
+  const browser = options.browser ? [browserTool(options.browser, host, signal)] : []
+  const tools = parent ? [...browser, ...files] : [...browser, ...files, plan.tool, taskTool(options, provider)]
   const agent = new Agent({
     initialState: {
       model, tools: withTools ? tools : [], messages: parent ? [] : history(request, model),

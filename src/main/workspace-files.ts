@@ -5,6 +5,7 @@ import {
 import { access, lstat, open, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { dependencyDir } from './shell-guard'
 
 const maxBytes = 512 * 1024
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -20,9 +21,9 @@ function inside(root: string, file: string): boolean {
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
 }
 
-function checkName(name: string) {
+function checkName(name: string, allowHiddenDependency = false) {
   const normalized = name.normalize('NFKC')
-  if (!normalized || normalized.startsWith('.') || /[\\/:\x00]|[. ]$/.test(normalized) ||
+  if (!normalized || (normalized.startsWith('.') && !allowHiddenDependency) || /[\\/:\x00]|[. ]$/.test(normalized) ||
       unsafeChars.test(normalized) || reserved.test(normalized) ||
       sensitiveName.test(normalized) || sensitiveType.test(normalized)) {
     throw new Error('不允许访问隐藏、敏感或特殊路径')
@@ -130,6 +131,24 @@ export class WorkspaceFiles {
     const file = resolve(root, localPath(input))
     if (!inside(root, file)) throw new Error('路径不在工作目录内')
     this.allow(file)
+    return file
+  }
+
+  /** 删除用的路径。依赖库目录名（含 .venv）可以出现，其他隐藏路径仍然拒绝。 */
+  removalTarget(root: string, input: string) {
+    const file = resolve(root, localPath(input))
+    if (file === root || !inside(root, file)) throw new Error('不能删除工作目录本身或工作目录以外的路径')
+    const key = file.normalize().toLowerCase()
+    const allowed = this.allowed.find(dir => inside(dir.normalize().toLowerCase(), key))
+    const check = (part: string) => { if (part) checkName(part, dependencyDir(part)) }
+    if (allowed) {
+      for (const part of relative(allowed, file).split(sep)) check(part)
+      return file
+    }
+    if (this.excluded.some(dir => inside(dir.normalize().toLowerCase(), key))) throw new Error('不允许访问应用目录')
+    const parts = file.slice(parse(file).root.length).split(sep)
+    if (systemPath.test('/' + parts.join('/'))) throw new Error('不允许访问系统目录')
+    for (const part of parts) check(part)
     return file
   }
 

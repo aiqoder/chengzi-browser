@@ -1,7 +1,7 @@
 {
   "name": "chengzi-browser",
   "productName": "橙子浏览器",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "aiqoder",
   "homepage": "https://github.com/aiqoder/chengzi-browser",
   "private": true,
@@ -39,7 +39,9 @@
       {
         "from": "resources/media/${platform}-${arch}",
         "to": "media/${platform}-${arch}",
-        "filter": ["**/*"]
+        "filter": [
+          "**/*"
+        ]
       }
     ],
     "files": [
@@ -66,7 +68,6 @@
     "@codemirror/view": "^6.44.3",
     "@earendil-works/pi-agent-core": "1.10.0",
     "@earendil-works/pi-ai": "1.10.0",
-    "@earendil-works/pi-codemode": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.8",

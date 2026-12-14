@@ -19,7 +19,8 @@ function fixture() {
       profile: 'default', service: '', skills: [], workspace: null
     },
     content: '当前网页和问题', system: '只按用户指令操作', signal: controller.signal,
-    send: event => events.push(event), runCode: async () => '脚本输出'
+    send: event => events.push(event),
+    host: { guard() {}, call: async () => '脚本输出' }
   }
   const snapshot = () => events.map(event => {
     if (event.type === 'plan') return event.todos.map(item => item.status).join(',')
@@ -33,35 +34,41 @@ function fixture() {
 test('M3-80: pi 循环、计划推进、正文流和用量', async () => {
   const { options, events, faux, snapshot, run } = fixture()
   const trace: unknown[] = []
-  options.runCode = async (code, ms, signal, parent) => {
-    trace.push([code, ms, signal.aborted, parent])
-    return '脚本输出'
+  options.host = {
+    guard() {},
+    call: async (name, args, signal, parent) => {
+      trace.push([name, args, signal.aborted, parent])
+      return '脚本输出'
+    }
   }
   faux.setResponses([
     (ctx, stream) => {
       trace.push(ctx.messages.map(m => m.role), stream?.identity?.attribution, stream?.sessionId)
       return reply(call('plan', { todos: [{ text: '摘取标题', status: 'in_progress' }] }))
     },
-    reply(call('codemode', { code: 'emit(1)', timeoutMs: 1000 })),
+    reply(call('read', { file_path: 'a.txt' })),
     ctx => {
       trace.push(JSON.stringify(ctx.messages.at(-1)).includes('脚本输出'))
       return reply([fauxThinking('私有内容'), fauxText('<think>隐藏</think>完毕'), fauxText('。')])
     }
   ])
   await run()
-  assert.deepEqual(trace, [['system', 'assistant', 'user'], null, 's', ['emit(1)', 1000, false, undefined], true])
+  assert.deepEqual(trace, [['system', 'assistant', 'user'], null, 's', ['read', { file_path: 'a.txt' }, false, undefined], true])
   assert.deepEqual(snapshot(), ['usage', 'in_progress', 'usage', 'completed', '完毕', '。', 'usage'])
   assert.ok(events.every(event => event.type !== 'usage' || event.tokens > 0))
 })
 
 test('M3-80: 权限拦截回传工具错误，不能虚报完成', async () => {
   const { options, faux, snapshot, run } = fixture()
-  options.runCode = async () => {
-    throw Object.assign(new Error('文件访问被 Write 规则拒绝'), { name: 'CommandError' })
+  options.host = {
+    guard() {},
+    call: async () => {
+      throw Object.assign(new Error('文件访问被 Write 规则拒绝'), { name: 'CommandError' })
+    }
   }
   const errors: boolean[] = []
   faux.setResponses([
-    reply([call('plan', { todos: [{ text: '写入', status: 'completed' }] }), call('codemode', { code: 'await write({file_path:"a.txt",content:"a"})' })]),
+    reply([call('plan', { todos: [{ text: '写入', status: 'completed' }] }), call('write', { file_path: 'a.txt', content: 'a' })]),
     ctx => {
       for (const m of ctx.messages) if (m.role === 'toolResult') errors.push(m.isError)
       return reply('拒绝')
@@ -72,20 +79,23 @@ test('M3-80: 权限拦截回传工具错误，不能虚报完成', async () => {
   assert.deepEqual(snapshot(), ['usage', '拒绝', 'usage'])
 })
 
-test('M3-80: 父任务中断传播到子任务和沙箱，等待清理后才返回', async () => {
+test('M3-80: 父任务中断传播到子任务和工具，等待清理后才返回', async () => {
   const { options, controller, faux, snapshot, run } = fixture()
   let settled = false
   const calls: string[] = []
-  options.runCode = async (code, _, signal) => {
-    calls.push(code)
-    controller.abort()
-    await new Promise(resolve => setImmediate(resolve))
-    settled = signal.aborted
-    throw new Error('private')
+  options.host = {
+    guard() {},
+    call: async (_name, args, signal) => {
+      calls.push(String((args as { file_path?: string }).file_path))
+      controller.abort()
+      await new Promise(resolve => setImmediate(resolve))
+      settled = signal.aborted
+      throw new Error('private')
+    }
   }
   faux.setResponses([
     reply(call('task', { description: '摘录', prompt: '摘录内容' })),
-    reply([call('codemode', { code: 'first' }), call('codemode', { code: 'second' })])
+    reply([call('read', { file_path: 'first' }), call('read', { file_path: 'second' })])
   ])
   await assert.rejects(run, { name: 'AbortError' })
   assert.equal(settled, true)
@@ -99,18 +109,21 @@ test('子任务并行、独立上下文，父任务只得到最终摘要', { tim
   const parents: (string | undefined)[] = []
   let release!: () => void
   const barrier = new Promise<void>(resolve => { release = resolve })
-  options.runCode = async (_, __, ___, parent) => {
-    parents.push(parent)
-    if (parents.length === 2) release()
-    await barrier
-    return '仅子任务可见'
+  options.host = {
+    guard() {},
+    call: async (_name, _args, _signal, parent) => {
+      parents.push(parent)
+      if (parents.length === 2) release()
+      await barrier
+      return '仅子任务可见'
+    }
   }
   const transcripts: string[] = []
   faux.setResponses([
     reply(['A', 'B'].map(description => call('task', { description, prompt: description }))),
     ...['A', 'B'].map(code => (ctx: unknown) => {
       transcripts.push(JSON.stringify(ctx))
-      return reply([fauxText('中间内容'), call('codemode', { code })])
+      return reply([fauxText('中间内容'), call('read', { file_path: code })])
     }),
     reply('摘要1'), reply('摘要2'),
     ctx => { transcripts.push(JSON.stringify(ctx)); return reply('汇总') }
@@ -122,7 +135,8 @@ test('子任务并行、独立上下文，父任务只得到最终摘要', { tim
   assert.deepEqual(new Set(parents), new Set(steps.map(s => s.id)))
   for (const transcript of transcripts.slice(0, 2)) {
     assert.doesNotMatch(transcript, /上轮回答|当前网页和问题|"name":"(?:task|plan)"/)
-    assert.match(transcript, /"name":"codemode"/)
+    assert.match(transcript, /"name":"read"/)
+    assert.doesNotMatch(transcript, /"name":"(?:write|edit|rm|bash|ffmpeg|codemode)"/)
   }
   assert.match(transcripts[2], /摘要1/)
   assert.match(transcripts[2], /摘要2/)
@@ -150,7 +164,8 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
   const [openai, anthropic] = await Promise.all(captured.map(r => r.json()))
   assert.equal(openai.enable_thinking, true)
   assert.equal(openai.reasoning_effort, undefined)
-  assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name), ['codemode', 'plan', 'task'])
+  assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name),
+    ['read', 'find', 'grep', 'write', 'edit', 'rm', 'bash', 'ffmpeg', 'plan', 'task'])
   assert.equal(anthropic.thinking.display, 'omitted')
   assert.doesNotMatch(JSON.stringify(events), /private/)
 })
@@ -167,7 +182,7 @@ test('模型拒绝工具声明时仅重试一次普通问答', async t => {
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
   })
   await runAgent(options)
-  assert.deepEqual(toolCounts, [3, 0])
+  assert.deepEqual(toolCounts, [10, 0])
   assert.deepEqual(snapshot(), ['答案', 'usage'])
 })
 
@@ -196,13 +211,13 @@ test('每轮只允许四个子任务，并行批次部分失败不能推进计�
   assert.equal(events.filter(e => e.type === 'plan').length, 1)
 })
 
-test('默认允许将工作目录内的编辑请求交给沙箱校验', async () => {
+test('默认允许把工作目录内的编辑交给文件工具', async () => {
   const { options, faux, run } = fixture()
   options.request.workspace = '/workspace'
-  const edit = 'await edit({file_path:"a.txt",oldText:"a",newText:"b"})'
-  const calls: string[] = []
-  options.runCode = async code => { calls.push(code); return '成功' }
-  faux.setResponses([reply(call('codemode', { code: edit })), reply('已编辑')])
+  const edit = { file_path: 'a.txt', oldText: 'a', newText: 'b' }
+  const calls: unknown[] = []
+  options.host = { guard() {}, call: async (name, args) => { calls.push([name, args]); return '成功' } }
+  faux.setResponses([reply(call('edit', edit)), reply('已编辑')])
   await run()
-  assert.deepEqual(calls, [edit])
+  assert.deepEqual(calls, [['edit', edit]])
 })

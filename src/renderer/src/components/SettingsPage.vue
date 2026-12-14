@@ -98,7 +98,7 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             <strong>浏览器 Agent · {{ model?.model ?? '未选择模型' }}</strong>
             <p>网页不会随提问自动发送。模型可按需查询正文、页面控件、媒体和加载统计。打开网址、点击、填写、选择和下载前会请你确认。截图仅保存到你选择的位置。</p>
             <strong>工具与权限</strong>
-            <p>助手脚本在 QuickJS 沙箱中运行，主进程检查工具请求，文件操作限制在所选工作目录。</p>
+            <p>模型通过工具操作浏览器、文件和命令。主进程检查每次调用，文件和命令限制在所选工作目录。删除文件用 rm，整个文件夹只有依赖库目录能删。</p>
             <button class="plain" @click="select('model')">模型设置</button>
           </div>
           <div v-else class="content">
