@@ -1121,6 +1121,8 @@ export class Browser {
       if (!live() || isPrivate(tab.profile) || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
       tab.favicon = urls.map(httpUrl).find(Boolean)
       this.publish(entry)
+      // 图标常在 did-finish-load 之后才到，补发一次访问记录把 favicon 写进历史。
+      if (tab.favicon) visit()
     })
     wc.on('found-in-page', (_event, result) => {
       if (live() && entry === this.active && result.requestId === entry.find) {

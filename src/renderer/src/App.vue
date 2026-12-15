@@ -7,9 +7,9 @@ import {
 } from 'lucide-vue-next'
 import type { Shortcut, Site } from '../../shared/types'
 import {
-  act, active, api, bookmark, bookmarkDialog, currentProfile, dialog, downloads, mac, marked, mod, model, navigate,
-  barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, notice, panel, popup,
-  profile, profileName, record, saved, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
+  act, active, address as resolveAddress, api, bookmark, bookmarkDialog, currentProfile, dialog, downloads, engine, faviconOf, mac,
+  marked, mod, model, navigate, barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, myHistory,
+  notice, panel, popup, profile, profileName, record, saved, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
 } from '@/stores/browser'
 import { useThemeStore } from '@/stores/themeStore'
 import ChatPanel from '@/components/ChatPanel.vue'
@@ -56,6 +56,43 @@ const bookmarkMenu = ref<{
   x: number
   y: number
 } | null>(null)
+const suggestionIndex = ref(-1)
+const suggestionsHidden = ref(false)
+interface OmniSuggestion {
+  id: string
+  kind: 'open' | 'search' | 'site'
+  title: string
+  detail: string
+  url?: string
+  favicon?: string
+}
+const suggestions = computed<OmniSuggestion[]>(() => {
+  if (!editing.value || suggestionsHidden.value) return []
+  const raw = url.value.trim()
+  if (!raw || /^chengzi:/i.test(raw)) return []
+  const keyword = raw.toLowerCase()
+  const items: OmniSuggestion[] = []
+  const direct = resolveAddress(raw, false)
+  if (direct) items.push({ id: 'open', kind: 'open', title: raw, detail: direct, url: direct })
+  else items.push({ id: 'search', kind: 'search', title: raw, detail: `使用 ${engine.value} 搜索` })
+  const seen = new Map<string, OmniSuggestion>()
+  for (const site of [...myBookmarks.value, ...myHistory.value]) {
+    const prior = seen.get(site.url)
+    if (prior) {
+      if (!prior.favicon && site.favicon) prior.favicon = site.favicon
+      continue
+    }
+    if (items.length >= 8) break
+    if (!`${site.title} ${site.url}`.toLowerCase().includes(keyword)) continue
+    const item: OmniSuggestion = {
+      id: site.url, kind: 'site', title: site.title || site.url, detail: site.url, url: site.url, favicon: faviconOf(site)
+    }
+    seen.set(site.url, item)
+    items.push(item)
+  }
+  return items
+})
+const suggesting = computed(() => suggestions.value.length > 0)
 let dragged = ''
 
 function showTabMenu(event: MouseEvent, id: string) {
@@ -97,7 +134,7 @@ watch([dialog, bookmarkDialog, panel, finding, resizing, active, covered, showBo
  * CSS 无法盖在 WebContentsView 之上：工具栏浮层、标签/书签右键菜单和书签弹窗都可能
  * 遮住页面区域，所以先截一帧再撤下原生视图，从菜单和弹窗后面看仍然是同一张页面。
  */
-watch(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value, async (open, _, cleanup) => {
+watch(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value, async (open, _, cleanup) => {
   const tab = active.value
   if (!open || !tab?.url || tab.error) {
     covered.value = false
@@ -116,6 +153,7 @@ watch(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookma
   if (!cancelled) covered.value = true
 })
 watch(locationText, value => { if (!editing.value) url.value = value })
+watch([url, editing], () => { suggestionIndex.value = -1 })
 // 打开浮层/对话框时收起标签菜单，避免两层菜单叠在一起。
 watch([dialog, () => !!popup.value], ([d, p]) => {
   if (d || p) { tabMenu.value = null; bookmarkMenu.value = null }
@@ -136,7 +174,9 @@ watch(() => state.value.active, () => {
   nextTick(() => tabs.value?.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
 })
 function submit() {
-  const value = url.value.trim()
+  const chosen = suggestionIndex.value >= 0 ? suggestions.value[suggestionIndex.value] : undefined
+  const value = (chosen?.url ?? url.value).trim()
+  suggestionIndex.value = -1
   address.value?.blur()
   if (!value) return
   const page = (Object.keys(internalPages) as (keyof typeof internalPages)[])
@@ -145,6 +185,28 @@ function submit() {
   if (page === 'bookmarks' || page === 'history' || page === 'downloads' || page === 'settings') return manage(page)
   if (page) return manage('settings', page)
   navigate(value)
+}
+function pickSuggestion(index: number) {
+  suggestionIndex.value = index
+  submit()
+}
+function addressKey(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (!suggesting.value) return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  const count = suggestions.value.length
+  const current = suggestionIndex.value
+  const next = current < 0
+    ? event.key === 'ArrowDown' ? 0 : count - 1
+    : (current + (event.key === 'ArrowDown' ? 1 : -1) + count) % count
+  suggestionIndex.value = next
+  nextTick(() => document.getElementById(`omni-${next}`)?.scrollIntoView({ block: 'nearest' }))
+}
+function addressEscape() {
+  suggestionsHidden.value = true
+  suggestionIndex.value = -1
+  address.value?.blur()
 }
 function focusAddress() {
   dialog.value = ''
@@ -257,20 +319,38 @@ onMounted(async () => {
         <X v-if="active?.loading" /><RotateCw v-else />
       </button>
       <button v-if="showHome" class="ico" title="打开主页" @click="active?.url || active?.page ? create() : focusAddress()"><House /></button>
-      <form class="row omnibox" @submit.prevent="submit">
-        <small v-if="internalAddress && !editing" class="internal">应用内页面</small>
-        <Search v-else-if="!active?.url || editing" />
-        <Code v-else-if="active.url.startsWith('view-source:')" />
-        <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
-        <TriangleAlert v-else />
-        <input ref="address" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
-          @focus="editing = true; address?.select()" @keydown.esc="address?.blur()"
-          @blur="editing = false; url = locationText">
-        <button v-if="active?.url" type="button" data-popup="star" class="ico" :class="{ marked: !!marked }"
-          :aria-expanded="popup === 'star'" :title="`${marked ? '编辑书签' : '添加书签'} ${mod}D`" @click="bookmark">
-          <Star :fill="marked ? 'currentColor' : 'none'" />
-        </button>
-      </form>
+      <div class="omni">
+        <form class="row omnibox" @submit.prevent="submit">
+          <small v-if="internalAddress && !editing" class="internal">应用内页面</small>
+          <Search v-else-if="!active?.url || editing" />
+          <Code v-else-if="active.url.startsWith('view-source:')" />
+          <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
+          <TriangleAlert v-else />
+          <input ref="address" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
+            role="combobox" aria-autocomplete="list" :aria-controls="suggesting ? 'omni-list' : undefined" :aria-expanded="suggesting"
+            @focus="editing = true; suggestionsHidden = false; address?.select()"
+            @input="suggestionsHidden = false"
+            @keydown="addressKey" @keydown.esc="addressEscape"
+            @blur="editing = false; suggestionsHidden = false; url = locationText">
+          <button v-if="active?.url" type="button" data-popup="star" class="ico" :class="{ marked: !!marked }"
+            :aria-expanded="popup === 'star'" :title="`${marked ? '编辑书签' : '添加书签'} ${mod}D`" @click="bookmark">
+            <Star :fill="marked ? 'currentColor' : 'none'" />
+          </button>
+        </form>
+        <div v-if="suggesting" id="omni-list" class="suggestions" role="listbox" aria-label="地址栏建议">
+          <button v-for="(item, index) in suggestions" :id="`omni-${index}`" :key="item.id" type="button"
+            role="option" class="row option" :class="{ active: index === suggestionIndex }"
+            :aria-selected="index === suggestionIndex" @mousedown.prevent @mousemove="suggestionIndex = index"
+            @click="pickSuggestion(index)">
+            <img v-if="item.favicon && broken[item.favicon] !== item.favicon" :src="item.favicon" alt=""
+              referrerpolicy="no-referrer" @error="broken[item.favicon] = item.favicon">
+            <Search v-else-if="item.kind === 'search'" />
+            <Globe2 v-else />
+            <span class="clip">{{ item.title }}</span>
+            <small class="clip">{{ item.detail }}</small>
+          </button>
+        </div>
+      </div>
       <button class="ico" title="书签" data-popup="bookmarks" :aria-expanded="popup === 'bookmarks'" @click="togglePopup('bookmarks')"><BookMarked /></button>
       <button class="ico" title="历史记录" data-popup="history" :aria-expanded="popup === 'history'" @click="togglePopup('history')"><History /></button>
       <button class="ico downloads" title="下载管理" data-popup="downloads" :aria-expanded="popup === 'downloads'" @click="togglePopup('downloads')">
@@ -344,6 +424,16 @@ onMounted(async () => {
 
 <style scoped>
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
+.omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
+.omni .omnibox { flex:1; min-width:0; margin:0 }
+.suggestions { position:absolute; z-index:5; top:calc(100% + 6px); left:0; right:0; max-height:min(360px,60vh); overflow:auto;
+  padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--paper);
+  box-shadow:0 2px 6px #0002,0 12px 32px #0002; font-size:13px }
+.suggestions .option { width:100%; height:38px; padding:0 10px; gap:10px; border-radius:9px; text-align:left }
+.suggestions .option.active,.suggestions .option:hover { background:var(--hover) }
+.suggestions .option svg,.suggestions .option img { width:16px; height:16px; flex:none; color:var(--secondary); border-radius:3px }
+.suggestions .option span { flex:1; min-width:0 }
+.suggestions .option small { max-width:52%; flex:none; color:var(--muted) }
 .backdrop { position:absolute; inset:0; width:100%; height:100%; pointer-events:none }
 .toolbar .ico { border-radius:50% }
 .toolbar .ico[aria-expanded=true] { background:var(--tint); color:var(--accent) }

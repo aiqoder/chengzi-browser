@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Bot, ChevronRight, Info, Palette, Search, Trash2, UserRound, Workflow } from 'lucide-vue-next'
+import { Bot, ChevronRight, Github, Info, Palette, Search, Star, Trash2, UserRound, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
-  act, api, currentProfile, engine, engines, keys, model, profile, profileName, settingsSection as section,
+  act, api, currentProfile, engine, engines, keys, model, navigate, profile, profileName, settingsSection as section,
   showBookmarkBar, showHome, state, type SettingsSection
 } from '@/stores/browser'
 import { appearanceList } from '@/theme/github'
@@ -83,6 +83,13 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
               <span class="spacer" />
               <button class="plain" :disabled="!update || update.busy" @click="api.checkUpdate()">检查更新</button>
             </div>
+            <button class="row setting" title="https://github.com/aiqoder/chengzi-browser"
+              @click="navigate('https://github.com/aiqoder/chengzi-browser', true)">
+              <Github />
+              <span>GitHub 仓库<small>aiqoder/chengzi-browser · 欢迎 Star 支持</small></span>
+              <span class="spacer" />
+              <Star />
+            </button>
             <div class="content">
               <p v-if="api.platform === 'darwin'">当前版本未使用 Apple 开发者证书签名。下载更新后，请退出浏览器，打开 DMG，将橙子浏览器拖入「应用程序」并选择「替换」。</p>
               <p>启用联网检索会向搜索服务发送查询。模型服务会收到对话、技能和工具结果，包括按需查询的当前网页内容。</p>

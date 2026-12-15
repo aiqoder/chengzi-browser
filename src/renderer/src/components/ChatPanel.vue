@@ -2,7 +2,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   Activity, ArrowUp, CalendarClock, MessageCircle, ChevronDown, Copy, FileText, History, ImagePlus, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
-  Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
+  Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Search, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
 } from 'lucide-vue-next'
 import { applyEvent } from '../../../shared/turn'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
@@ -33,6 +33,14 @@ const input = ref<InstanceType<typeof EditorCm>>()
 const flow = ref<HTMLElement>()
 const draft = ref('')
 const menu = ref<'history' | 'workspace' | 'model' | ''>('')
+const historyQuery = ref('')
+const historyInput = ref<HTMLInputElement>()
+const historyMatches = computed(() => {
+  const keyword = historyQuery.value.trim().toLowerCase()
+  if (!keyword) return list.value
+  return list.value.filter(c =>
+    `${c.name} ${c.turns.map(t => t.prompt).join(' ')}`.toLowerCase().includes(keyword))
+})
 const skills = ref<{name: string; description: string}[]>([])
 const selectedSkills = ref<string[]>([])
 const shots = ref<ImageAttachment[]>([])
@@ -60,6 +68,15 @@ const defaultWorkspace = computed(() => shorten(`~/.chengzi-browser/downloads/${
 const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
 
 function focus() { nextTick(() => { if (section.value === 'chat') input.value?.focus() }) }
+function closeHistory() {
+  menu.value = ''
+  historyQuery.value = ''
+}
+function toggleHistory() {
+  menu.value = menu.value === 'history' ? '' : 'history'
+  historyQuery.value = ''
+  if (menu.value === 'history') nextTick(() => historyInput.value?.focus())
+}
 function selectSection(value: 'chat' | 'tasks') {
   menu.value = ''
   if (section.value === value) return
@@ -230,7 +247,7 @@ function scroll(force = true) {
 function openChat(c: Chat) {
   remember()
   current.value = c.id
-  menu.value = ''
+  closeHistory()
   draft.value = ''
   selectedSkills.value = []
   shots.value = []
@@ -339,7 +356,7 @@ async function send(value = draft.value, retry?: Turn) {
 </script>
 
 <template>
-  <aside class="ai-panel" @keydown.esc="menu = ''">
+  <aside class="ai-panel" @keydown.esc="menu ? closeHistory() : undefined">
     <header class="row">
       <img :src="orange" width="25" alt="">
       <nav class="row" aria-label="助手视图">
@@ -349,7 +366,7 @@ async function send(value = draft.value, retry?: Turn) {
       <span class="spacer" />
       <template v-if="section === 'chat'">
         <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
-        <button class="ico" title="历史对话" @click="menu = menu === 'history' ? '' : 'history'"><History /></button>
+        <button class="ico" title="历史对话" @click="toggleHistory"><History /></button>
       </template>
       <button class="ico" title="收起助手" @click="panel = false"><PanelRightClose /></button>
     </header>
@@ -358,22 +375,35 @@ async function send(value = draft.value, retry?: Turn) {
       <p v-else class="flow muted">隐私空间不保存定时任务。请切换到普通空间后创建。</p>
     </template>
     <div v-show="section === 'chat'" class="chat-view">
-    <UiButton v-if="chat" class="title" quaternary size="small" @click="menu = menu === 'history' ? '' : 'history'">
+    <UiButton v-if="chat" class="title" quaternary size="small" @click="toggleHistory">
       <strong class="clip">{{ chat.turns[0]?.prompt }}</strong><ChevronDown />
     </UiButton>
     <div v-if="menu === 'history'" class="history-list">
-      <div class="row"><strong>历史对话</strong><span class="spacer" /><button class="ico" @click="menu = ''"><X /></button></div>
-      <template v-if="!list.length">
-        <p class="muted">当前空间还没有对话。</p>
-        <UiButton size="small" @click="menu = ''; focus()">开始提问</UiButton>
-      </template>
-      <div v-for="c in list" :key="c.id" class="row entry">
-        <button class="clip" @click="openChat(c)">{{ c.turns[0]?.prompt }}<small>{{ c.name }} · {{ c.turns.length }} 轮
-          {{ c.turns.some(t => pending.has(t.id)) ? ' · 运行中' : '' }}</small></button>
-        <button class="ico" title="删除对话" @click="remove(c)"><Trash2 /></button>
+      <div class="history-head row">
+        <strong>历史对话</strong><span class="spacer" /><button class="ico" title="关闭" @click="closeHistory"><X /></button>
+      </div>
+      <label class="history-search row">
+        <Search /><input ref="historyInput" v-model="historyQuery" placeholder="搜索历史对话" aria-label="搜索历史对话"
+          autocomplete="off" spellcheck="false" @keydown.esc.stop="historyQuery ? historyQuery = '' : closeHistory()">
+        <button v-if="historyQuery" class="ico" title="清空搜索" @click="historyQuery = ''"><X /></button>
+      </label>
+      <div class="history-body">
+        <template v-if="!list.length">
+          <p class="muted">当前空间还没有对话。</p>
+          <UiButton size="small" @click="closeHistory(); focus()">开始提问</UiButton>
+        </template>
+        <div v-else-if="!historyMatches.length" class="history-empty">
+          <p class="muted">没有匹配的对话。</p>
+          <UiButton size="small" @click="historyQuery = ''">清空搜索</UiButton>
+        </div>
+        <div v-for="c in historyMatches" :key="c.id" class="row entry">
+          <button class="clip" @click="openChat(c)">{{ c.turns[0]?.prompt }}<small>{{ c.name }} · {{ c.turns.length }} 轮
+            {{ c.turns.some(t => pending.has(t.id)) ? ' · 运行中' : '' }}</small></button>
+          <button class="ico" title="删除对话" @click="remove(c)"><Trash2 /></button>
+        </div>
       </div>
     </div>
-    <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
+    <div ref="flow" class="flow" @click="closeHistory" @scroll="onScroll">
       <div v-if="!chat" class="intro">
         <img :src="orange" width="48" alt="">
         <h2>你好，我是橙子</h2>
@@ -464,7 +494,7 @@ async function send(value = draft.value, retry?: Turn) {
           <input ref="fileInput" type="file" :accept="IMAGE_TYPES.join(',')" multiple hidden @change="pickedFiles" />
         </div>
         <EditorCm :key="current + service + profile" ref="input" v-model="draft" :skills="model ? skills : []"
-          @focus="menu = ''" @selected="selectedSkills = $event" @submit="send()" />
+          @focus="closeHistory" @selected="selectedSkills = $event" @submit="send()" />
         <div class="row controls">
           <ModelPicker :open="menu === 'model'" :disabled="!!running"
             v-model:thinking="options.thinking" v-model:context-window="options.contextWindow"
@@ -496,7 +526,17 @@ nav svg { width:15px; height:15px }
 .chat-view { display:flex; flex-direction:column; min-height:0; flex:1 }
 .title { align-self:flex-start; max-width:calc(100% - 24px); margin:8px 12px 0; font-size:13px }
 .title svg { width:13px }
-.history-list { position:absolute; inset:53px 0 0; background:var(--paper); z-index:2; overflow:auto; padding:14px 20px }
+.history-list { position:absolute; inset:53px 0 0; background:var(--paper); z-index:2; display:flex; flex-direction:column; min-height:0 }
+.history-head { flex:none; padding:14px 20px 8px }
+.history-search { flex:none; margin:0 20px 10px; padding:0 8px 0 12px; gap:8px; height:36px; border-radius:12px; background:var(--soft); color:var(--muted) }
+.history-search:focus-within { background:var(--paper); box-shadow:0 0 0 2px var(--focus) }
+.history-search svg { width:15px; height:15px }
+.history-search input { flex:1; height:100%; color:var(--ink); font-size:13px }
+.history-search .ico { width:26px; height:26px }
+.history-body { flex:1; min-height:0; overflow:auto; padding:0 20px 14px }
+.history-body > p { margin:0 0 12px }
+.history-empty { display:grid; justify-items:center; gap:12px; padding:40px 0; text-align:center }
+.history-empty p { margin:0 }
 .entry { text-align:left; padding:10px; width:100%; color:var(--secondary); border-radius:9px }
 .entry:hover,.suggest:hover { background:var(--soft) }
 .entry .clip { flex:1; text-align:left }

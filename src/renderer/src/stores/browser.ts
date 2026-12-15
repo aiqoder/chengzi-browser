@@ -281,16 +281,25 @@ export function bookmark() {
   if (!tab?.url) return manage('bookmarks')
   justAdded.value = !marked.value
   if (!marked.value) {
-    bookmarks.value.unshift({ title: tab.title, url: tab.url, profile: tab.profile, time: Date.now(), folder: barFolder })
+    bookmarks.value.unshift({ title: tab.title, url: tab.url, profile: tab.profile, time: Date.now(), folder: barFolder,
+      ...(tab.favicon ? { favicon: tab.favicon } : {}) })
   }
   togglePopup('star')
 }
 
+export function faviconOf(site: Pick<Site, 'url' | 'favicon'>) {
+  if (site.favicon) return site.favicon
+  const parsed = URL.parse(site.url)
+  return parsed && /^https?:$/.test(parsed.protocol) ? `${parsed.origin}/favicon.ico` : undefined
+}
+
 export function record(site: Site) {
-  const { title, url, profile, time } = site
+  const { title, url, profile, time, favicon } = site
   if (isPrivate(profile)) return
   const today = new Date(time).setHours(0, 0, 0, 0)
-  history.value = [{ title, url, profile, time }, ...history.value.filter(s =>
+  const previous = history.value.find(s => s.url === url && s.profile === profile)
+  const icon = favicon || previous?.favicon
+  history.value = [{ title, url, profile, time, ...(icon ? { favicon: icon } : {}) }, ...history.value.filter(s =>
     s.url !== url || profile !== s.profile || s.time < today)].slice(0, 500)
 }
 
