@@ -43,7 +43,8 @@ async function restore() {
   // Restored settings, turns and steps must remain editable in the renderer.
   const stored = structuredClone(await api.sessions())
   const legacy = localStorage.getItem('chats')
-  chats.value.push(...stored)
+  const received = new Set(chats.value.map(c => c.id))
+  chats.value.push(...stored.filter(item => !received.has(item.id)))
   if (!legacy) return
   const records: Chat[] = JSON.parse(legacy)
   const current = await api.settings()
@@ -65,6 +66,9 @@ async function restore() {
   }
   localStorage.removeItem('chats')
 }
+api.onScheduledChat(chat => {
+  if (!chats.value.some(c => c.id === chat.id)) chats.value.unshift(structuredClone(chat))
+})
 void restore().catch(() => toast('部分历史对话未能载入，原始记录已保留'))
 watch(() => state.value.profiles.map(p => p.id).join(','), (ids, previous) => {
   if (!previous || !ids) return

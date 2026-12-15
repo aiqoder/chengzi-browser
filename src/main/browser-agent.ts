@@ -59,6 +59,7 @@ export const commands = {
   newTab: { title: '新标签', args: '网址' },
   switchTab: { title: '切换标签', args: '标签序号' },
   closeTab: { title: '关闭标签', args: '[标签序号]' },
+  handoff: { title: '保留页面供用户接手', args: '接手原因' },
   trail: { title: '访问足迹', args: '' },
   // 调试
   network: { title: '网络请求列表', args: '[网址关键词], [类型], [数量]' },
@@ -186,6 +187,7 @@ export const browserHelp = `调用本工具操作当前标签，不要写脚本�
 观察：snapshot（页面结构树，带 ref）/ elements（控件列表）/ find（按文本找）/ query（CSS 选择器）/ get（title|url|text|html|selection|ref）/ state（控件状态与选项）/ inspect / styles（计算样式与命中规则）/ box（坐标）/ screenshot（视口、整页或元素截图）/ resize（宽, 高）/ audit（无障碍、SEO、最佳实践、agent 可操作性审计）。
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
 导航：open（新标签打开 http(s) 网址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
+交给用户：当用户要求打开或保留页面供其使用，或还需用户登录、验证、确认、提交或继续操作时，离开该标签或结束前调用 handoff，target 写接手原因。中间查询页无需保留。定时任务会保留接手页所在的空间，用户可从定时任务列表进入。
 应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回本空间的下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
@@ -196,16 +198,19 @@ ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在�
 
 /** One serial browser lane per turn. */
 export function createBrowserAgent(
-  browser: Browser, tab: Tab, policy: Policy, owners: Set<string>, id: string,
+  browser: Browser, tab: Pick<Tab, 'profile'> & { id?: string }, policy: Policy, owners: Set<string>, id: string,
   signal: AbortSignal, send: (event: ChatEvent) => void,
   /** 本会话的默认工作目录（downloads/yyyy-mm-dd/会话id），由调用方按会话创建 */
   workspace: string
 ) {
-  let tabId = tab.id
+  // 定时执行没有起始网页，首次 open 后才绑定后台标签。
+  const background = !tab.id
+  let tabId = tab.id ?? ''
   let cdp: CdpSession | undefined
   let cdpWc: Electron.WebContents | undefined
   const target = () => browser.agentTarget(tabId, tab.profile)
-  let bound = target()
+  let bound: ReturnType<typeof target>
+  if (tabId) bound = target()
   /**
    * 页面侧认定的文档身份（`performance.timeOrigin`）。null 表示这份文档还没
    * 跑过命令，第一条命令执行后由页面回报。它与 `bound.doc` 是同一件事的两个
@@ -417,6 +422,30 @@ export function createBrowserAgent(
       if (arg === 'selection' && !lastPage.selection) throw new Error('请先在网页中选中文字')
       return lastPage[arg as keyof Page]
     }
+    if (name === 'handoff') {
+      if (!tabId) throw new Error('没有可交给用户的页面')
+      browser.keepAgentTab(id, tabId)
+      return { kept: true, reason: arg }
+    }
+    if (background && ['tabs', 'switchTab', 'closeTab', 'panel', 'screenshot', 'screencast', 'resize', 'emulate'].includes(name)) {
+      throw new Error('定时任务仅可在自己的后台标签内操作')
+    }
+    if (name === 'newTab' || name === 'open') {
+      if (!background) { acquire(); start(abort) }
+      const url = httpUrl(arg)
+      if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
+      if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
+      const next = browser.openAgentTab(url, tab.profile, background, id)
+      dropCdp()
+      unlock()
+      tabId = next
+      lastPage = undefined
+      acquire()
+      rebind()
+      await settle(abort)
+      return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(tab.profile).findIndex(item => item.id === tabId) }
+    }
+    if (!tabId) throw new Error('定时任务请先用 open 打开网址')
     acquire()
     const live = start(abort)
 
@@ -456,7 +485,7 @@ export function createBrowserAgent(
         rebind()
         return { opened: false, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
       }
-      const next = browser.agentOpenPage(tab.profile, wanted)
+      const next = browser.agentOpenPage(tab.profile, wanted, id)
       dropCdp()
       unlock()
       tabId = next
@@ -464,20 +493,6 @@ export function createBrowserAgent(
       acquire()
       rebind()
       return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
-    }
-    if (name === 'newTab' || name === 'open') {
-      const url = httpUrl(arg)
-      if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
-      if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      const next = browser.openAgentTab(url, tab.profile)
-      dropCdp()
-      unlock()
-      tabId = next
-      lastPage = undefined
-      acquire()
-      rebind()
-      await settle(abort)
-      return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(tab.profile).findIndex(item => item.id === tabId) }
     }
     if (name === 'switchTab') {
       const index = Number(arg)
@@ -659,15 +674,19 @@ export function createBrowserAgent(
       case 'dblclick': {
         if (!arg) throw new Error(`${name} 需要 ref，请先 snapshot 或 elements`)
         requireSameDocument()
-        // 先用真实鼠标事件（hover 菜单、canvas、框架事件都靠它），失败再退回元素方法
+        // 后台标签没有可见视口，直接调用元素方法，避免真实鼠标静默失效。
         let data: unknown
-        try {
-          await call('scrollIntoView', arg)
-          data = await realClick(abort, wc, arg, name === 'dblclick' ? 2 : 1)
-        } catch (error) {
-          const reply = await call(name as PageAction, arg).catch(() => null)
-          if (!reply) throw error
-          data = reply.data
+        if (background) {
+          data = (await call(name as PageAction, arg)).data
+        } else {
+          try {
+            await call('scrollIntoView', arg)
+            data = await realClick(abort, wc, arg, name === 'dblclick' ? 2 : 1)
+          } catch (error) {
+            const reply = await call(name as PageAction, arg).catch(() => null)
+            if (!reply) throw error
+            data = reply.data
+          }
         }
         lastPage = undefined
         await delay(300, undefined, { signal: abort })
@@ -677,6 +696,10 @@ export function createBrowserAgent(
       case 'hover': {
         if (!arg) throw new Error('hover 需要 ref')
         requireSameDocument()
+        if (background) {
+          lastPage = undefined
+          return (await call('hover', arg)).data
+        }
         const box = await call('box', arg)
         const center = box.data as { centerX: number; centerY: number }
         const session = await channel(abort)
@@ -1110,10 +1133,12 @@ export function createBrowserAgent(
       queue = pending.then(() => {}, () => {})
       return pending
     },
-    close() {
+    async close(keepCurrent = false) {
       closed = true
       dropCdp()
       unlock()
+      if (keepCurrent && tabId) browser.keepAgentTab(id, tabId)
+      await browser.finishAgentRun(id, tab.profile, tab.id)
     }
   }
 }

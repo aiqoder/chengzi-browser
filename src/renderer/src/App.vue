@@ -3,11 +3,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
   ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, X
+  House, LoaderCircle, LockKeyhole, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
-import type { Shortcut } from '../../shared/types'
+import type { Shortcut, Site } from '../../shared/types'
 import {
-  act, active, api, bookmark, currentProfile, dialog, downloads, mac, marked, mod, model, navigate,
+  act, active, api, bookmark, bookmarkDialog, currentProfile, dialog, downloads, mac, marked, mod, model, navigate,
   barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, notice, panel, popup,
   profile, profileName, record, saved, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
 } from '@/stores/browser'
@@ -16,6 +16,9 @@ import ChatPanel from '@/components/ChatPanel.vue'
 import Home from '@/components/Home.vue'
 import Library from '@/components/Library.vue'
 import ToolbarPopup from '@/components/ToolbarPopup.vue'
+import TabMenu from '@/components/TabMenu.vue'
+import BookmarkMenu from '@/components/BookmarkMenu.vue'
+import BookmarkDialogs from '@/components/BookmarkDialogs.vue'
 import Manager from '@/components/Manager.vue'
 import FeedbackHost from '@/components/ui/FeedbackHost.vue'
 import TooltipLayer from '@/components/ui/TooltipLayer.vue'
@@ -42,18 +45,46 @@ const preferred = saved('panelWidth', 452)
 const panelWidth = computed(() => Math.min(Math.max(preferred.value, 334), width.value * .49))
 const resizing = ref(false)
 const broken = ref<Record<string, string>>({})
-const profiles = computed(() => new Map(state.value.profiles.map(p => [p.id, p])))
 const downloading = computed(() => downloads.value.filter(d => ['paused', 'progressing'].includes(d.status)).length)
 const backdrop = ref('')
 const covered = ref(false)
+const tabMenu = ref<{ id: string; x: number; y: number } | null>(null)
+const menuTab = computed(() => tabMenu.value ? state.value.tabs.find(t => t.id === tabMenu.value!.id) : undefined)
+const menuIndex = computed(() => menuTab.value ? state.value.tabs.indexOf(menuTab.value) : 0)
+const bookmarkMenu = ref<{
+  target: { kind: 'site'; site: Site } | { kind: 'blank'; folder: string }
+  x: number
+  y: number
+} | null>(null)
 let dragged = ''
+
+function showTabMenu(event: MouseEvent, id: string) {
+  dialog.value = ''
+  popup.value = ''
+  bookmarkMenu.value = null
+  tabMenu.value = { id, x: event.clientX, y: event.clientY }
+}
+function showBookmarkMenu(event: MouseEvent, site?: Site) {
+  dialog.value = ''
+  popup.value = ''
+  tabMenu.value = null
+  bookmarkMenu.value = {
+    target: site ? { kind: 'site', site } : { kind: 'blank', folder: barFolder },
+    x: event.clientX,
+    y: event.clientY
+  }
+}
+function openProfiles(id?: string) {
+  tabMenu.value = null
+  showProfiles(id)
+}
 
 function resize(e: PointerEvent) {
   if (resizing.value) preferred.value = Math.max(334, Math.min(width.value * .49, width.value - e.clientX))
 }
 function measure() {
   const rect = viewport.value?.getBoundingClientRect()
-  if (!rect || dialog.value || covered.value || !active.value?.url || active.value.error) {
+  if (!rect || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
     api.bounds(null)
     return
   }
@@ -61,10 +92,12 @@ function measure() {
   api.bounds({ x, y, width, height })
 }
 useResizeObserver(viewport, measure)
-watch([dialog, panel, finding, resizing, active, covered, showBookmarkBar], measure, { flush: 'post' })
-// CSS cannot stack above a WebContentsView. Swap it out only after the
-// temporary frame is ready, and discard it immediately on dismissal.
-watch(() => !!popup.value, async (open, _, cleanup) => {
+watch([dialog, bookmarkDialog, panel, finding, resizing, active, covered, showBookmarkBar], measure, { flush: 'post' })
+/**
+ * CSS 无法盖在 WebContentsView 之上：工具栏浮层、标签/书签右键菜单和书签弹窗都可能
+ * 遮住页面区域，所以先截一帧再撤下原生视图，从菜单和弹窗后面看仍然是同一张页面。
+ */
+watch(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value, async (open, _, cleanup) => {
   const tab = active.value
   if (!open || !tab?.url || tab.error) {
     covered.value = false
@@ -83,6 +116,10 @@ watch(() => !!popup.value, async (open, _, cleanup) => {
   if (!cancelled) covered.value = true
 })
 watch(locationText, value => { if (!editing.value) url.value = value })
+// 打开浮层/对话框时收起标签菜单，避免两层菜单叠在一起。
+watch([dialog, () => !!popup.value], ([d, p]) => {
+  if (d || p) { tabMenu.value = null; bookmarkMenu.value = null }
+})
 watch(profile, () => { query.value = ''; notice.value = '' })
 watch(downloads, (next, previous) => {
   for (const d of next) {
@@ -191,8 +228,8 @@ onMounted(async () => {
     <div class="tabstrip" :class="{ mac }">
       <div ref="tabs" class="tabs" @wheel="e => { if (tabs) tabs.scrollLeft += e.deltaY }">
         <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: tab.id === state.active }"
-          :title="`「${profiles.get(tab.profile)?.name}」${tab.title}\n${tab.url}\n右键在另一空间打开`" draggable="true"
-          @contextmenu.prevent="showProfiles(tab.id)"
+          :title="`「${profileName}」${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
+          @contextmenu.prevent="showTabMenu($event, tab.id)"
           @dragstart="dragged = tab.id" @dragend="dragged = ''" @dragover.prevent
           @drop.prevent="dragged && act({ type: 'move', id: dragged, index })"
           @click.middle="act({ type: 'close', id: tab.id })">
@@ -205,9 +242,7 @@ onMounted(async () => {
               referrerpolicy="no-referrer" @error="broken[tab.id] = tab.favicon">
             <Globe2 v-else />
             <span class="clip">{{ tab.title }}</span>
-            <small v-if="state.profiles.length > 1" class="row badge">
-              <i :style="{ background: profiles.get(tab.profile)?.color }" />{{ Array.from(profiles.get(tab.profile)?.name || '')[0] }}
-            </small>
+            <VolumeX v-if="tab.muted" class="silent" aria-label="已静音" />
           </button>
           <button class="close ico" title="关闭标签页" @click="act({ type: 'close', id: tab.id })"><X /></button>
         </div>
@@ -254,10 +289,12 @@ onMounted(async () => {
       <button class="ico" title="菜单与设置" data-popup="menu" :aria-expanded="popup === 'menu'" @click="togglePopup('menu')"><EllipsisVertical /></button>
       <div v-if="active?.loading" class="progress" />
     </nav>
-    <nav v-if="showBookmarkBar" class="row bookmark-bar" aria-label="书签栏">
+    <nav v-if="showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
+      @contextmenu.prevent="showBookmarkMenu($event)">
       <div class="row pinned">
         <button v-for="site in pinned" :key="site.url" class="row" :title="site.url"
-          @click="navigate(site.url, $event.metaKey || $event.ctrlKey, false)" @click.middle="navigate(site.url, true, false)">
+          @click="navigate(site.url, $event.metaKey || $event.ctrlKey, false)" @click.middle="navigate(site.url, true, false)"
+          @contextmenu.prevent.stop="showBookmarkMenu($event, site)">
           <Globe2 /><span class="clip">{{ site.title }}</span>
         </button>
         <small v-if="!pinned.length">点击地址栏中的星标，将常用网站添加到这里</small>
@@ -292,6 +329,12 @@ onMounted(async () => {
       </div>
     </div>
     <ToolbarPopup v-if="popup" :key="popup" :kind="popup" @create="create" @find="showFind()" />
+    <TabMenu v-if="tabMenu && menuTab" :key="`${tabMenu.id}:${tabMenu.x}:${tabMenu.y}`"
+      :tab="menuTab" :index="menuIndex" :x="tabMenu.x" :y="tabMenu.y"
+      @close="tabMenu = null" @profiles="openProfiles" />
+    <BookmarkMenu v-if="bookmarkMenu" :key="`${bookmarkMenu.target.kind}:${bookmarkMenu.x}:${bookmarkMenu.y}`"
+      :target="bookmarkMenu.target" :x="bookmarkMenu.x" :y="bookmarkMenu.y" @close="bookmarkMenu = null" />
+    <BookmarkDialogs />
     <Library v-if="dialog" />
     <div v-else-if="notice" class="toast" role="status">{{ notice }}</div>
     <FeedbackHost />
@@ -312,10 +355,9 @@ onMounted(async () => {
 .row.profile { width:auto; max-width:144px; border-radius:18px; padding:0 10px; gap:5px; font-size:13px }
 .row.profile:hover { background:var(--hover) }
 .profile svg { width:14px }
-.profile i,.badge i { display:block; width:8px; height:8px; border-radius:50%; flex:none }
-.tabLabel .badge { gap:3px; background:var(--hover); color:var(--secondary); margin-left:auto }
-.tabLabel .badge i { width:6px; height:6px }
+.profile i { display:block; width:8px; height:8px; border-radius:50%; flex:none }
 .downloads { position:relative }
 .downloads small { position:absolute; right:0; top:0; font-size:10px; line-height:14px; min-width:14px; border-radius:9px; background:var(--solid); color:white }
+.silent { width:13px; height:13px; flex:none; color:var(--secondary); margin-left:2px }
 .toast { max-width:60vw; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 </style>

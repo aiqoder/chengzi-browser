@@ -13,6 +13,7 @@
     "verify:download": "npx esbuild src/main/browser-fetch.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/verify/browser-fetch.cjs --log-level=error && electron scripts/verify-download.cjs",
     "verify:workspace": "electron scripts/verify-workspace.cjs",
     "verify:source": "npm run build && electron scripts/verify-source.cjs",
+    "verify:tabs": "npm run build && electron scripts/verify-tabs.cjs",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && electron-vite build",
     "start": "electron .",

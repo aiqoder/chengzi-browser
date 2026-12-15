@@ -2,7 +2,11 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, session, type WebContents } 
 import { mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { Shortcut } from '../shared/types'
+import { randomUUID } from 'node:crypto'
+import type { Chat, ScheduledTask, Shortcut, Turn } from '../shared/types'
+import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT } from '../shared/context-window'
+import { applyEvent } from '../shared/turn'
+import { Schedules } from './schedules'
 import { Assistant } from './assistant'
 import { Browser } from './browser'
 import { Sessions } from './sessions'
@@ -69,7 +73,10 @@ async function start() {
   shell.setWindowOpenHandler(() => ({ action: 'deny' }))
   shell.on('will-navigate', event => event.preventDefault())
   const browser = new Browser(win, directory, bind)
-  const assistant = new Assistant(directory)
+  const schedules = new Schedules(directory, id => {
+    if (!shell.isDestroyed()) shell.send('schedulesChanged', id)
+  }, runScheduled)
+  const assistant = new Assistant(directory, schedules)
   const sessions = new Sessions(directory)
   let resetting = false
   const { providers, workspaces } = assistant
@@ -77,6 +84,28 @@ async function start() {
     const item = browser.state().profiles.find(p => p.id === id)
     if (!item) throw new Error('账号空间不存在')
     return item
+  }
+  async function runScheduled(task: ScheduledTask, runId: string): Promise<{ chatId: string; error?: string }> {
+    const config = providers.settings()
+    if (!config) throw new Error('请先配置模型服务')
+    const { provider, endpoint, model, id } = config
+    const turn: Turn = { id: runId, prompt: task.prompt, text: '', steps: [], started: Date.now(), skills: [] }
+    const chat: Chat = {
+      id: randomUUID(), profile: task.profile, service: JSON.stringify([provider, endpoint, model, id]),
+      name: model, turns: [turn], updated: turn.started,
+      settings: { workspace: null, thinking: 'off', contextWindow: config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+        maxOutput: config.maxOutput ?? DEFAULT_MAX_OUTPUT }
+    }
+    await assistant.ask({
+      ...chat.settings, id: turn.id, sessionId: chat.id, profile: chat.profile, prompt: task.prompt,
+      skills: [], service: chat.service, history: []
+    }, browser, event => applyEvent(turn, event), task)
+    if (closing || resetting || !schedules.list(task.profile).some(item => item.id === task.id)) throw new Error('任务已取消')
+    profile(chat.profile)
+    chat.updated = Date.now()
+    sessions.save(chat)
+    if (!shell.isDestroyed()) shell.send('scheduledChat', chat)
+    return { chatId: chat.id, error: turn.error }
   }
   const trusted = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
     event.sender === shell && event.senderFrame === shell.mainFrame
@@ -96,9 +125,12 @@ async function start() {
     await browser.act(action)
     if (action.type === 'delete-profile') {
       assistant.stopProfile(action.id)
+      schedules.removeProfile(action.id)
       for (const chat of sessions.list()) if (chat.profile === action.id) sessions.remove(chat.id)
     }
   })
+  handle('schedules', id => schedules.list(profile(id).id))
+  handle('changeSchedule', (id, change) => { schedules.change(profile(id).id, change) })
   handle('settings', () => providers.settings())
   handle('providers', () => providers.list())
   handle('activateProvider', (id, model) => providers.activate(id, model))
@@ -112,11 +144,12 @@ async function start() {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
       message: '清除所有账号空间的浏览数据和应用设置？',
-      detail: '将停止任务和下载，清除所有网站登录状态、标签、历史、书签、对话、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
+      detail: '将停止任务和下载，清除所有网站登录状态、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
     })
     if (response !== 1 || closing || resetting) return
     resetting = true
     closing = true
+    schedules.stop()
     assistant.stop()
     try {
       await browser.dispose()
@@ -135,7 +168,7 @@ async function start() {
       // clear it or delete user-managed downloads, skills or workspaces.
       for (const file of readdirSync(directory, { withFileTypes: true })) {
         if (!file.isFile()) continue
-        if (/^(?:tabs|profiles|providers|model|permissions|workspace-recent)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
+        if (/^(?:tabs|profiles|schedules|providers|model|permissions|workspace-recent)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }
       }
@@ -198,6 +231,7 @@ async function start() {
     event.preventDefault()
     if (closing) return
     closing = true
+    schedules.stop()
     assistant.stop()
     void browser.dispose().catch(() => console.warn('浏览数据未完全保存')).finally(() => {
       flushed = true
@@ -210,6 +244,7 @@ async function start() {
   })
   if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await win.loadFile(join(__dirname, '../renderer/index.html'))
+  if (!closing) schedules.start(() => assistant.available)
 }
 
 app.on('window-all-closed', () => app.quit())

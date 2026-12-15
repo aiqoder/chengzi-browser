@@ -10,23 +10,33 @@ export interface Tab {
   back: boolean
   forward: boolean
   error?: string
+  muted?: boolean
+  scheduled?: boolean
+  selected?: boolean
 }
 
 export interface BrowserState {
   tabs: Tab[]
   closed?: Tab[]
   active: string
-  profiles: { id: string; name: string; private?: boolean; color?: string }[]
+  autoCloseAI: boolean
+  profiles: { id: string; name: string; private?: boolean; color?: string; tabCount?: number; hasPages?: boolean; taskId?: string }[]
   downloads?: import('./browser-extra').Download[]
 }
 export type BrowserAction =
   | import('./browser-extra').ExtraAction
-  | { type: 'open'; url?: string; profile?: string }
+  | { type: 'open'; url?: string; profile?: string; after?: string }
   | { type: 'navigate'; url: string }
   | { type: 'switch' | 'close'; id: string }
   | { type: 'restore-tab'; id: string }
-  | { type: 'back' | 'forward' | 'reload' | 'stop' | 'restore' }
+  | { type: 'back' | 'forward' | 'stop' | 'restore' }
+  | { type: 'reload'; id?: string }
+  | { type: 'duplicate'; id: string }
+  | { type: 'mute'; id: string; muted: boolean }
+  | { type: 'close-others' | 'close-right' | 'close-left'; id: string }
   | { type: 'profile'; name: string }
+  | { type: 'switch-profile'; id: string }
+  | { type: 'auto-close-ai'; enabled: boolean }
   | { type: 'move'; id: string; index: number }
   | { type: 'find'; text: string; next?: boolean; backwards?: boolean }
   | { type: 'zoom'; delta: number }
@@ -109,6 +119,27 @@ export type ChatEvent =
   | { id: string; type: 'proposal'; action: Proposal }
   | { id: string; type: 'end' }
 
+export interface TaskSpec {
+  title: string
+  prompt: string
+  frequency: 'once' | 'daily' | 'weekly' | 'interval'
+  time?: string
+  date?: string
+  days?: number[]
+  minutes?: number
+}
+export interface ScheduledTask extends TaskSpec {
+  id: string
+  profile: string
+  enabled: boolean
+  next: number | null
+  last?: { started: number; status: 'running' | 'done' | 'failed'; error?: string; chatId?: string; runId?: string }
+}
+export type TaskChange =
+  | ({ action: 'create' } & TaskSpec)
+  | ({ action: 'update'; id: string } & Partial<TaskSpec>)
+  | { action: 'pause' | 'resume' | 'delete'; id: string }
+
 export interface UpdateStatus { busy: boolean; message: string }
 
 export interface Bridge {
@@ -133,6 +164,10 @@ export interface Bridge {
   workspace(profile: string, path?: string): Promise<string | null>
   droppedDirectory(file: File): string
   recent(): Promise<{ home: string; paths: string[] }>
+  schedules(profile: string): Promise<ScheduledTask[]>
+  changeSchedule(profile: string, change: TaskChange): Promise<void>
+  onSchedulesChanged(callback: (profile: string) => void): () => void
+  onScheduledChat(callback: (chat: Chat) => void): () => void
   sessions(): Promise<Chat[]>
   saveSession(chat: Chat): Promise<void>
   deleteSession(id: string): Promise<void>

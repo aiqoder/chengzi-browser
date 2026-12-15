@@ -61,6 +61,8 @@ export function restoreTabs(file: string) {
         tab.id = t.id
       }
       if (url && typeof t.title === 'string' && t.title.trim()) tab.title = t.title.slice(0, 512)
+      if (t.selected === true) tab.selected = true
+      if (t.muted === true) tab.muted = true
       if (url && !isSource(url)) tab.favicon = httpUrl(t.favicon)
       if (!url && typeof t.page === 'string' && Object.hasOwn(pageTitles, t.page)) {
         tab.page = t.page
@@ -70,18 +72,19 @@ export function restoreTabs(file: string) {
     }
   }
   if (!tabs.length) tabs.push(newTab(registry.last))
-  const active = tabs.find(t => t.id === saved?.active) ?? tabs.find(t => t.profile === registry.last) ?? tabs[0]
-  return { ...registry, tabs, active: active.id }
+  const active = tabs.find(t => t.id === saved?.active) ?? tabs.find(t => t.profile === registry.last && t.selected)
+    ?? tabs.find(t => t.profile === registry.last) ?? tabs[0]
+  return { ...registry, tabs, active: active.id, autoCloseAI: saved?.autoCloseAI !== false }
 }
 
 export function saveTabs(file: string, state: BrowserState): void {
   const profiles = state.profiles.filter(p => !p.private && persistentId.test(p.id))
-  const tabs = state.tabs.filter(t => profiles.some(p => p.id === t.profile))
-    .map(({ id, profile, url, title, favicon, page }) => ({ id, profile, url, title, favicon, page }))
+  const tabs = state.tabs.filter(t => !t.scheduled && profiles.some(p => p.id === t.profile))
+    .map(({ id, profile, url, title, favicon, page, muted, selected }) => ({ id, profile, url, title, favicon, page, muted, selected }))
   const active = tabs.find(t => t.id === state.active)?.id
   try {
     // Whitelist fields: never serialize downloads, private tabs or their active ID.
-    atomicWrite(file, { profiles, tabs, active })
+    atomicWrite(file, { profiles, tabs, active, autoCloseAI: state.autoCloseAI })
   } catch {
     console.warn('无法保存浏览器标签')
   }

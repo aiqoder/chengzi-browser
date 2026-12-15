@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
-  Activity, ArrowUp, ChevronDown, Copy, FileText, History, ImagePlus, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
+  Activity, ArrowUp, CalendarClock, MessageCircle, ChevronDown, Copy, FileText, History, ImagePlus, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
   Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
 } from 'lucide-vue-next'
-import type { Chat, ChatRequest, ImageAttachment, Turn } from '../../../shared/types'
+import { applyEvent } from '../../../shared/turn'
+import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
 import { active, api, cleanError, copy, engine, engines, manage, model, navigate, notes, panel, profile, searchURL, toast } from '@/stores/browser'
 import { chats, defaults, forget, persist, service } from '@/stores/conversations'
 import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
+import SchedulePanel from './SchedulePanel.vue'
 import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
@@ -19,6 +21,7 @@ const emit = defineEmits<{ find: [text: string] }>()
 const tools = computed(() => model.value?.provider === 'openai' || model.value?.provider === 'anthropic')
 const inFlight = new Map<string, { turn: Turn; owner: Chat }>()
 const list = computed(() => chats.value.filter(c => c.profile === profile.value).sort((a,b) => b.updated - a.updated))
+const section = ref<'chat' | 'tasks'>('chat')
 const current = ref('')
 const chat = computed(() => list.value.find(c => c.id === current.value))
 const readonly = computed(() => !!chat.value && (!model.value || chat.value.service !== service.value))
@@ -55,7 +58,20 @@ const privateMode = computed(() => !!profile.value?.startsWith('private_'))
 const defaultWorkspace = computed(() => shorten(`~/.chengzi-browser/downloads/${new Date().toISOString().slice(0, 10)}/${chat.value?.id ?? '<会话id>'}`))
 const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
 
-function focus() { nextTick(() => input.value?.focus()) }
+function focus() { nextTick(() => { if (section.value === 'chat') input.value?.focus() }) }
+function selectSection(value: 'chat' | 'tasks') {
+  menu.value = ''
+  if (section.value === value) return
+  if (value === 'tasks') remember()
+  section.value = value
+  if (value === 'chat') { restore(); focus() }
+}
+function composeTask(task?: ScheduledTask, example = '') {
+  if ((draft.value || shots.value.length) && !window.confirm('聊天里还有未发送的内容，清空并开始新对话吗？')) return
+  section.value = 'chat'
+  newChat()
+  draft.value = task ? `请修改定时任务「${task.title}」（ID ${task.id}），` : '请创建一个定时任务，' + example
+}
 async function refreshOptions() {
   const key = service.value
   try {
@@ -151,13 +167,13 @@ function pickedFiles(e: Event) {
   void attach(files)
 }
 function remember() {
-  if (chat.value && flow.value) positions.set(chat.value.id, flow.value.scrollTop)
+  if (section.value === 'chat' && chat.value && flow.value) positions.set(chat.value.id, flow.value.scrollTop)
 }
 function restore() {
   const top = positions.get(current.value)
   unread.value = false
   nextTick(() => {
-    if (!flow.value) return
+    if (section.value !== 'chat' || !flow.value) return
     flow.value.scrollTop = top ?? flow.value.scrollHeight
     onScroll()
   })
@@ -181,6 +197,7 @@ function newChat() {
 function launch(question = '') {
   panel.value = true
   if (question) {
+    section.value = 'chat'
     newChat()
     if (model.value) void send(question)
     else draft.value = question
@@ -192,6 +209,7 @@ function resume(id: string) {
   if (!selected) return
   panel.value = true
   openChat(selected)
+  section.value = 'chat'
   focus()
 }
 defineExpose({ launch, resume })
@@ -202,7 +220,7 @@ watch([profile, service], ([space], [previous]) => {
 }, { immediate: true })
 watch(panel, visible => { if (!visible) { remember(); menu.value = '' } else restore() })
 function scroll(force = true) {
-  if (!panel.value) return
+  if (!panel.value || section.value !== 'chat') return
   if (!force && !pinned) { unread.value = true; return }
   pinned = true
   unread.value = false
@@ -245,25 +263,13 @@ const unsubscribe = api.onChat(event => {
   const flight = inFlight.get(event.id)
   if (!flight) return
   const { turn, owner } = flight
+  applyEvent(turn, event)
   if (event.type === 'end') {
-    turn.duration = Date.now() - turn.started
-    for (const step of turn.steps) if (step.status === 'running') step.status = 'cancelled'
     pending.value.delete(event.id)
     delete progress.value[event.id]
     inFlight.delete(event.id)
   }
-  if (event.type === 'timeline') {
-    const existing = turn.steps.find(s => s.id === event.step.id)
-    if (existing) Object.assign(existing, event.step)
-    else turn.steps.push({ ...event.step })
-  }
-  if (event.type === 'plan') turn.plan = event.todos
-  if (event.type === 'usage') turn.tokens = event.tokens
-  if (event.type === 'text') turn.text += event.value
   if (event.type === 'status') progress.value[event.id] = event.value
-  if (event.type === 'error') turn.error = event.value
-  if (event.type === 'step') turn.steps.push({ id: crypto.randomUUID(), title: event.value, args: '', status: 'done', started: Date.now(), duration: 0 })
-  if (event.type === 'proposal') turn.action = event.action
   owner.updated = Date.now()
   persist(owner, event.type === 'end')
   if (chat.value === owner) scroll(false)
@@ -335,14 +341,25 @@ async function send(value = draft.value, retry?: Turn) {
   <aside class="ai-panel" @keydown.esc="menu = ''">
     <header class="row">
       <img :src="orange" width="25" alt="">
-      <UiButton class="title" quaternary size="small" @click="menu = menu === 'history' ? '' : 'history'">
-        <strong class="clip">{{ chat?.turns[0]?.prompt || '浏览器 Agent' }}</strong><ChevronDown />
-      </UiButton>
+      <nav class="row" aria-label="助手视图">
+        <button class="row" :aria-pressed="section === 'chat'" @click="selectSection('chat')"><MessageCircle />聊天</button>
+        <button class="row" :aria-pressed="section === 'tasks'" @click="selectSection('tasks')"><CalendarClock />定时任务</button>
+      </nav>
       <span class="spacer" />
-      <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
-      <button class="ico" title="历史对话" @click="menu = menu === 'history' ? '' : 'history'"><History /></button>
+      <template v-if="section === 'chat'">
+        <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
+        <button class="ico" title="历史对话" @click="menu = menu === 'history' ? '' : 'history'"><History /></button>
+      </template>
       <button class="ico" title="收起助手" @click="panel = false"><PanelRightClose /></button>
     </header>
+    <template v-if="section === 'tasks'">
+      <SchedulePanel v-if="profile && !privateMode" :key="profile" :profile="profile" @compose="composeTask" @result="resume" />
+      <p v-else class="flow muted">隐私空间不保存定时任务。请切换到普通空间后创建。</p>
+    </template>
+    <div v-show="section === 'chat'" class="chat-view">
+    <UiButton v-if="chat" class="title" quaternary size="small" @click="menu = menu === 'history' ? '' : 'history'">
+      <strong class="clip">{{ chat.turns[0]?.prompt }}</strong><ChevronDown />
+    </UiButton>
     <div v-if="menu === 'history'" class="history-list">
       <div class="row"><strong>历史对话</strong><span class="spacer" /><button class="ico" @click="menu = ''"><X /></button></div>
       <template v-if="!list.length">
@@ -461,13 +478,21 @@ async function send(value = draft.value, retry?: Turn) {
       </div>
       <div v-if="model" class="tip">{{ privateMode ? '隐私会话不保存 · ' : '' }}点击和填写前需确认 · Enter 发送 · Shift + Enter 换行</div>
     </footer>
+    </div>
   </aside>
 </template>
 
 <style scoped>
 .ai-panel { height:100%; display:flex; flex-direction:column; position:relative; background:var(--paper); border-left:1px solid var(--line); min-width:0; container-type:inline-size }
 header { padding:9px 12px 9px 16px; border-bottom:1px solid var(--line); gap:3px }
-.title { min-width:0; font-size:14px }
+nav { margin-left:6px; gap:2px }
+nav button { padding:7px 10px; gap:5px; font-size:13px; color:var(--secondary); border-radius:9px; white-space:nowrap }
+nav button:hover { background:var(--hover) }
+nav button[aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:600 }
+nav svg { width:15px; height:15px }
+@container (width < 370px) { nav button { padding:7px } header { padding-inline:9px } }
+.chat-view { display:flex; flex-direction:column; min-height:0; flex:1 }
+.title { align-self:flex-start; max-width:calc(100% - 24px); margin:8px 12px 0; font-size:13px }
 .title svg { width:13px }
 .history-list { position:absolute; inset:53px 0 0; background:var(--paper); z-index:2; overflow:auto; padding:14px 20px }
 .entry { text-align:left; padding:10px; width:100%; color:var(--secondary); border-radius:9px }

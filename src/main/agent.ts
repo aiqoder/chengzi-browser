@@ -8,6 +8,7 @@ import { calculateContextTokens, estimateContextTokens } from '@earendil-works/p
 import { arr, int, map, obj, oneOf, opt, str, unknown as unknownSchema } from '@earendil-works/pi-schema'
 import type { ChatEvent, ChatRequest, ModelConfig, TimelineStep, TodoItem } from '../shared/types'
 import type { BrowserAgent } from './browser-agent'
+import { scheduleHelp } from './schedules'
 import { browserHelp } from './browser-agent'
 import type { Host, HostName } from './codemode'
 import { mediaCommands } from './ffmpeg-args'
@@ -24,6 +25,7 @@ interface AgentOptions {
   signal: AbortSignal
   send: (event: ChatEvent) => void
   browser?: BrowserAgent
+  schedule?: (args: unknown) => unknown
   host: Host
 }
 
@@ -148,6 +150,22 @@ function createPlan({ request: { id }, send }: AgentOptions) {
     send({ id, type: 'plan', todos: [...items.values()] })
   }
   return { tool, complete }
+}
+
+const scheduleArgs = obj({
+  action: oneOf(['list', 'create', 'update', 'pause', 'resume']), id: opt(str()),
+  title: opt(str()), prompt: opt(str()), frequency: opt(oneOf(['once', 'daily', 'weekly', 'interval'])),
+  date: opt(str()), time: opt(str()), days: opt(arr(int())), minutes: opt(int())
+})
+function scheduleTool(schedule: NonNullable<AgentOptions['schedule']>): AgentTool<typeof scheduleArgs> {
+  return {
+    name: 'schedule', label: '定时任务', parameters: scheduleArgs, executionMode: 'sequential',
+    description: scheduleHelp,
+    async execute(_, args) {
+      try { return result(schedule(args)) }
+      catch (error) { return result(error instanceof Error ? error.message : '定时任务操作失败', true) }
+    }
+  }
 }
 
 const browserArgs = obj({ action: str(), target: opt(str()), value: opt(str()) })
@@ -326,6 +344,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   ]
   const browser = options.browser ? [browserTool(options.browser, host, signal)] : []
   const tools = parent ? [...browser, ...files] : [...browser, ...files, plan.tool, taskTool(options, provider)]
+  if (!parent && options.schedule) tools.push(scheduleTool(options.schedule))
   const agent = new Agent({
     initialState: {
       model, tools: withTools ? tools : [], messages: parent ? [] : history(request, model),

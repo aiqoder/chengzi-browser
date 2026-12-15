@@ -3,7 +3,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { Bot, ChevronRight, Info, Palette, Search, Trash2, UserRound, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
-  api, currentProfile, engine, engines, keys, model, profile, profileName, settingsSection as section,
+  act, api, currentProfile, engine, engines, keys, model, profile, profileName, settingsSection as section,
   showBookmarkBar, showHome, state, type SettingsSection
 } from '@/stores/browser'
 import { appearanceList } from '@/theme/github'
@@ -21,7 +21,7 @@ onUnmounted(api.onUpdateStatus(value => { update.value = value }))
 void api.updateStatus().then(value => { update.value = value })
 const scroll = ref<HTMLElement>()
 const sections = {
-  profiles: { icon: UserRound, label: '账号空间', detail: '新建、编辑空间和清除网站数据' },
+  profiles: { icon: UserRound, label: '账号空间', detail: '管理空间、清除网站数据、自动关闭 AI 标签和临时空间' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
   model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
@@ -102,7 +102,16 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             <button class="plain" @click="select('model')">模型设置</button>
           </div>
           <div v-else class="content">
-            <ProfilesPanel v-if="section === 'profiles'" />
+            <template v-if="section === 'profiles'">
+              <div class="row cleanup">
+                <span>自动关闭 AI 创建的标签和临时空间
+                  <small>对所有空间生效。任务结束时清理临时页面，保留需要你接手的页面。</small>
+                </span>
+                <UiSwitch :value="state.autoCloseAI" aria-label="自动关闭 AI 创建的标签和临时空间"
+                  @update:value="enabled => act({ type: 'auto-close-ai', enabled })" />
+              </div>
+              <ProfilesPanel />
+            </template>
             <Settings v-else />
           </div>
         </div>
@@ -123,6 +132,8 @@ button.setting:hover { background:var(--soft) }
 .choices button:hover { background:var(--hover) }
 .choices [aria-pressed=true] { background:var(--paper); color:var(--accent); box-shadow:0 1px 4px #0002 }
 .content { padding:22px 24px; line-height:1.75; overflow-wrap:anywhere }
+.cleanup { justify-content:space-between; padding-bottom:16px; border-bottom:1px solid var(--line) }
+.cleanup small { display:block; margin-top:3px }
 .content p { margin:6px 0 18px; color:var(--secondary) }
 @container (max-width:500px) {
   .setting { padding:12px; gap:6px; flex-wrap:wrap }

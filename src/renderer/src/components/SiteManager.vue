@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onDeactivated, ref, watch } from 'vue'
 import {
-  BookMarked, Copy, EllipsisVertical, ExternalLink, Folder, Globe2, History, Pencil,
+  BookMarked, Copy, EllipsisVertical, ExternalLink, Folder, Globe2, History,
   Plus, RotateCcw, Search, Trash2, X
 } from 'lucide-vue-next'
 import type { Site } from '../../../shared/types'
 import {
-  act, address, barFolder, bookmarks, copy, currentProfile, folderOf, folders, history, myBookmarks,
+  act, barFolder, bookmarkDialog, copy, currentProfile, folderOf, folders, history, myBookmarks,
   myHistory, navigate, profile, profileName, state, toast
 } from '@/stores/browser'
 import { dayGroups, timeOf } from '@/lib/dayGroups'
+import BookmarkMenu from './BookmarkMenu.vue'
 
 const props = defineProps<{ page: 'bookmarks' | 'history'; query: string }>()
 const emit = defineEmits<{ clear: [] }>()
@@ -21,10 +22,15 @@ const scroll = ref<HTMLElement>()
 const menu = ref<HTMLElement>()
 const target = ref<Site>()
 const modal = ref<HTMLDialogElement>()
-const operation = ref<'edit' | 'remove' | 'clear'>('edit')
+const operation = ref<'remove' | 'clear'>('remove')
 const allProfiles = ref(false)
-const draft = ref({ title: '', url: '', folder: '' })
 const error = ref('')
+const bookmarkMenu = ref<{
+  target: { kind: 'site'; site: Site } | { kind: 'folder'; folder: string } | { kind: 'blank'; folder: string }
+  x: number
+  y: number
+  align: 'left' | 'right'
+} | null>(null)
 const keyword = computed(() => props.query.trim().toLowerCase())
 const heading = computed(() => keyword.value ? '搜索结果' : isHistory.value ?
   closed.value ? '最近关闭的标签页' : '浏览记录' : folder.value || '所有书签')
@@ -38,10 +44,12 @@ const groups = computed(() => isHistory.value ? dayGroups(filtered.value) : [{ t
 const host = (s: Site) => URL.parse(s.url)?.hostname ?? s.url
 onDeactivated(() => {
   modal.value?.close()
+  bookmarkMenu.value = null
   if (menu.value?.matches(':popover-open')) menu.value.hidePopover()
 })
 watch([keyword, folder, closed], () => {
   selected.value.clear()
+  bookmarkMenu.value = null
   scroll.value?.scrollTo(0, 0)
 })
 watch(folders, items => { if (!items.includes(folder.value)) folder.value = '' })
@@ -56,6 +64,16 @@ function choose(value = '', recent = false) {
 }
 async function more(event: MouseEvent, site: Site) {
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const context = event.type === 'contextmenu'
+  if (!isHistory.value) {
+    bookmarkMenu.value = {
+      target: { kind: 'site', site },
+      x: context ? event.clientX : rect.right,
+      y: context ? event.clientY : rect.bottom,
+      align: context ? 'left' : 'right'
+    }
+    return
+  }
   target.value = site
   await nextTick()
   const el = menu.value
@@ -67,45 +85,58 @@ async function more(event: MouseEvent, site: Site) {
   el.style.top = `${Math.min(y, innerHeight - el.offsetHeight - 8)}px`
   el.querySelector('button')?.focus()
 }
+function openFolderMenu(event: MouseEvent, name: string) {
+  bookmarkMenu.value = {
+    target: { kind: 'folder', folder: name },
+    x: event.clientX,
+    y: event.clientY,
+    align: 'left'
+  }
+}
+function openScrollMenu(event: MouseEvent) {
+  bookmarkMenu.value = null
+  if (isHistory.value) return
+  // 书签页空白处与书签栏一致，支持直接粘贴和添加。
+  bookmarkMenu.value = {
+    target: { kind: 'blank', folder: folder.value || barFolder },
+    x: event.clientX,
+    y: event.clientY,
+    align: 'left'
+  }
+  if (menu.value?.matches(':popover-open')) menu.value.hidePopover()
+}
+function onScroll() {
+  bookmarkMenu.value = null
+  if (menu.value?.matches(':popover-open')) menu.value.hidePopover()
+}
 function show(action: typeof operation.value, site?: Site) {
   menu.value?.hidePopover()
   target.value = site
   operation.value = action
   allProfiles.value = false
   error.value = ''
-  draft.value = { title: site?.title || '', url: site?.url || '', folder: site ? folderOf(site) : folder.value || barFolder }
   nextTick(() => modal.value?.showModal())
 }
-function saveBookmark() {
-  if (!profile.value) return
-  const url = address(draft.value.url, false)
-  if (!url) { error.value = '请输入有效的 HTTP 或 HTTPS 网址'; return }
-  if (myBookmarks.value.some(s => s !== target.value && s.url === url)) {
-    error.value = '此网址已在书签中'
-    return
-  }
-  const data = { title: draft.value.title.trim() || new URL(url).hostname, url, folder: draft.value.folder.trim() || barFolder }
-  if (target.value) Object.assign(target.value, data)
-  else bookmarks.value.unshift({ ...data, profile: profile.value, time: Date.now() })
-  if (folder.value && data.folder !== folder.value) choose(data.folder)
-  modal.value?.close()
-  toast('书签已保存')
+function removeSelected() {
+  if (isHistory.value) show('remove')
+  else bookmarkDialog.value = { kind: 'remove-sites', sites: [...selected.value] }
+}
+function addBookmark() {
+  bookmarkDialog.value = { kind: 'edit', folder: folder.value || barFolder }
 }
 async function confirm() {
-  if (operation.value === 'edit') return saveBookmark()
   if (operation.value === 'clear') {
     if (!profile.value) return
     const id = allProfiles.value ? undefined : profile.value
     if (!await act({ type: 'clear-history', profile: id })) { error.value = '清除失败，请重试'; return }
     history.value = id ? history.value.filter(s => s.profile !== id) : []
   } else {
-    const rows = isHistory.value ? history : bookmarks
     const removing = target.value ? new Set([target.value]) : selected.value
-    rows.value = rows.value.filter(s => !removing.has(s))
+    history.value = history.value.filter(s => !removing.has(s))
   }
   selected.value.clear()
   modal.value?.close()
-  toast(isHistory.value ? '已删除历史记录' : '已移除书签')
+  toast('已删除历史记录')
 }
 </script>
 
@@ -122,9 +153,10 @@ async function confirm() {
     <nav v-else class="rail">
       <button class="row" :class="{ selected: !folder || keyword }" @click="choose()"><BookMarked />所有书签</button>
       <button v-for="item in folders" :key="item" class="row" :class="{ selected: folder === item && !keyword }"
-        @click="choose(item)"><Folder /><span class="clip">{{ item }}</span></button>
+        @click="choose(item)" @contextmenu.prevent="openFolderMenu($event, item)">
+        <Folder /><span class="clip">{{ item }}</span></button>
     </nav>
-    <div ref="scroll" class="scroll-area" @scroll="menu?.matches(':popover-open') && menu.hidePopover()">
+    <div ref="scroll" class="scroll-area" @scroll="onScroll" @contextmenu.prevent="openScrollMenu">
       <div class="column">
         <div class="row bar">
           <input v-if="!closed && filtered.length" type="checkbox" aria-label="全选当前结果"
@@ -132,13 +164,13 @@ async function confirm() {
             @change="selected = selected.size === filtered.length ? new Set() : new Set(filtered)">
           <template v-if="selected.size">
             <strong>已选择 {{ selected.size }} 项</strong><span class="spacer" />
-            <button class="row plain" @click="show('remove')"><Trash2 />删除</button>
+            <button class="row plain" @click="removeSelected"><Trash2 />删除</button>
             <button class="ico" title="取消选择" @click="selected.clear()"><X /></button>
           </template>
           <template v-else>
             <h2 class="clip">{{ heading }}</h2><small>{{ closed ? recentlyClosed.length : filtered.length }} 项</small>
             <span class="spacer" />
-            <button v-if="!isHistory" class="row primary" @click="show('edit')"><Plus />添加书签</button>
+            <button v-if="!isHistory" class="row primary" @click="addBookmark"><Plus />添加书签</button>
           </template>
         </div>
         <p v-if="currentProfile?.private" class="muted">{{ isHistory ? '隐私空间不记录浏览历史。' : '隐私书签会在关闭窗口后清除。' }}</p>
@@ -157,7 +189,7 @@ async function confirm() {
           <section v-for="group in groups" :key="group.title" class="card">
             <h3 v-if="group.title">{{ group.title }}</h3>
             <div v-for="site in group.rows" :key="site.url" class="row entry" :class="{ checked: selected.has(site) }"
-              @contextmenu.prevent="more($event, site)">
+              @contextmenu.prevent.stop="more($event, site)">
               <input v-model="selected" :value="site" type="checkbox" :aria-label="`选择 ${site.title}`">
               <small v-if="isHistory">{{ timeOf(site.time) }}</small>
               <button class="row link" :title="site.url" @click="navigate(site.url, true, false)" @click.middle="navigate(site.url, true, false)">
@@ -174,21 +206,12 @@ async function confirm() {
       <template v-if="target">
         <button class="row" @click="navigate(target.url, true, false)"><ExternalLink />在新标签页中打开</button>
         <button class="row" @click="copy(target.url)"><Copy />复制网址</button>
-        <button v-if="!isHistory" class="row" @click="show('edit', target)"><Pencil />编辑书签</button>
-        <button class="row" @click="show('remove', target)"><Trash2 />{{ isHistory ? '从历史记录中移除' : '删除书签' }}</button>
+        <button class="row" @click="show('remove', target)"><Trash2 />从历史记录中移除</button>
       </template>
     </div>
     <dialog ref="modal">
       <form class="stack" @submit.prevent="confirm">
-        <template v-if="operation === 'edit'">
-          <h2>{{ target ? '编辑' : '添加' }}书签</h2>
-          <label>名称<input v-model="draft.title" class="field" maxlength="512" autofocus></label>
-          <label>网址<input v-model="draft.url" required class="field" placeholder="https://"></label>
-          <label>文件夹<input v-model="draft.folder" class="field" list="folders" maxlength="64">
-            <small>选择已有文件夹，或输入新名称创建文件夹</small></label>
-          <datalist id="folders"><option v-for="item in folders" :key="item" :value="item" /></datalist>
-        </template>
-        <template v-else-if="operation === 'clear'">
+        <template v-if="operation === 'clear'">
           <h2>清除历史记录？</h2>
           <label>清除范围<select v-model="allProfiles" class="field">
             <option :value="false">当前空间 · {{ profileName }}</option><option :value="true">所有空间</option>
@@ -196,16 +219,19 @@ async function confirm() {
           <span>将清除{{ allProfiles ? '所有空间' : '当前空间' }}的浏览记录和最近关闭的标签页，无法撤销。</span>
         </template>
         <template v-else>
-          <h2>删除 {{ target ? 1 : selected.size }} 条{{ isHistory ? '历史记录' : '书签' }}？</h2>
+          <h2>删除 {{ target ? 1 : selected.size }} 条历史记录？</h2>
           <span v-if="target" class="clip">{{ target.title }}</span>
         </template>
         <span v-if="error" class="failure" role="alert">{{ error }}</span>
         <div class="row">
           <span class="spacer" /><button class="plain" type="button" @click="modal?.close()">取消</button>
-          <button class="primary">{{ operation === 'edit' ? '保存' : operation === 'clear' ? '确认清除' : '删除' }}</button>
+          <button class="primary">{{ operation === 'clear' ? '确认清除' : '删除' }}</button>
         </div>
       </form>
     </dialog>
+    <BookmarkMenu v-if="bookmarkMenu" :key="`${bookmarkMenu.target.kind}:${bookmarkMenu.x}:${bookmarkMenu.y}`"
+      :target="bookmarkMenu.target" :x="bookmarkMenu.x" :y="bookmarkMenu.y" :align="bookmarkMenu.align"
+      :show-manager="false" @close="bookmarkMenu = null" />
   </div>
 </template>
 

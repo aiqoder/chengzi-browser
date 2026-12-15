@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { useIntervalFn, useResizeObserver } from '@vueuse/core'
 import { ArrowUp, ChevronDown, Globe2, Pencil, Plus, Search, Sparkles } from 'lucide-vue-next'
 import { siBilibili, siGithub, siNotion, siYoutube, siZhihu, siWikipedia, siDouban, siBaidu } from 'simple-icons'
 import { act, engine, engines, manage, model, navigate, profile, saved, state } from '@/stores/browser'
@@ -45,69 +45,95 @@ function submit() {
 function enter(e: KeyboardEvent) {
   if (!e.isComposing && !e.shiftKey) { e.preventDefault(); submit() }
 }
+// 窗口或侧栏变化时按内容原始尺寸等比缩小，让首页内容始终完整且居中。
+const root = ref<HTMLElement>()
+const welcome = ref<HTMLElement>()
+const frame = ref<{ width: number; height: number; scale: number }>()
+const stageStyle = computed(() => {
+  const value = frame.value
+  return value && {
+    width: `${value.width * value.scale}px`,
+    height: `${value.height * value.scale}px`,
+    transform: `scale(${value.scale})`
+  }
+})
+function fit() {
+  const box = root.value
+  const content = welcome.value
+  if (!box || !content) return
+  const width = content.offsetWidth
+  const height = content.offsetHeight
+  if (!width || !height || !box.clientWidth || !box.clientHeight) return
+  const scale = Math.floor(Math.min(1, box.clientWidth / width, box.clientHeight / height) * 1000) / 1000 || 1
+  frame.value = { width, height, scale }
+}
+useResizeObserver([root, welcome], fit)
+onMounted(fit)
 </script>
 
 <template>
-  <section class="home">
-    <div class="welcome">
-      <img class="scene" :src="orchard" alt="橙子浏览器" draggable="false">
-      <h1>{{ greeting }}，想探索什么？</h1>
-      <form class="launch" @submit.prevent="submit">
-        <textarea ref="field" v-model="text" rows="2" maxlength="12000" spellcheck="false"
-          :placeholder="ai ? '问问橙子，例如「今天有哪些热点新闻？」' : '搜索网页或输入网址…'"
-          @keydown.enter="enter" />
-        <div class="row">
-          <div class="modes">
-            <button type="button" :class="{ selected: !ai }" @click="mode(false)"><Search />网页搜索</button>
-            <button type="button" :class="{ selected: ai }" @click="mode(true)"><Sparkles />问 AI</button>
+  <section ref="root" class="home">
+    <div class="stage" :style="stageStyle">
+      <div ref="welcome" class="welcome">
+        <img class="scene" :src="orchard" alt="橙子浏览器" draggable="false">
+        <h1>{{ greeting }}，想探索什么？</h1>
+        <form class="launch" @submit.prevent="submit">
+          <textarea ref="field" v-model="text" rows="2" maxlength="12000" spellcheck="false"
+            :placeholder="ai ? '问问橙子，例如「今天有哪些热点新闻？」' : '搜索网页或输入网址…'"
+            @keydown.enter="enter" />
+          <div class="row">
+            <div class="modes">
+              <button type="button" :class="{ selected: !ai }" @click="mode(false)"><Search />网页搜索</button>
+              <button type="button" :class="{ selected: ai }" @click="mode(true)"><Sparkles />问 AI</button>
+            </div>
+            <span class="spacer" />
+            <button v-if="ai" type="button" class="subtle" @click="manage('settings', 'model')">
+              <span class="clip">{{ model?.model ?? '配置模型' }}</span><ChevronDown />
+            </button>
+            <label class="engine" title="地址栏搜索与助手的联网检索共用这个搜索引擎">
+              <Globe2 />{{ engine }}<ChevronDown />
+              <select v-model="engine" aria-label="搜索引擎">
+                <option v-for="(_, key) in engines" :key="key">{{ key }}</option>
+              </select>
+            </label>
+            <button class="send" :title="ai ? '询问橙子' : '前往'"><ArrowUp /></button>
           </div>
-          <span class="spacer" />
-          <button v-if="ai" type="button" class="subtle" @click="manage('settings', 'model')">
-            <span class="clip">{{ model?.model ?? '配置模型' }}</span><ChevronDown />
+        </form>
+        <div class="quick">
+          <button v-for="(site, index) in sites" :key="site.url" :title="site.url + ' · 右键编辑'"
+            @click="navigate(site.url)" @contextmenu.prevent="editLink(index)">
+            <span class="tile">
+              <svg v-if="site.icon" viewBox="0 0 24 24" :fill="site.host === 'bilibili.com' ? '#fb7299' : '#' + site.icon.hex">
+                <path :d="site.icon.path" />
+              </svg>
+              <b v-else>{{ site.title[0].toUpperCase() }}</b>
+            </span>
+            <span class="clip">{{ site.title }}</span>
           </button>
-          <label class="engine" title="地址栏搜索与助手的联网检索共用这个搜索引擎">
-            <Globe2 />{{ engine }}<ChevronDown />
-            <select v-model="engine" aria-label="搜索引擎">
-              <option v-for="(_, key) in engines" :key="key">{{ key }}</option>
-            </select>
-          </label>
-          <button class="send" :title="ai ? '询问橙子' : '前往'"><ArrowUp /></button>
+          <button v-if="sites.length < 8" @click="editLink(-1)"><span class="tile add"><Plus /></span>添加</button>
         </div>
-      </form>
-      <div class="quick">
-        <button v-for="(site, index) in sites" :key="site.url" :title="site.url + ' · 右键编辑'"
-          @click="navigate(site.url)" @contextmenu.prevent="editLink(index)">
-          <span class="tile">
-            <svg v-if="site.icon" viewBox="0 0 24 24" :fill="site.host === 'bilibili.com' ? '#fb7299' : '#' + site.icon.hex">
-              <path :d="site.icon.path" />
-            </svg>
-            <b v-else>{{ site.title[0].toUpperCase() }}</b>
-          </span>
-          <span class="clip">{{ site.title }}</span>
-        </button>
-        <button v-if="sites.length < 8" @click="editLink(-1)"><span class="tile add"><Plus /></span>添加</button>
-      </div>
-      <div class="resume">
-        <section v-if="state.closed?.length">
-          <strong>最近关闭</strong>
-          <UiButton v-for="tab in state.closed.slice(0, 3)" :key="tab.id" block size="small" quaternary
-            :title="tab.url" @click="act({ type:'restore-tab', id:tab.id })">
-            <span class="clip">{{ tab.title }}</span>
-          </UiButton>
-        </section>
-        <section>
-          <strong>当前环境</strong>
-          <UiButton block quaternary size="small" title="模型设置" @click="manage('settings', 'model')">
-            <span class="clip">{{ model?.model ?? '配置模型' }}</span>
-          </UiButton>
-          <small>{{ state.tabs.length }} 个标签 · {{ state.profiles.length }} 个空间</small>
-        </section>
-        <section v-if="recent.length">
-          <strong>继续对话</strong>
-          <UiButton v-for="chat in recent" :key="chat.id" block size="small" quaternary @click="emit('resume', chat.id)">
-            <span class="clip">{{ chat.turns[0].prompt }}</span>
-          </UiButton>
-        </section>
+        <div class="resume">
+          <section v-if="state.closed?.length">
+            <strong>最近关闭</strong>
+            <UiButton v-for="tab in state.closed.slice(0, 3)" :key="tab.id" block size="small" quaternary
+              :title="tab.url" @click="act({ type:'restore-tab', id:tab.id })">
+              <span class="clip">{{ tab.title }}</span>
+            </UiButton>
+          </section>
+          <section>
+            <strong>当前环境</strong>
+            <UiButton block quaternary size="small" title="模型设置" @click="manage('settings', 'model')">
+              <span class="clip">{{ model?.model ?? '配置模型' }}</span>
+            </UiButton>
+            <small>{{ state.tabs.length }} 个标签 · {{ state.profiles.length }} 个空间</small>
+          </section>
+          <section v-if="recent.length">
+            <strong>继续对话</strong>
+            <UiButton v-for="chat in recent" :key="chat.id" block size="small" quaternary @click="emit('resume', chat.id)">
+              <span class="clip">{{ chat.turns[0].prompt }}</span>
+            </UiButton>
+          </section>
+        </div>
       </div>
     </div>
     <button class="custom" title="自定义快捷网站" @click="editLink(-2)"><Pencil />自定义</button>
@@ -117,7 +143,8 @@ function enter(e: KeyboardEvent) {
 <style scoped>
 .home { position:absolute; inset:0; display:grid; justify-items:center; align-items:safe center; overflow:auto; container-type:inline-size;
   background:radial-gradient(ellipse at 50% 38%,var(--glow),transparent 65%),var(--canvas) }
-.welcome { width:min(664px,88%); padding:32px 0 max(66px,10vh); text-align:center; animation:rise .32s ease-out }
+.stage { transform-origin:top left }
+.welcome { width:min(664px,88cqw); padding:32px 0 max(66px,10vh); text-align:center; animation:rise .32s ease-out }
 .scene { width:min(400px,82%); max-height:19vh; display:block; margin:auto; object-fit:contain }
 h1 { font-size:clamp(23px,4.6cqw,30px); font-weight:650; letter-spacing:1px; margin:17px 0 29px }
 .launch { border:1px solid var(--edge); background:var(--paper); border-radius:23px; padding:18px 16px 14px 18px; box-shadow:var(--shadow); transition:.2s }

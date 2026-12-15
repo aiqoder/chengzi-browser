@@ -11,7 +11,6 @@ const confirmation = ref<{ item: Profile; deleting: boolean }>()
 const busy = ref(false)
 const field = ref<HTMLInputElement>()
 const source = computed(() => state.value.tabs.find(t => t.id === copyTab.value))
-const count = (id: string) => state.value.tabs.filter(t => t.profile === id).length
 
 function edit(item?: Profile, ephemeral = false) {
   const color = profileColors[state.value.profiles.length % profileColors.length]
@@ -36,10 +35,10 @@ async function save() {
 }
 async function open(id: string) {
   if (await act(copyTab.value ? { type: 'copy-to-profile', tab: copyTab.value, profile: id } :
-    { type: 'open', profile: id })) dialog.value = ''
+    { type: 'switch-profile', id })) dialog.value = ''
 }
 function confirm(item: Profile, deleting: boolean) {
-  if (deleting && count(item.id)) return toast('请先关闭该空间的标签')
+  if (deleting && item.hasPages) return toast('请先关闭该空间的标签')
   confirmation.value = { item, deleting }
 }
 async function clean() {
@@ -75,7 +74,7 @@ async function clean() {
   </form>
   <section v-else-if="confirmation" class="stack">
     <strong>{{ confirmation.deleting ? '删除空间' : '清除网站数据' }}「{{ confirmation.item.name }}」？</strong>
-    <div v-if="confirmation.deleting">此空间的登录状态、历史、书签、笔记和对话将被删除，无法恢复。已下载的文件不受影响。</div>
+    <div v-if="confirmation.deleting">此空间的登录状态、历史、书签、笔记、对话和定时任务将被删除，无法恢复。已下载的文件不受影响。</div>
     <div v-else>该空间所有网站需要重新登录。已打开的页面会重新加载，未保存的输入将丢失。其他空间不受影响。</div>
     <div class="row">
       <span class="spacer" />
@@ -85,7 +84,7 @@ async function clean() {
   </section>
   <template v-else>
     <p v-if="copyTab" class="muted">选择另一空间打开「{{ source?.title }}」，保留原标签。普通空间会记录该网址。</p>
-    <p v-else class="muted">选择空间打开新标签。登录状态、历史、书签和对话按空间隔离，模型设置共用。</p>
+    <p v-else class="muted">切换空间后会回到上次浏览的标签。各空间的标签、登录状态、历史和对话相互独立。</p>
     <div v-for="item in state.profiles" :key="item.id" class="row space">
       <button class="row identity" :disabled="source?.profile === item.id" @click="open(item.id)">
         <span class="avatar" :style="{ '--tone': item.color }">{{ Array.from(item.name)[0] }}</span>
@@ -94,7 +93,7 @@ async function clean() {
             <span class="clip" :title="item.name">{{ item.name }}</span>
             <Shield v-if="item.private" /><Check v-if="profile === item.id" class="checked" />
           </span>
-          <small>{{ item.private ? '隐私 · ' : '' }}{{ count(item.id) }} 个标签</small>
+          <small>{{ item.taskId ? 'AI 临时空间 · ' : item.private ? '隐私 · ' : '' }}{{ item.tabCount }} 个标签</small>
         </span>
         <ArrowUpRight v-if="copyTab && source?.profile !== item.id" />
       </button>

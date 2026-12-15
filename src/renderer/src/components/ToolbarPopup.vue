@@ -11,6 +11,7 @@ import {
 } from '@/stores/browser'
 import DownloadsPanel from './DownloadsPanel.vue'
 import QuickSites from './QuickSites.vue'
+import UiCombobox from './ui/UiCombobox.vue'
 
 const props = defineProps<{ kind: Popup }>()
 const emit = defineEmits<{ find: []; create: [] }>()
@@ -138,9 +139,8 @@ onUnmounted(() => clearTimeout(hover))
         <strong>{{ justAdded ? '已添加书签' : '编辑书签' }}</strong>
         <small v-if="currentProfile?.private">隐私书签会在关闭窗口后清除。</small>
         <label>名称<input v-model="name" maxlength="512" class="field"></label>
-        <label>文件夹<select v-model="folder" class="field">
-          <option v-for="item in folders" :key="item">{{ item }}</option>
-        </select></label>
+        <label>文件夹<UiCombobox v-model="folder" :options="folders" :maxlength="64"
+          placeholder="选择或输入新文件夹" aria-label="文件夹" /></label>
         <div class="row">
           <button class="plain" type="button" @click="remove">移除</button><span class="spacer" />
           <button class="primary">完成</button>

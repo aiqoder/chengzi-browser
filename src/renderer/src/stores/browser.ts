@@ -5,7 +5,7 @@ import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../sh
 export const api = window.chengzi
 export const mac = api.platform === 'darwin'
 export const mod = mac ? '⌘' : 'Ctrl+'
-export const state = ref<BrowserState>({ tabs: [], profiles: [], active: '' })
+export const state = ref<BrowserState>({ tabs: [], profiles: [], active: '', autoCloseAI: true })
 export const active = computed(() => state.value.tabs.find(tab => tab.id === state.value.active))
 export const profile = computed(() => active.value?.profile)
 export const currentProfile = computed(() => state.value.profiles.find(p => p.id === profile.value))
@@ -107,14 +107,133 @@ function profileData<T extends { profile: string }>(key: string) {
 }
 export const history = profileData<Site>('visits')
 export const bookmarks = profileData<Site>('bookmarks')
+export const bookmarkFolders = profileData<{ name: string; profile: string }>('bookmark-folders')
 export const notes = profileData<{ text: string; time: number; profile: string }>('notes')
 export const myBookmarks = computed(() => bookmarks.value.filter(s => s.profile === profile.value))
 export const myHistory = computed(() => history.value.filter(s => s.profile === profile.value))
 export const barFolder = '书签栏'
+export const otherFolder = '其他书签'
 export const folderOf = (site: Site) => site.folder || barFolder
-export const folders = computed(() => [...new Set([barFolder, '其他书签', ...myBookmarks.value.map(folderOf)])])
+export const folders = computed(() => [...new Set([
+  barFolder, otherFolder,
+  ...bookmarkFolders.value.filter(f => f.profile === profile.value).map(f => f.name),
+  ...myBookmarks.value.map(folderOf)
+])])
+export const fixedFolders = new Set([barFolder, otherFolder])
 export const marked = computed(() => myBookmarks.value.find(s => s.url === active.value?.url))
 export const justAdded = ref(false)
+
+export interface BookmarkClip {
+  cut: boolean
+  rows: Site[]
+  /** 剪切/复制文件夹时记录来源文件夹。 */
+  folder?: string
+}
+export const bookmarkClip = ref<BookmarkClip | null>(null)
+
+export type BookmarkDialog =
+  | { kind: 'edit'; site?: Site; folder: string }
+  | { kind: 'new-folder' }
+  | { kind: 'rename-folder'; folder: string }
+  | { kind: 'remove-sites'; sites: Site[] }
+  | { kind: 'remove-folder'; folder: string }
+export const bookmarkDialog = ref<BookmarkDialog | null>(null)
+
+export function clipBookmarks(rows: Site[], cut = false, folder?: string) {
+  bookmarkClip.value = { cut, rows: [...rows], folder }
+  toast(cut ? '已剪切' : '已复制')
+}
+
+function snapshotSite(site: Site) {
+  return {
+    title: site.title, url: site.url, time: site.time, profile: site.profile,
+    ...(site.favicon ? { favicon: site.favicon } : {})
+  }
+}
+
+function dropFolderEntry(name: string) {
+  if (fixedFolders.has(name)) return
+  bookmarkFolders.value = bookmarkFolders.value.filter(f => !(f.profile === profile.value && f.name === name))
+}
+
+function uniqueFolderName(base: string) {
+  const taken = new Set(folders.value)
+  if (!taken.has(base)) return base
+  for (let i = 2; i < 1000; i++) {
+    const name = `${base} ${i}`
+    if (!taken.has(name)) return name
+  }
+  return `${base} 副本`
+}
+
+export function pasteBookmarks(target: string) {
+  const clip = bookmarkClip.value
+  const owner = profile.value
+  if (!clip || !owner) return false
+  const folder = target || barFolder
+  if (clip.folder) {
+    if (clip.cut) {
+      const source = clip.folder
+      if (source !== folder) {
+        for (const row of clip.rows) row.folder = folder
+        dropFolderEntry(source)
+      }
+      bookmarkClip.value = null
+      toast(source === folder ? '已移动到当前文件夹' : `已移动到「${folder}」`)
+      return true
+    }
+    const name = uniqueFolderName(clip.folder)
+    const rows = clip.rows.map(row => ({ ...snapshotSite(row), profile: owner, time: Date.now(), folder: name }))
+    if (!fixedFolders.has(name)) bookmarkFolders.value.push({ name, profile: owner })
+    bookmarks.value = [...rows, ...bookmarks.value]
+    toast(`已粘贴到「${name}」`)
+    return true
+  }
+  if (clip.cut) {
+    const removing = new Set(clip.rows)
+    bookmarks.value = bookmarks.value.filter(row => !removing.has(row))
+  }
+  const rows = clip.rows.map(row => ({ ...snapshotSite(row), profile: owner, time: Date.now(), folder }))
+  bookmarks.value = [...rows, ...bookmarks.value]
+  if (clip.cut) bookmarkClip.value = null
+  toast(clip.cut ? '已移动书签' : '已粘贴书签')
+  return true
+}
+
+export function removeBookmarks(rows: Site[]) {
+  const removing = new Set(rows)
+  bookmarks.value = bookmarks.value.filter(row => !removing.has(row))
+}
+
+export function createFolder(name: string): string | undefined {
+  const clean = name.trim()
+  if (!profile.value) return '请先打开一个标签页'
+  if (!clean) return '请输入文件夹名称'
+  if (clean.length > 64) return '文件夹名称不能超过 64 个字符'
+  if (folders.value.includes(clean)) return '同名文件夹已存在'
+  bookmarkFolders.value.push({ name: clean, profile: profile.value })
+  return undefined
+}
+
+export function renameFolder(from: string, to: string): string | undefined {
+  const clean = to.trim()
+  if (!profile.value) return '请先打开一个标签页'
+  if (fixedFolders.has(from)) return '内置文件夹不能重命名'
+  if (!clean) return '请输入文件夹名称'
+  if (clean === from) return undefined
+  if (clean.length > 64) return '文件夹名称不能超过 64 个字符'
+  if (folders.value.includes(clean)) return '同名文件夹已存在'
+  for (const row of myBookmarks.value) if (folderOf(row) === from) row.folder = clean
+  const entry = bookmarkFolders.value.find(f => f.profile === profile.value && f.name === from)
+  if (entry) entry.name = clean
+  return undefined
+}
+
+export function deleteFolder(name: string) {
+  if (!profile.value || fixedFolders.has(name)) return
+  removeBookmarks(myBookmarks.value.filter(row => folderOf(row) === name))
+  dropFolderEntry(name)
+}
 
 export async function act(action: BrowserAction) {
   try { await api.act(action); return true }
