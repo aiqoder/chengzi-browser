@@ -2,7 +2,9 @@
 
 [![橙子浏览器演示：新标签页与右侧 AI 助手](docs/img/image.png)](docs/img/1713fe13d4155e3c9d070f6d1836a672.mp4)
 
-支持 macOS、Windows、Linux。
+
+https://github.com/user-attachments/assets/192e1f49-1424-47c7-a849-a332f13bb4dc
+
 
 ## [下载安装包](https://github.com/aiqoder/chengzi-browser/releases/latest)
 
