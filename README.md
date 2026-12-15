@@ -1,7 +1,6 @@
 # 橙子AI浏览器
 
-[![橙子浏览器演示：新标签页与右侧 AI 助手](docs/img/image.png)](docs/img/1713fe13d4155e3c9d070f6d1836a672.mp4)
-
+<img width="1633" height="1020" alt="image" src="https://github.com/user-attachments/assets/811b0ecf-494f-44eb-a943-1be68533ca89" />
 
 https://github.com/user-attachments/assets/192e1f49-1424-47c7-a849-a332f13bb4dc
 
