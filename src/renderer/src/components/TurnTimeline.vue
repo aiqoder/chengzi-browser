@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ListChecks, LoaderCircle } from 'lucide-vue-next'
 import type { TimelineStep, TodoItem } from '../../../shared/types'
 import CheckIcon from './icons/CheckIcon.vue'
 import CheckSquareIcon from './icons/CheckSquareIcon.vue'
@@ -25,6 +26,16 @@ const emit = defineEmits<{
 const completed = computed(() => props.plan?.filter(item => item.status === 'completed').length ?? 0)
 const tasks = computed(() => new Set(props.steps.filter(step => step.task).map(step => step.title)))
 const failed = computed(() => props.steps.filter(step => step.status === 'failed').length)
+const expanded = computed(() => props.collapsed === false)
+const agents = computed(() => props.steps.filter(step => step.task).length)
+const summary = computed(() => {
+  const live = props.steps.find(step => step.status === 'running')
+  if (live) return live.title
+  const active = props.plan?.find(item => item.status === 'in_progress')
+  if (props.running) return active?.text || '正在生成回答…'
+  if (props.plan && completed.value < props.plan.length) return '计划未完成'
+  return '执行过程'
+})
 const groups = computed(() => {
   const byParent = new Map<string, TimelineStep[]>()
   for (const step of props.steps) {
@@ -37,7 +48,7 @@ const groups = computed(() => {
 
 // Share a clock across parallel tasks, and stop it for collapsed or historical turns.
 const now = ref(Date.now())
-watch(() => props.running && !props.collapsed && props.steps.some(step => step.status === 'running'),
+watch(() => props.running && expanded.value && props.steps.some(step => step.status === 'running'),
   (active, _, onCleanup) => {
     if (!active || typeof window === 'undefined') return
     now.value = Date.now()
@@ -48,7 +59,17 @@ watch(() => props.running && !props.collapsed && props.steps.some(step => step.s
 
 <template>
   <div v-if="plan?.length || steps.length" class="turn-process">
-    <section v-if="plan?.length" class="plan">
+    <UiButton block quaternary size="tiny" class="process-head overview" :aria-expanded="expanded"
+      :title="summary" @click="emit('update:collapsed', expanded)">
+      <LoaderCircle v-if="running" class="spin" /><ListChecks v-else />
+      <span class="clip label">{{ summary }}</span>
+      <span v-if="plan?.length" class="count">计划 {{ completed }}/{{ plan.length }}</span>
+      <span v-if="agents" class="count">{{ agents }} 子 Agent</span>
+      <span v-if="steps.length" class="count">{{ steps.length }} 步</span>
+      <span v-if="failed" class="failed">{{ failed }} 失败</span>
+      <ChevronDownIcon class="chevron" width="10" height="10" />
+    </UiButton>
+    <section v-if="expanded && plan?.length" class="plan">
       <UiButton
         block quaternary size="tiny" class="process-head" :aria-expanded="!planCollapsed"
         @click="emit('update:planCollapsed', !planCollapsed)"
@@ -66,29 +87,18 @@ watch(() => props.running && !props.collapsed && props.steps.some(step => step.s
           </span>
           <span class="todo-text">{{ item.text }}</span>
           <span v-if="item.status === 'in_progress'" class="hint">{{ running ? '进行中' : '未完成' }}</span>
-          <span v-else-if="tasks.has(item.text)" class="hint">已交给子 agent</span>
+          <span v-else-if="tasks.has(item.text)" class="hint">已交给子 Agent</span>
         </li>
       </ol>
     </section>
 
-    <section v-if="steps.length" class="timeline">
-      <UiButton
-        block quaternary size="tiny" class="process-head" :aria-expanded="!collapsed"
-        @click="emit('update:collapsed', !collapsed)"
-      >
-        执行过程
-        <span class="count">{{ steps.length }} 步</span>
-        <span v-if="failed" class="failed">{{ failed }} 步失败</span>
-        <ChevronDownIcon class="chevron" width="10" height="10" />
-      </UiButton>
-      <ol v-if="!collapsed" class="events">
-        <TimelineRow
-          v-for="step in groups.get('')" :key="step.id" :step="step" :groups="groups"
-          :running="running" :now="step.status === 'running' ? now : 0"
-          @toggle="emit('toggle', $event)" @retry="emit('retry')"
-        />
-      </ol>
-    </section>
+    <ol v-if="expanded && steps.length" class="events">
+      <TimelineRow
+        v-for="step in groups.get('')" :key="step.id" :step="step" :groups="groups"
+        :running="running" :now="step.status === 'running' ? now : 0"
+        @toggle="emit('toggle', $event)" @retry="emit('retry')"
+      />
+    </ol>
   </div>
 </template>
 
@@ -175,7 +185,14 @@ watch(() => props.running && !props.collapsed && props.steps.some(step => step.s
 .live .todo-text { font-weight: 600; color: var(--fg) }
 .hint { flex: none; font-size: 9.5px; line-height: 17px }
 .failed { font-size: 9.5px; color: var(--bad) }
-.timeline .chevron { margin-left: auto }
+.overview .label { flex: 1; text-align: left }
+.overview > svg { flex: none; width: 14px; height: 14px; color: var(--dim) }
+.overview .spin { color: var(--highlight) }
+.overview .count { flex: none }
+@container (width < 370px) {
+  .turn-process .overview { gap: 4px }
+  .overview .count { font-size: 9px }
+}
 @media (prefers-reduced-motion: reduce) {
   .turn-process :deep(*), .live .mark::after { animation: none !important; transition: none !important }
 }

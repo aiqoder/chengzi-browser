@@ -4515,19 +4515,19 @@
                     <div class="design-decision__q">多个会话 / 定时任务同时操作，怎么不打架</div>
                     <div class="design-decision__a">
                       四道闸门，缺一条就会出现静默错误：<br />
-                      ① <b>一标签一会话</b> + <code>--pin-tab</code>（绑定的页没了就硬失败）<br />
+                      ① <b>一标签一会话</b> + 绑定硬失败（绑定的页没了就硬失败）<br />
                       ② <b>会话内写命令串行</b>（实测：并发两条 <code>open</code> 都报成功但只一条生效）<br />
                       ③ <b>淘汰不碰别人在用的标签</b>（现有按创建时间淘汰会踢掉在用的页）<br />
                       ④ <b>域名/全局锁 + TTL</b>（定时任务与前台不抢同一账号）<br />
-                      实测发现：绑定冲突后 agent-browser 会<b>静默新建标签并返回成功</b>——
+                      实测发现：绑定冲突后若实现错误，会<b>静默新建标签并返回成功</b>——
                       模型以为在操作用户的页面，实际在另一个页上。这比报错危险得多。
                     </div>
                   </div>
                   <div class="design-decision">
                     <div class="design-decision__q">同一个网站要同时登两个账号，怎么做到</div>
                     <div class="design-decision__a">
-                      <b>先纠正一个错误认知：</b>Agent 会话的 <code>--session</code> 只管标签绑定与命令归属，
-                      <b>不隔离 cookie</b>。所有标签共用一个 <code>persist:everycode-browser</code> 分区，
+                      <b>先纠正一个错误认知：</b>Agent 会话只管标签绑定与命令归属，
+                      <b>不隔离 cookie</b>。同一 profile 下标签共用分区，
                       所以会话 b 打开同一站点会看到会话 a 的登录态。<br />
                       <b>方案：账号空间（profile）= Electron 的 <code>persist:</code> 分区。</b><br />
                       <code>partition: `persist:czprofile-${'{'}profileId{'}'}`</code> —— 每个空间一套独立的
@@ -4854,7 +4854,7 @@ getSupportedThinkingLevels(model)
                     <div>
                       <div class="design-mile__title">打包与隐私收尾</div>
                       <div class="design-mile__desc">
-                        electron-builder 三平台；agent-browser 二进制裁包（或自研 CDP 客户端）；一键清除数据。
+                        electron-builder 三平台；自研 CDP / browser-agent；一键清除数据。
                       </div>
                     </div>
                   </li>

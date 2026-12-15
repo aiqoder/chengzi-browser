@@ -31,7 +31,7 @@ export function forget(chat: Chat) {
   clearTimeout(timers.get(chat.id))
   timers.delete(chat.id)
   chats.value = chats.value.filter(item => item.id !== chat.id)
-  if (!chat.profile.startsWith('private_')) void api.deleteSession(chat.id).catch(error => toast(cleanError(error)))
+  void api.deleteSession(chat.id).catch(error => toast(cleanError(error)))
 }
 window.addEventListener('pagehide', () => {
   for (const chat of chats.value) if (timers.has(chat.id)) flush(chat)

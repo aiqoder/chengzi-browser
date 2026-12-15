@@ -26,12 +26,21 @@ test('bash 里的删除命令会被拒绝', () => {
     'bash -c "rm -rf dist"',
     'echo $(rm -rf tmp)'
   ]) {
-    assert.ok(shellRemoves(command), command)
+    assert.ok(shellRemoves(command, false), command)
   }
 })
 
 test('普通命令不会被当成删除', () => {
   for (const command of ['ls src', 'npm test', 'git status', 'find . -name "*.ts"', 'echo hello', 'echo hello # rm -rf /', 'cat package.json']) {
-    assert.equal(shellRemoves(command), null, command)
+    assert.equal(shellRemoves(command, false), null, command)
+  }
+})
+
+test('Windows 命令遵守同样的删除限制', () => {
+  for (const command of ['DEL a.txt', 'echo # & rd /s /q dist', 'cmd.exe /c "erase a"', 'powershell -Command "Remove-Item a"', '@del a', 'git.exe clean -fd']) {
+    assert.ok(shellRemoves(command, true), command)
+  }
+  for (const command of ['npm run dev', 'dir C:\\work', 'echo hi', 'node -e "console.log(1)"']) {
+    assert.equal(shellRemoves(command, true), null, command)
   }
 })

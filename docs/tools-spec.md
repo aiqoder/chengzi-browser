@@ -91,7 +91,7 @@ text(`package: ${JSON.parse(pkg).name}, TODO ${hits.length} 处`)
 | 11 | `shell_session_list` | `shellSessionList` | 列终端/后台任务/SSH | 🟢 只读 |
 | 12 | `shell_file` | `shellFile` | SFTP 上传下载 | 🟠 网络+文件 |
 | 13 | `webfetch` | `webFetch` | 抓网页转 Markdown | 🟠 网络 |
-| 14 | `agent_browser_codemode` | `browser` | 浏览器全量操作（CDP 驱动，46 个命令） | 🟠 网络+UI |
+| 14 | `browser_codemode` | `browser` | 浏览器全量操作（CDP 驱动，46 个命令） | 🟠 网络+UI |
 
 > **命名**：沙箱里用短名（`bash` 而非 `shell_exec`），减少模型输出 token。
 > 原工具的完整语义（参数、返回、错误）保持不变，见 §4。

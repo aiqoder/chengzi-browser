@@ -41,7 +41,9 @@ test('rm 只整棵删除依赖库，bash 不能代替 rm', async () => {
     assert.deepEqual(await workspaces.remove('node_modules', ctx), { ok: true, path: 'node_modules', kind: 'directory' })
     assert.deepEqual(await workspaces.remove('app-venv', ctx), { ok: true, path: 'app-venv', kind: 'directory' })
     await assert.rejects(workspaces.shell('rm -rf src', ctx), /请用 rm 工具/)
-    assert.deepEqual(await workspaces.shell('printf hi', ctx), { ok: true, stdout: 'hi', stderr: '' })
+    const win = process.platform === 'win32'
+    assert.deepEqual(await workspaces.shell(win ? 'echo hi' : 'printf hi', ctx),
+      { ok: true, stdout: win ? 'hi\r\n' : 'hi', stderr: '' })
   } finally {
     rmSync(data, { recursive: true, force: true })
     rmSync(project, { recursive: true, force: true })

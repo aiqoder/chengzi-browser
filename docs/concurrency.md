@@ -1,6 +1,6 @@
 # 橙子browser · 并发与冲突控制
 
-> 状态：已实测（agent-browser + CDP，macOS 26.6.2 / Chrome 158）
+> 状态：已实测（自研 browser-agent + Electron CDP，macOS 26.6.2）
 > 适用范围：多 Agent 会话、多窗口、定时任务同时操作浏览器
 > 相关：`docs/agent-stack.md`（Agent 底座）、`docs/codemode-spec.md`（工具层）
 
@@ -12,7 +12,7 @@
 
 | 闸门 | 作用 | 不加会怎样 |
 |---|---|---|
-| ① 标签独占（`--pin-tab` + 一标签一会话） | 两个会话不碰同一页 | 一个会话的导航把另一个的页面顶掉 |
+| ① 标签独占（一标签一会话 + 绑定硬失败） | 两个会话不碰同一页 | 一个会话的导航把另一个的页面顶掉 |
 | ② 会话内串行队列 | 同一会话的命令不并发 | 两条命令都报成功，只有一条生效（**丢失更新**） |
 | ③ 标签归属与淘汰保护 | 别的会话不会把你在用的标签挤掉 | 跑到一半标签被淘汰，报 `tab_gone` |
 | ④ 资源锁（全局单例 / 域名锁） | 定时任务、多窗口共享同一浏览器时排队 | 多任务同时抢同一账号、同一表单 |
@@ -32,8 +32,8 @@
 │  └─ 定时任务 ─ 会话 4 (Agent) ── sandbox ── browser() ──┤     │
 │                                                        ↓     │
 │                              ┌──────────────────────────┐    │
-│                              │ agent-browser CLI 进程池 │    │
-│                              │  --session 决定隔离域     │    │
+│                              │ browser-agent（进程内）   │    │
+│                              │  sessionId 决定隔离域     │    │
 │                              └──────────────────────────┘    │
 │                                        ↓ CDP                 │
 │                              ┌──────────────────────────┐    │
@@ -54,87 +54,72 @@
 
 ---
 
-## 2. 实测：agent-browser 的隔离语义
+## 2. 实测：会话隔离语义
 
-> 测试环境：独立 Chrome `--remote-debugging-port=19334`，`agent-browser` 通过 `--cdp` 连接。
+> 测试环境：应用内 `browser-agent` 通过 Electron CDP 操作标签。
 
-### 2.1 `--session` 是有效的**操作**隔离域（但不隔离 cookie）
+### 2.1 Agent 会话是有效的**操作**隔离域（但不隔离 cookie）
 
 > ⚠️ **更正（早期版本写错了）**：下文曾写「每个 session 有自己的 cookie 域」——**这是错的**。
-> `--session` 只是给外部 CLI 一个**操作句柄**，用于标签绑定与命令归属，
-> **它不创建 cookie 容器**。所有标签共用同一个 `persist:everycode-browser` 分区，
-> 所以 `--session b` 打开同一站点会看到 `--session a` 的登录态。
+> Agent 会话只是**操作句柄**，用于标签绑定与命令归属，
+> **它不创建 cookie 容器**。同一 profile 下所有标签共用分区，
+> 所以会话 B 打开同一站点会看到会话 A 的登录态。
 > 真正的账号隔离靠 **profile 分区**，见 `docs/profile-partition.md`。
 
-```bash
-agent-browser --cdp 19334 --session a open https://example.com
-agent-browser --cdp 19334 --session b open https://example.org
+两个会话分别 `open` 不同网址：
+
+```
+会话 A → https://example.com/
+会话 B → https://example.org/
 ```
 
 结果：**标签绑定各自独立，互不干扰**
 
-```
-a url: https://example.com/
-b url: https://example.org/
-```
-
 **但**：如果两者都打开同一站点，它们共享 cookie（同一分区）。要分开登录，必须用不同 profile。
 
-每个 session 有自己的标签绑定与 `@ref` 编号。这是并发的**第一道闸门**。
+每个会话有自己的标签绑定与 `@ref` 编号。这是并发的**第一道闸门**。
 
 > **注意**：session **不隔离 cookie**。账号隔离是 profile 的职责，
 > 两个正交概念：session = 操作域，profile = 登录身份。详见 `docs/profile-partition.md`。
 
-### 2.2 绑定冲突：`tab_locked` 会报错，但**随后静默降级**
+### 2.2 绑定冲突：报错之后绝不能静默降级
 
-两个 session 绑同一标签：
+两个会话绑同一标签：会话 A 成功，会话 B 应收到 `tab_locked`（或等价拒绝）。
 
-```bash
-agent-browser --cdp 19334 --session a tab <targetId>   # ✓
-agent-browser --cdp 19334 --session b tab <targetId>   # ✗ tab_locked: tab ... is pinned by session 'a'
+若实现错误，B 在绑定失败后仍继续 `open`，可能出现：
+
 ```
-
-报错是对的。**但接着执行 `open` 时**：
-
-```bash
-# 两个 session 并发导航同一标签
 A: 840ms ✓ Example Domain
 B: 814ms ✓ Example Domain     ← B 明明绑定失败了，却报成功
 ```
 
-查最终状态才发现真相：
+最终状态可能是：
 
 ```
-t1 5AF3808BD4 active=true  https://example.com/?from=A   ← A 的目标
-t2 B937FCF5D1 active=false https://example.com/          ← B 偷偷新建的
-t3 42C2A0CF1E active=false https://example.org/?from=B   ← B 实际落在这里
+t1 active=true  https://example.com/?from=A   ← A 的目标
+t2 active=false https://example.com/          ← B 偷偷新建的
+t3 active=false https://example.org/?from=B   ← B 实际落在这里
 ```
 
 **B 绑定失败后自动新建了一个标签，然后在新标签上执行，并返回成功。**
 模型以为自己在操作用户看的那个页面，实际在另一个标签上操作。
 
-> 这就是为什么 §0 说「最危险的是报成功但没做」。**必须用 `--pin-tab` 让绑定失败变成硬失败**：
+> 这就是为什么 §0 说「最危险的是报成功但没做」。**绑定失败必须是硬失败**：不新建标签、不落到别的标签、不返回成功。
 
-```bash
-agent-browser --session s4 --pin-tab get url
-# → ✗ CDP error (Target.createTarget): Not supported   ← 硬失败，不会偷偷新建
+### 2.3 一标签一会话 + 绑定硬失败 = 完全隔离（已验证）
+
+每个会话建自己的标签后并发导航：
+
+```
+x: 1014ms ok=true ✓
+y: 1014ms ok=true ✓
+z: 1022ms ok=true ✓
+总耗时: 1023 ms        ← 并行生效，不是串行
 ```
 
-### 2.3 `--pin-tab` + 一标签一会话 = 完全隔离（已验证）
+校验互不干扰：
 
-```bash
-# 每个会话建自己的标签
-for s in x y z; do
-  agent-browser --cdp 19334 --session $s tab new "https://example.com/?s=$s"
-done
-
-# 并发导航，各自 --pin-tab
-x: 1014ms ok=true ✓ Example Domain
-y: 1014ms ok=true ✓ Example Domain
-z: 1022ms ok=true ✓ Example Domain
-总耗时: 1023 ms        ← 并行生效，不是串行
-
-# 校验互不干扰
+```
 x → https://example.org/?final=x
 y → https://example.org/?final=y
 z → https://example.org/?final=z
@@ -144,11 +129,11 @@ z → https://example.org/?final=z
 
 ### 2.4 会话内并发写：**会丢失更新**
 
-同一 session 并发两条 `open`：
+同一会话并发两条 `open`：
 
-```bash
-A: ok=true ✓ Example Domain     # 开 https://example.com/?A
-B: ok=true ✓ Example Domain     # 开 https://example.net/?B
+```
+A: ok=true ✓     # 开 https://example.com/?A
+B: ok=true ✓     # 开 https://example.net/?B
 最终: https://example.net/?B     ← 只有 B 生效，A 被覆盖
 ```
 
@@ -160,12 +145,7 @@ B: ok=true ✓ Example Domain     # 开 https://example.net/?B
 
 ### 2.5 只读并发是安全的
 
-```bash
-# 同 session 并发 4 条只读
-1..4: ok=true https://example.org/?final=x   # 全部正确，7ms
-```
-
-只读命令（`get`/`snapshot`/`read`/`screenshot`）可以并发，不必串行。
+同会话并发 4 条只读（`get` / `snapshot` / `read` / `screenshot`）全部正确、耗时接近单条，可以并发，不必串行。
 
 ---
 
@@ -367,16 +347,16 @@ agent.abort()   // 只能中断本会话
 ```
 
 **不能**：
-- 全局 `kill` 掉 agent-browser 进程（会影响别的会话）
-- 关闭共享的 CDP 连接
+- 全局中断所有会话的浏览器操作
+- 关闭共享的 CDP / debugger 连接
 
 现有 `abort` 路径：
 
 ```
-agent.abort() → signal → sandbox.execute({ signal }) → browser() 的 signal → CLI 子进程 kill
+agent.abort() → signal → sandbox.execute({ signal }) → browser() 的 signal → 取消本会话进行中的操作
 ```
 
-要保证 `CLI 子进程 kill` 只杀**本会话那次调用拉起的进程**，不能按名字杀。
+要保证取消只影响**本会话**，不能按全局名字或共享连接一刀切。
 
 ### 5.2 中断后要释放锁
 
@@ -415,7 +395,7 @@ src/main/agent/
     ├── tools/browser_codemode.ts    # 注入 sessionId、queue、lockManager
     └── lib/browser/
         ├── commands.ts              # 读写命令分类（READONLY_COMMANDS）
-        └── tab-binding.ts           # §3.1 一标签一所有者 + --pin-tab
+        └── tab-binding.ts           # §3.1 一标签一所有者 + 绑定硬失败
 
 src/main/browser/
 ├── index.ts                     # evictOldest 改 lastUsedAt + 归属保护（§3.3）
@@ -430,10 +410,9 @@ src/main/scheduler/
 1. **一个标签在任一时刻最多属于一个会话**
 2. **同一会话的写命令严格串行**
 3. **淘汰标签时，不淘汰被其他会话持有的**
-4. **`--pin-tab` 永远开启**（禁止静默回退到别的标签）
-5. **`--session` 由应用注入，模型不能改**（已有，见 codemode-spec §3.6）
+4. **绑定失败必须硬失败**（禁止静默回退到别的标签或偷偷新建）
+5. **会话绑定由应用注入，模型不能改**（已有，见 codemode-spec §3.6）
 6. **中断只影响本会话，且必定释放锁**
-7. **绑定失败必须硬失败**，不许自动新建标签顶替
 
 ---
 
@@ -457,6 +436,6 @@ src/main/scheduler/
 | 项 | 现状 | 建议 |
 |---|---|---|
 | **同一标签的"协作"** | 两个会话都想操作同一页时只能排队或接管 | M4 提供用户选择，M5 再考虑细粒度共享（只读共享 + 写独占） |
-| **CDP 连接数上限** | 每个 session 一个 CLI 进程，几十个会话时进程数与内存压力未知 | M2 压测；必要时改常驻 daemon 复用 |
+| **CDP / debugger 压力** | 多会话同时 attach 同一窗口多标签时的内存与事件压力未知 | M2 压测；必要时限制并发 attach 数 |
 | **跨应用实例** | 两个橙子browser 实例用同一 `userData` 会抢 CDP 端口 | 已有 `--remote-debugging-port=0` 随机端口缓解；仍建议单实例锁 |
 | **标签上限** | 8 在多会话下偏小 | 提到 16，并按会话配额（每会话最多 4） |

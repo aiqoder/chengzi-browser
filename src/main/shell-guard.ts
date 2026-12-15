@@ -7,7 +7,9 @@ export const dependencyDirs = [
 
 const dependencySet = new Set<string>(dependencyDirs)
 const removers = new Set(['rm', 'rmdir', 'unlink'])
-const shells = new Set(['bash', 'sh', 'zsh', 'dash', 'eval', 'exec'])
+const windowsRemovers = new Set(['del', 'erase', 'rd', 'remove-item', 'ri'])
+const windowsShells = new Set(['cmd', 'powershell', 'pwsh'])
+const shells = new Set(['bash', 'sh', 'zsh', 'dash', 'eval', 'exec', ...windowsShells])
 
 export function dependencyDir(name: string) {
   return dependencySet.has(name.normalize('NFKC').toLowerCase())
@@ -18,19 +20,19 @@ export const dependencyHint = 'node_modules、bower_components、jspm_packages�
 const removalRefusal = `删除请用 rm 工具，不要在 bash 里执行。rm 可以删除文件；整个文件夹只有依赖库目录能删（${dependencyHint}）。`
 
 /** bash 命令里只要会出现删除，就拒绝，让模型改走 rm 工具。 */
-export function shellRemoves(command: string): string | null {
-  return scan(command, 0) ? removalRefusal : null
+export function shellRemoves(command: string, windows = process.platform === 'win32'): string | null {
+  return scan(command, 0, windows) ? removalRefusal : null
 }
 
 function baseName(word: string) {
   const cut = Math.max(word.lastIndexOf('/'), word.lastIndexOf('\\'))
-  return (cut >= 0 ? word.slice(cut + 1) : word).toLowerCase()
+  return (cut >= 0 ? word.slice(cut + 1) : word).toLowerCase().replace(/\.exe$/, '')
 }
 
-function scan(command: string, depth: number): boolean {
+function scan(command: string, depth: number, windows: boolean): boolean {
   if (depth > 4) return true
-  for (const words of commandWords(command)) {
-    if (words.some(word => removers.has(baseName(word)))) return true
+  for (const words of commandWords(command, windows)) {
+    if (words.some(word => removers.has(baseName(word)) || (windows && windowsRemovers.has(baseName(word))))) return true
     let index = 0
     while (index < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index])) index++
     const bin = baseName(words[index] ?? '')
@@ -39,14 +41,14 @@ function scan(command: string, depth: number): boolean {
     if (bin === 'git' && rest.includes('clean')) return true
     if (shells.has(bin)) {
       for (const arg of rest) {
-        if (!arg.startsWith('-') && scan(arg, depth + 1)) return true
+        if (!arg.startsWith('-') && scan(arg, depth + 1, windowsShells.has(bin))) return true
       }
     }
   }
   return false
 }
 
-function commandWords(source: string) {
+function commandWords(source: string, windows: boolean) {
   const commands: string[][] = []
   const walk = (text: string) => {
     let words: string[] = []
@@ -69,7 +71,8 @@ function commandWords(source: string) {
         else current += ch
         continue
       }
-      if (ch === '\\') {
+      if (windows && ch === '^' && !quote && text[i + 1]) { current += text[++i]; continue }
+      if (!windows && ch === '\\') {
         if (text[i + 1] === '\n') { i++; continue }
         if (text[i + 1]) current += text[++i]
         continue
@@ -83,7 +86,7 @@ function commandWords(source: string) {
         } else current += ch
         continue
       }
-      if (ch === "'") { quote = "'"; continue }
+      if (!windows && ch === "'") { quote = "'"; continue }
       if (ch === '"') { quote = '"'; continue }
       if (ch === '`') {
         const end = text.indexOf('`', i + 1)
@@ -98,7 +101,9 @@ function commandWords(source: string) {
         i = end
         continue
       }
-      if (ch === '#' && !current) {
+      if (windows && (ch === '(' || ch === ')')) { pushCommand(); continue }
+      if (windows && ch === '@' && !current) continue
+      if (!windows && ch === '#' && !current) {
         const newline = text.indexOf('\n', i)
         if (newline < 0) break
         i = newline

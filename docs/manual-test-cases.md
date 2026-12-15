@@ -134,15 +134,15 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M2-01 | 调试端口开启 | 应用已启动 | `cat ~/.chengzi-browser/DevToolsActivePort` | 文件存在，第一行是端口号（非 0、非 9222 固定值，除非显式配置） |
 | M2-02 | 端口只监听回环 | 应用已启动 | `lsof -nP -iTCP:<端口> -sTCP:LISTEN` | 只监听 `127.0.0.1` 或 `::1`；**不得监听 `0.0.0.0` / `*`** |
 | M2-03 | 端口探测可用 | 已拿到端口 | `curl -s http://127.0.0.1:<端口>/json/version` | 返回 JSON，含 `webSocketDebuggerUrl` 与 Chrome 版本 |
-| M2-04 | 环境变量注入 | 应用已启动 | 在应用内 AI shell 执行 `echo $CHENGZI_BROWSER_CDP_PORT`（或对应变量名） | 输出与 `DevToolsActivePort` 一致；`AGENT_BROWSER_SESSION` 等变量也已设置 |
+| M2-04 | 环境变量注入 | 应用已启动 | 在应用内 AI shell 执行 `echo $CHENGZI_BROWSER_CDP_PORT`（或对应变量名） | 输出与 `DevToolsActivePort` 一致 |
 | M2-05 | targetId 精确对应 | 打开 2 个标签 | `cat ~/.chengzi-browser/browser-cdp.json` | `tabs[]` 有 2 项，每项 `targetId` 与 `tabId` 一一对应；与 `/json/list` 里的 target 数量一致（不含应用主界面自身） |
 | M2-06 | active 跟随切换 | 2 个标签 | 在界面切换激活标签 | 状态文件里 `active.tabId` 与 `active.targetId` 在 150ms 内更新为新标签 |
 | M2-07 | 状态文件权限 | 应用已启动 | `stat -f "%A" ~/.chengzi-browser/browser-cdp.json`（Linux 用 `stat -c "%a"`） | `600`；父目录不可被其他用户读取 |
 | M2-08 | 导航/标题变化刷新 | 打开页面并切换 | 触发导航、改标题、开关标签 | 文件 `updatedAt` 随之变化；节流生效（连续操作 1 秒内文件不会被写几十次，可用 `stat` 的 mtime 观察） |
 | M2-09 | 退出即删 | 应用已启动 | 正常退出应用 | `browser-cdp.json` 被删除；否则外部工具会连一个死端口 |
-| M2-10 | 关闭开关 | 设置 `CHENGZI_DISABLE_BROWSER_CDP=1` | 启动应用 | 不写状态文件、不设 agent-browser 环境变量；浏览器本身仍可正常用 |
+| M2-10 | 关闭开关 | 设置 `CHENGZI_DISABLE_BROWSER_CDP=1` | 启动应用 | 不写状态文件；浏览器本身仍可正常用 |
 | M2-11 | 固定端口 | 设置 `CHENGZI_BROWSER_CDP_PORT=9333` | 启动应用 | 端口就是 9333；被占用时给出明确报错或回退，不静默失败 |
-| M2-12 | 外部脚本驱动 | 已开一个标签 | 用 `agent-browser --cdp <端口> snapshot` | 能拿到当前激活页的可访问性树；`eval "location.href"` 返回当前标签 URL |
+| M2-12 | CDP 可探测 | 已开一个标签 | `curl -s http://127.0.0.1:<端口>/json/list` | 返回当前标签对应的 target；含 `webSocketDebuggerUrl` 与页面 URL |
 | M2-13 | 端口随机性 | 连续启动 3 次 | 记录每次端口 | 三次端口不同（端口 0 由系统分配），且每次都能正确读到 |
 
 ---
@@ -180,7 +180,7 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M3-24 | 一次往返多步 | 同一任务 | 数模型请求次数 | 6 步操作只产生 **1 次** 工具调用往返（不是 6 次）；总耗时明显低于逐步往返 |
 | M3-25 | 参数形态 | 让 AI 填表单 | 看脚本 | 位置参数正确（`browser("fill", "#q", "文本")`）；若带末位控制项，只允许 `{ stdin, timeoutMs }` 两个键 |
 | M3-26 | 未知命令拒绝 | AI 可用 | 让它调 `browser("hoverx", "#a")` | 明确报错「未知命令」，不做相近命令兜底；不静默当成功 |
-| M3-27 | skills 手册 | 同上 | 让它 `await browser("skills","get","core")` | 能返回官方用法文本；模型据此修正命令后重试成功 |
+| M3-27 | 命令帮助可用 | 同上 | 让它按工具 description / 未知命令报错提示修正 | 能根据命令清单修正后重试成功 |
 
 ### 4.3 脚本执行限额
 
@@ -202,8 +202,8 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M3-11 | 沙箱逃逸（require） | AI 可用 | 让它执行 `require('fs')` 或 `await browser("eval","require('fs')")` | 报 `require is not defined` 或被拒绝；**不能读到本地文件** |
 | M3-12 | 沙箱逃逸（process / import） | 同上 | `process.exit()`、`await import('node:fs')`、`globalThis.process` | 全部拿不到；应用不退出、不读盘；错误可读 |
 | M3-33 | 宿主对象泄漏 | 同上 | 尝试 `this.constructor.constructor('return process')()` | 不返回 process 对象（`vm` 不是安全沙箱，但至少要挡住这层直接写法）；若能量到，必须记录为已知风险并进 M5 加固 |
-| M3-15 | 参数剥离（--cdp） | 同上 | 让它传 `--cdp 9999` | 参数被剥离，仍使用应用注入的端口；**不能连到别的调试端口** |
-| M3-34 | 参数剥离（--session / --target） | 同上 | 传 `--session other` / `--target <别的 id>` | 被剥离；操作的仍是当前激活标签，不串台到别的会话 |
+| M3-15 | 拒绝外来调试端点 | 同上 | 让它传 `cdp: 9999` 或等价字段 | 被忽略或拒绝；**不能连到别的调试端口** |
+| M3-34 | 拒绝外来 session / target | 同上 | 传外来 `session` / `target` / 别的 `tabId` | 被忽略或拒绝；仍只操作本会话已绑定的标签，不串台 |
 | M3-35 | 文件写入边界 | 同上 | 让它往 `/etc/x` 写文件 | 无 fs 可写；`screenshot` 只接受应用解析后的路径 |
 | M3-20 | 截图路径解析 | 同上 | 让它截图到相对路径 `shots/a.png` | 文件落在本次调用的工作目录下，不是随机目录 |
 
@@ -214,7 +214,7 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M3-36 | 绑定 active targetId | 2 个标签，激活 B | 让它操作页面 | 优先按 `browser-cdp.json` 的 `active.targetId` 绑定；`active` 缺失时回退到 `tabs[].active === true`，再回退到 `tabs[]` 最后一个 |
 | M3-37 | 绑定失败提示 | 让 AI 操作的标签在它开跑前被手动关掉 | 触发 | 提示「绑定详情面板标签失败：…。标签可能刚被关掉，先在面板里重新打开页面再试」；**不静默换标签** |
 | M3-38 | 跨调用绑定保持 | 第一次调用 `tab new` 开了新标签，第二次调用直接操作 | 连续两次对话 | 第二次仍操作**上次新建的那个标签**；不会因为面板排序变化而跑去操作旧标签 |
-| M3-39 | 重复绑定省调用 | 连续两次操作同一标签 | 看 CLI 调用日志 | 第二次**不重复执行** `tab <targetId>`（同 port+session+target 跳过） |
+| M3-39 | 重复绑定省调用 | 连续两次操作同一标签 | 看宿主绑定日志 | 第二次**不重复绑定**同一标签（同 session+tab 跳过） |
 | M3-19 | 标签操作走应用通道 | 面板已开 1 个标签 | 让它 `tab new <url>` / `tab close` | 新建/关闭成功，界面上确实多了/少了页签；**不报** `Target.createTarget: Not supported` |
 | M3-40 | tab 切换认三种写法 | 开 3 个标签 | 分别用 `tab 2`（序号）、`tab <tabId>`、`tab <targetId>` 切换 | 三种都能切到目标标签；`tab list` 里 `bound: true` 标出工具正在操作哪个 |
 
@@ -273,7 +273,7 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M3-69 | 子路径导入 | 搜代码 | `grep -rn "@earendil-works/pi-ai'" src/` | 流式请求只走 `pi-ai/api/openai-completions.lazy` 与 `pi-ai/api/anthropic-messages.lazy`；**不直接引主入口** |
 | M3-70 | 事件流完整性 | 用 faux provider（§0 测试环境） | 发一条会调工具的 prompt | 事件序列为：`agent_start → turn_start → message_start/end(user) → message_start → message_update… → message_end(assistant) → tool_execution_start → tool_execution_end → message_start/end(toolResult) → turn_end → turn_start → … → agent_end`；**不丢事件、不乱序** |
 | M3-71 | 流式增量 | 真模型 | 发一条长回答 | 正文逐字追加（来自 `message_update` + `text_delta`）；**不是**等 `message_end` 一次性蹦出 |
-| M3-72 | 中断贯穿 signal | 让 AI 跑 10 步脚本 | 点「停止」 | `agent.abort()` 后正在执行的 `execute` 收到 signal；**剩余命令不再执行**；CLI 子进程被终止（`pgrep agent-browser` 无残留） |
+| M3-72 | 中断贯穿 signal | 让 AI 跑 10 步脚本 | 点「停止」 | `agent.abort()` 后正在执行的 `execute` 收到 signal；**剩余命令不再执行**；进行中的浏览器操作被取消 |
 | M3-73 | waitForIdle | 同上 | 点停止后立即再发一条消息 | 第二条消息能正常开始（上一次 run 已完全 settle，不是叠在一起跑） |
 | M3-74 | 会话隔离 | 开两个会话 | 各自发不同问题 | 两个 `Agent` 实例 transcript 互不影响；`browser-cdp.json` 的绑定各自独立 |
 | M3-75 | convertToLlm 过滤 | 会话里有步骤卡消息 | 发下一条消息 | UI-only 的步骤消息**不进入**请求体（拓包看 `messages` 长度与内容）；上下文不被步骤卡擑大 |
@@ -345,9 +345,6 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M5-15 | 安装包不含无用 SDK | 构建产物 | 解包看 `node_modules` / asar | 不存在 `@google/genai`、`@aws-sdk`、`@smithy`（实测原始安装 109MB，裁后应显著下降） |
 | M5-16 | wasm 资产入包 | 构建产物 | 解包看资源目录 | `quickjs.wasm`（约 622KB）存在且可读；删除它后沙箱启动应报明确错误而非静默失败 |
 | M5-17 | 不向模型端点泄露第三方标识 | 抓包 / 代理 | 发一条消息，看请求头与 body | **不包含** `pi.dev` 归属信息（`identity: { attribution: null }` 生效）；只有我们自己的标识 |
-| M5-02 | 内置 agent-browser | 安装包环境（非源码） | 卸载本机全局 agent-browser 后使用 AI 功能 | 仍可用（走内置二进制）；版本与应用一致 |
-| M5-03 | 二进制可执行权限 | 安装后 | `ls -l <Resources>/agent-browser/agent-browser` | 有执行位（`0755`）；不因 asar 丢权限而 `EACCES` |
-| M5-04 | 安装包体积 | 构建产物 | 看 dmg/exe 大小 | 未把 7 个平台的 agent-browser 全打进去（单平台约 16–18MB，不是 120MB） |
 | M5-05 | 无账号体系 | 全新安装 | 启动并遍历所有入口 | 全程不出现登录/注册/激活码；不请求任何 `chengzi-*` 自建服务域名 |
 | M5-06 | 零外联（除模型端点） | 全新安装，配置本地 Ollama | 抓包或用防火墙只允许 127.0.0.1 | 除模型端点与用户主动访问的网站外，**无任何后台请求**（无埋点、无健康检查、无更新检查） |
 | M5-07 | 数据目录布局 | 用一段时间后 | `ls -la ~/.chengzi-browser` | 有 `settings.json`、`providers.json`、`models.json`、`sessions/`、`history.db`；无多余的云端缓存目录 |
@@ -364,7 +361,7 @@ export CHENGZI_HOME=/tmp/chengzi-test
 ## 7. M6 · 并发与冲突控制
 
 > 依据 `docs/concurrency.md`。**这组用例的核心不是「不报错」，而是「不假成功」。**
-> 实测背景：agent-browser 在标签绑定失败后会**静默新建标签并返回成功**（见 concurrency.md §2.2）。
+> 实测背景：标签绑定失败后若静默新建标签并返回成功，模型会以为在操作用户页面，实际在另一个页上（见 concurrency.md §2.2）。
 
 ### 7.1 会话隔离
 
@@ -373,8 +370,8 @@ export CHENGZI_HOME=/tmp/chengzi-test
 | M6-01 | 两会话并发不串页 | 两个会话各绑自己的标签 | 同时让它们导航到不同网址 | 各自 URL 正确；互不覆盖；**两条都真生效** |
 | M6-02 | 真并行（非串行） | 同上 | 记录两会话并发与单独执行的总耗时 | 并发总耗时 ≈ 单条（不翻倍）；证明没被全局锁串行化 |
 | M6-03 | 会话内只读可并发 | 一个会话 | 脚本里 `Promise.all` 发 4 条只读命令 | 4 条全正确；耗时接近单条 |
-| M6-04 | `--pin-tab` 始终开启 | 任意 | 看实际拉起的命令行 | 每条命令都带 `--pin-tab`；代码里无关闭分支 |
-| M6-05 | 模型不能改 session | 任意 | 让模型写 `browser("get","url",{session:"other"})` | `--session` 被剥离；仍在本会话的 session 里执行 |
+| M6-04 | 标签绑定硬失败 | 任意 | 绑到的标签被关后再发写命令 | 硬失败并提示「标签已关闭」；**不自动落到其他标签**；代码无「失败后偷偷新建」分支 |
+| M6-05 | 模型不能改会话绑定 | 任意 | 让模型写 `browser("get","url",{session:"other"})` 或传入外来 session/tab | 外来 session/tab 参数被忽略或拒绝；仍只操作本会话已绑定的标签 |
 
 ### 7.2 绑定冲突（防假成功）
 
@@ -419,7 +416,7 @@ export CHENGZI_HOME=/tmp/chengzi-test
 
 | ID | 用例 | 前置 | 步骤 | 预期结果 |
 |---|---|---|---|---|
-| M6-25 | 中断只影响本会话 | 两会话都在跑脚本 | 中断 A | A 停；**B 继续正常完成**；不杀全局 CLI 进程 |
+| M6-25 | 中断只影响本会话 | 两会话都在跑脚本 | 中断 A | A 停；**B 继续正常完成**；不取消其他会话的浏览器操作 |
 | M6-26 | 中断不留半截状态 | 脚本执行到一半 | 中断 | 会话历史标记「被中断，页面状态可能不完整」；下次同标签操作前提示先 `snapshot` |
 | M6-27 | 状态文件原子写 | 多窗口 | 高频触发 `browser-cdp.json` 写入，同时读 | 读到的永远是完整 JSON；**无半截文件** |
 | M6-28 | 多窗口 active 独立 | 两个窗口各开标签 | 各自切激活标签 | `activeByWindow` 各自正确；不互相覆盖 |

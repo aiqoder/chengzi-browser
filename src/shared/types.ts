@@ -119,6 +119,16 @@ export type ChatEvent =
   | { id: string; type: 'proposal'; action: Proposal }
   | { id: string; type: 'end' }
 
+export interface BackgroundTask {
+  id: string
+  command: string
+  cwd: string
+  started: number
+  status: 'running' | 'done' | 'failed' | 'stopped'
+  exitCode?: number | null
+}
+export interface BackgroundOutput extends BackgroundTask { output: string; truncated: boolean }
+
 export interface TaskSpec {
   title: string
   prompt: string
@@ -168,6 +178,11 @@ export interface Bridge {
   changeSchedule(profile: string, change: TaskChange): Promise<void>
   onSchedulesChanged(callback: (profile: string) => void): () => void
   onScheduledChat(callback: (chat: Chat) => void): () => void
+  backgroundTasks(profile: string, sessionId: string): Promise<BackgroundTask[]>
+  backgroundOutput(profile: string, sessionId: string, id: string): Promise<BackgroundOutput>
+  stopBackground(profile: string, sessionId: string, id: string): Promise<void>
+  dismissBackground(profile: string, sessionId: string, id: string): Promise<void>
+  onBackgroundChanged(callback: (sessionId: string) => void): () => void
   sessions(): Promise<Chat[]>
   saveSession(chat: Chat): Promise<void>
   deleteSession(id: string): Promise<void>

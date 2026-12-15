@@ -441,9 +441,8 @@ src/main/agent/
 ├── provider.ts                    # Provider 配置 → createProvider（§6）
 ├── events.ts                      # AgentEvent → IPC 载荷
 ├── permission.ts                  # beforeToolCall 粗筛
+├── browser-agent.ts               # 浏览器命令（Electron CDP）
+├── browser-cdp.ts                 # debugger.attach
 └── tool/builtin/
-    ├── tools/browser_codemode.ts  # AgentTool，内部起 CodemodeSandbox
-    └── lib/browser/
-        ├── commands.ts            # 命令白名单 + 参数校验 + 细粒度权限
-        └── exec.ts                # CLI 调用、输出截断
+    └── tools/browser_codemode.ts  # AgentTool（若走 code mode 沙箱）
 ```

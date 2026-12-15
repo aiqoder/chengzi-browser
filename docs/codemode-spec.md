@@ -25,7 +25,7 @@
 | 会话 | 一个会话一个 `Agent` 实例 + 一个 `CodemodeSandbox` + 一个**独占标签** + 一个**串行队列** |
 
 > 并发与冲突控制（多会话 / 多窗口 / 定时任务）单独成文：**`docs/concurrency.md`**。
-> 核心四条：① 一标签一会话 + `--pin-tab` ② 会话内写命令串行 ③ 淘汰不碰别人在用的标签 ④ 资源锁 + TTL。
+> 核心四条：① 一标签一会话 + 绑定硬失败 ② 会话内写命令串行 ③ 淘汰不碰别人在用的标签 ④ 资源锁 + TTL。
 
 ```ts
 // src/main/agent/tool/builtin/tools/browser_codemode.ts
@@ -70,7 +70,7 @@ export const browserCodemodeTool: AgentTool = {
 
 ## 1. 为什么是 code mode（写进代码注释的决策记录）
 
-| | 细粒度工具（agent-browser MCP 原样） | code mode |
+| | 细粒度工具（每条浏览器命令一个 tool） | code mode |
 |---|---|---|
 | 工具数 | 29 个 | **1 个** |
 | schema 成本 | 约 2.2 万 token（每次请求都付） | **约 230 token** |
@@ -103,7 +103,7 @@ executionMode: 'sequential'
 
 | 名称 | 签名 | 说明 |
 |---|---|---|
-| `browser` | `(...args) => Promise<{ok, data, error, ms}>` | 执行一条 agent-browser 命令；**失败抛错中断脚本** |
+| `browser` | `(...args) => Promise<{ok, data, error, ms}>` | 执行一条浏览器命令；**失败抛错中断脚本** |
 | `emit` | `(value) => void` | 输出结论，可多次调用，全部按顺序回显 |
 | `sleep` | `(ms) => Promise<void>` | 上限 10000ms，超出按 10000 处理 |
 | `console` | `log/info/warn/error` | 进日志，`[warn]`/`[error]` 带前缀；不直接返回给模型 |
@@ -172,27 +172,27 @@ await browser("bash", "cmd", { timeoutMs: 20000 })          // 覆盖单步超�
 ### 3.3 导航
 `open`、`goto`、`back`、`forward`、`reload`、`wait`（`--text` / `--load networkidle` / 毫秒数）
 
-### 3.4 标签（**不走 CLI，交给应用**）
+### 3.4 标签（**由应用宿主处理**）
 `tab list | tab new <url> | tab close [序号|tabId] | tab <序号|tabId>`
 
-> Electron 的 CDP **不支持 `Target.createTarget` / `Target.closeTarget`**。
-> 一旦放给 CLI 的 `tab new` 就会报 `Not supported`。所以在 `browser()` 里拦截 `tab` 首词，
-> 转调应用自己的 `createBrowserTabFromTool` / `closeBrowserTabFromTool` / `listBrowserTabsFromTool`。
+> 标签的创建 / 关闭 / 列举走应用自己的 Browser API（`WebContentsView`），
+> 不依赖外部 CDP 的 `Target.createTarget` / `Target.closeTarget`。
+> `browser()` 里拦截 `tab` 首词，转调宿主的建签 / 关签 / 列签实现。
 
 ### 3.5 其它
 `close`、`screenshot <绝对路径>`
 
-### 3.6 必须剥离的参数（安全边界）
+### 3.6 必须拒绝的越权参数（安全边界）
 
-模型常会自作主张加这些全局参数，**一律剥离，不许覆盖**：
+模型常会自作主张指定别的会话、标签或调试端点，**一律忽略或拒绝**：
 
-| 参数 | 为什么 |
+| 参数 / 字段 | 为什么 |
 |---|---|
-| `--cdp <port>` | 必须用应用注入的端口，否则模型可能连到别的调试端口 |
-| `--session <name>` | 必须用应用注入的 session |
-| `--target <id>` | 必须用「用户正在看的那个标签」 |
+| `cdp` / 调试端口 | 只能操作本应用内的标签，不能连到别的调试端口 |
+| `session` | 只能用本 Agent 会话已绑定的隔离域 |
+| `target` / 外来 `tabId` | 只能操作本会话已绑定的标签（或用户明确要求的当前页） |
 
-剥离后如果命令仍可执行就执行，不可执行则报错说明。
+拒绝后如果命令仍可执行就执行，不可执行则报错说明。
 
 ---
 
@@ -223,26 +223,21 @@ await browser("bash", "cmd", { timeoutMs: 20000 })          // 覆盖单步超�
 | 用户说「帮我查一下 X」 | 新建专用标签 |
 | 定时任务 | 永远新建（或复用本任务自己的）后台标签 |
 
-拿到 `targetId` 后：
+拿到 `targetId` 后，由 `browser-agent` 在本会话内绑定该标签。
 
-```bash
-agent-browser --session <会话专属 session> --pin-tab tab <targetId>
-```
-
-**`--pin-tab` 必须始终开启**：绑定的标签没了就硬失败，不会静默落到别的标签上。
+**绑定必须硬失败**：绑定的标签没了就报错，不会静默落到别的标签或偷偷新建。
 
 ### 5.2 会话 ↔ 标签映射
 
 ```ts
 interface SessionBinding {
-  sessionId: string          // Agent 会话 id
-  cliSession: string         // agent-browser --session 值（每个会话唯一）
+  sessionId: string          // Agent 会话 id（每个会话唯一）
   tabId: string              // 应用内部标签 id
   targetId: string | null    // CDP targetId
 }
 ```
 
-一个会话一个 `cliSession`，存续期内**不换标签**。绑定失败时的提示必须是人话：
+一个会话存续期内**不换标签**。绑定失败时的提示必须是人话：
 
 > 这个标签正在被「查机票」会话使用。你可以：① 等它结束 ② 在新标签里操作 ③ 强制接管（会让那个会话失败）
 
@@ -257,13 +252,13 @@ return sessionQueue.run(() => runBrowserCommand(args))           // 写操作排
 
 ### 5.4 跨调用不丢绑定
 
-上一次调用 `tab new` 建出来的标签可能被其他会话/面板挤到后面，所以每次 `run()` 开头确认一次绑定（同 port+session+target 的重复绑定要跳过，省一次 CLI 调用）。
+上一次调用 `tab new` 建出来的标签可能被其他会话/面板挤到后面，所以每次 `run()` 开头确认一次绑定（同 session+tab 的重复绑定要跳过）。
 
 ---
 
 ## 6. 页面在后台时的降级（这一节是踩坑记录，别删）
 
-`WebContentsView` 没显示该标签时，视口是 **0×0**，真实鼠标事件会被丢弃。CLI 会**等 5 秒再默默返回成功** —— 结果就是「点了等于没点」，模型还以为成功了。
+`WebContentsView` 没显示该标签时，视口是 **0×0**，真实鼠标事件会被丢弃。若仍走真实输入路径，可能**空等后默默返回成功** —— 结果就是「点了等于没点」，模型还以为成功了。
 
 处理规则：
 
@@ -271,8 +266,8 @@ return sessionQueue.run(() => runBrowserCommand(args))           // 写操作排
 |---|---|---|
 | `click` / `dblclick` / `check` / `uncheck` / `select` | 改走 `eval` 脚本触发（`el.click()` / 设 `checked` + 派发 `input`/`change` / 设 `value` + 派发 `change`） | 「（页面在后台，改用脚本触发）」 |
 | `@ref` 形式的选择器 | 后台时 `@ref` 不被 DOM 认，先 `snapshot` 拿 `{role, name}` 再按角色+名称反查 | 同上 |
-| `screenshot` | 自动改 `--full` 整页截图（普通截图会卡满 30s 再报 `os error 35`） | 「（页面在后台，视口为 0，自动改整页截图）」 |
-| `screenshot` 报 `os error 35` | 无条件重试一次整页截图 | 「（普通截图失败，改整页截图重试）」 |
+| `screenshot` | 自动改整页截图（普通视口截图在 0×0 时会卡住或失败） | 「（页面在后台，视口为 0，自动改整页截图）」 |
+| `screenshot` 失败 | 无条件重试一次整页截图 | 「（普通截图失败，改整页截图重试）」 |
 | `eval` 取布局值 | **不可信**（`innerWidth` 为 0） | 提示里说明 |
 
 导航类命令（`open`/`goto`/`back`/`forward`/`reload`/`tab`）跑完要**清掉「是否隐藏」的缓存**，因为页面可能重新可见。
@@ -327,8 +322,8 @@ emit({ origin: s.data.origin, first: t.data })
 5. 后台页面降级说明（一节 6 的用户可读版）；
 6. 沙箱只有 `browser/emit/sleep/console`，**没有 require/process/fs**，读写文件用别的工具；
 7. 相对路径按工作目录解析，截图建议绝对路径；
-8. 不确定用法时先 `await browser("skills","get","core")` 读官方手册；
-9. **不要传 `--cdp` / `--session`**，应用已注入。
+8. 不确定用法时先对照工具 description / `browserHelp` 里的命令清单；
+9. **不要传 cdp / session / 外来 target**，宿主已绑定本会话标签。
 
 > 反面教材：把这些写成 3000 字的手册。小模型读不完，大模型浪费上下文。
 
@@ -348,7 +343,7 @@ emit({ origin: s.data.origin, first: t.data })
 | `this.constructor.constructor("return process")()` | 抛 `script: process is not defined` ✅ |
 | 死循环 `while(true){}` | `timeout: Execution timed out after 1000 ms`，实测 1002ms 硬断 ✅ |
 | 内存炸弹 | `script: out of memory`（`memoryLimitBytes` 生效） ✅ |
-| 不能连别的浏览器 | 剥离 `--cdp` / `--session` / `--target`（我们的参数白名单） |
+| 不能连别的浏览器 | 拒绝外来 `cdp` / `session` / `target`（宿主绑定本会话标签） |
 | 不能越权写文件 | 沙箱无 fs；`screenshot` 路径由应用解析 |
 
 ### 对照：`node:vm` 实测逃逸（为什么必须换）
@@ -410,25 +405,23 @@ beforeToolCall: async (ctx) => {
 - **进程隔离**：把脚本搬到 `utilityProcess`，用 `postMessage` 回调主进程执行 `browser()`，彻底挡住 `vm` 逃逸。代价是每步多一次 IPC。
 - **预热绑定**：应用启动时就把 `tab <targetId>` 绑好，省掉首次调用的 200ms。
 - **命令结果裁剪**：`snapshot` 动辄上万字符，可只回 `refs` 摘要 + 前 N 个节点，需要细节时让模型再 `get`。
-- **脚本模板**：常用流程（搜索并取前 N 条、填表提交、翻页抓列表）做成 `skills`，模型 `await browser("skills","get","search")` 直接套。
+- **脚本模板**：常用流程（搜索并取前 N 条、填表提交、翻页抓列表）做成 skills，模型按需加载。
 
 ---
 
 ## 12. 落地清单（M3 要写的文件）
 
 ```
-src/main/agent/tool/builtin/tools/browser_codemode.ts   # AgentTool 定义（pi-schema 参数）+ 绑定 targetId + 起 CodemodeSandbox
-src/main/agent/tool/builtin/lib/browser/commands.ts     # 命令白名单 + 参数校验 + 细粒度权限 + 后台降级
-src/main/agent/tool/builtin/lib/browser/exec.ts         # CLI 调用封装、参数归一化、输出截断
-src/main/agent/codemode-worker.ts                       # 一行：import '@earendil-works/pi-codemode/worker'
+src/main/browser-agent.ts          # 浏览器命令实现（Electron CDP / WebContents）
+src/main/browser-cdp.ts            # debugger.attach 与 CDP 会话
+src/main/agent.ts                  # AgentTool + 绑定标签 + 宿主调用
+src/main/codemode.ts               # 文件/媒体宿主；浏览器走 browser-agent
 ```
 
-**原样搬**：`exec.ts` 的 CLI 调用封装、参数归一化、输出截断，以及 `commands.ts` 的命令白名单、tab 拦截、后台降级逻辑。
-**必须重写**：
-1. 工具签名 —— `run(args, ctx)` → `execute(id, params, signal, onUpdate)`；参数从数组改成 `pi-schema` 的 `obj/str/opt`；
-2. 沙箱 —— `node:vm` → `CodemodeSandbox`（`globals` + `spread: true` 保住位置参数写法，见 §2.2）；
-3. `tabHost()` 里的 `create/close/list` 接到橙子browser 自己的 `TabManager`；
-4. 每步结果通过 `onUpdate` 推给 pi-agent，而不是只在最后拼一段字符串返回；
-5. `sleep` 要宿主侧实现（沙箱内无定时器）。
-**必须传下去**：`execute` 的 `signal` → `sandbox.execute(code, { signal })` → `browser()`。否则点「停止」后脚本还会跑完。
-**打包必须做**：`wasm: loadQuickJSWasm(WASM_PATH)` + `workerUrl`（否则打包后沙箱启动失败）；wasm 作为 extraResource 进安装包。
+**实现要点**：
+1. 工具签名用 `pi-schema` 的 `obj/str/opt`；浏览器操作为进程内 `browser-agent`，不拉外部 CLI；
+2. 沙箱若用 code mode：`node:vm` → `CodemodeSandbox`（`globals` + `spread: true`）；
+3. 标签的创建 / 关闭 / 列举接到应用自己的 `Browser` / `TabManager`；
+4. 每步结果通过 `onUpdate` 推给 pi-agent；
+5. `execute` 的 `signal` 必须传到浏览器操作路径。否则点「停止」后还会继续跑。
+**打包必须做**（若启用 pi-codemode）：`wasm: loadQuickJSWasm(WASM_PATH)` + `workerUrl`；wasm 作为 extraResource 进安装包。

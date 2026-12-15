@@ -136,7 +136,7 @@ test('子任务并行、独立上下文，父任务只得到最终摘要', { tim
   for (const transcript of transcripts.slice(0, 2)) {
     assert.doesNotMatch(transcript, /上轮回答|当前网页和问题|"name":"(?:task|plan)"/)
     assert.match(transcript, /"name":"read"/)
-    assert.doesNotMatch(transcript, /"name":"(?:write|edit|rm|bash|ffmpeg|codemode)"/)
+    assert.doesNotMatch(transcript, /"name":"(?:write|edit|rm|bash|background|ffmpeg|codemode)"/)
   }
   assert.match(transcripts[2], /摘要1/)
   assert.match(transcripts[2], /摘要2/)
@@ -151,6 +151,7 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
     captured.push(new Request(input, init))
     return Response.json({ error: { message: 'private-response-body' } }, { status: 401 })
   })
+  options.config.reasoning = true
   assert.deepEqual(thinkingLevels(options.config), ['off', 'minimal', 'low', 'medium', 'high'])
   assert.deepEqual(thinkingLevels({ ...options.config, reasoning: false }), ['off'])
   await assert.rejects(runAgent(options), error => !String(error).includes('private-response-body'))
@@ -162,10 +163,10 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
   assert.equal(captured[0].headers.get('authorization'), 'Bearer local')
   assert.equal(captured[1].headers.get('x-api-key'), options.key)
   const [openai, anthropic] = await Promise.all(captured.map(r => r.json()))
-  assert.equal(openai.enable_thinking, true)
-  assert.equal(openai.reasoning_effort, undefined)
+  assert.equal(openai.enable_thinking, undefined)
+  assert.equal(openai.reasoning_effort, 'medium')
   assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name),
-    ['read', 'find', 'grep', 'write', 'edit', 'rm', 'bash', 'ffmpeg', 'plan', 'task'])
+    ['read', 'find', 'grep', 'write', 'edit', 'rm', 'bash', 'background', 'ffmpeg', 'plan', 'task'])
   assert.equal(anthropic.thinking.display, 'omitted')
   assert.doesNotMatch(JSON.stringify(events), /private/)
 })
@@ -182,7 +183,7 @@ test('模型拒绝工具声明时仅重试一次普通问答', async t => {
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
   })
   await runAgent(options)
-  assert.deepEqual(toolCounts, [10, 0])
+  assert.deepEqual(toolCounts, [11, 0])
   assert.deepEqual(snapshot(), ['答案', 'usage'])
 })
 
@@ -220,4 +221,40 @@ test('默认允许把工作目录内的编辑交给文件工具', async () => {
   faux.setResponses([reply(call('edit', edit)), reply('已编辑')])
   await run()
   assert.deepEqual(calls, [['edit', edit]])
+})
+
+test('按分工并行推进计划，不误标其他待办', async () => {
+  const { events, faux, run } = fixture()
+  faux.setResponses([
+    reply(call('plan', { todos: [
+      { text: '甲', status: 'in_progress' }, { text: '乙', status: 'pending' }, { text: '丙', status: 'pending' }
+    ] })),
+    reply(['甲', '乙'].map(description => call('task', { description, prompt: description, tools: [] }))),
+    reply('甲结果'), reply('乙结果'), reply('汇总')
+  ])
+  await run()
+  const plans = events.flatMap(event => event.type === 'plan' ? [event.todos.map(item => item.status)] : [])
+  assert.deepEqual(plans, [['in_progress', 'pending', 'pending'], ['completed', 'completed', 'pending']])
+})
+
+test('子 Agent 只获得指定工具，浏览器收到只读子任务标识', async () => {
+  const { options, events, faux, run } = fixture()
+  let parentId: string | undefined
+  options.browser = {
+    async run(_args, _signal, parent) { parentId = parent; return '标题' },
+    async close() {}
+  }
+  let tools: string[] = []
+  faux.setResponses([
+    reply(call('task', { description: '读取标题', prompt: '获取标题', tools: ['browser'] })),
+    ctx => {
+      tools = ctx.messages.flatMap(m => m.role === 'system' ? m.toolsAdded?.map(tool => tool.name) ?? [] : [])
+      return reply(call('browser', { action: 'get', target: 'title' }))
+    },
+    reply('标题'), reply('汇总')
+  ])
+  await run()
+  assert.deepEqual(tools, ['browser'])
+  assert.ok(parentId)
+  assert.ok(events.some(e => e.type === 'timeline' && e.step.task && e.step.id === parentId))
 })

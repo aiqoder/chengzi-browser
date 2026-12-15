@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { BackgroundTasks, runShell } from './shell'
 import { app, dialog, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import {
@@ -104,6 +104,7 @@ function appendAudit(directory: string, record: object) {
 }
 
 export class Workspaces {
+  readonly background = new BackgroundTasks()
   private readonly files: WorkspaceFiles
   private readonly directory: string
   private readonly history: string
@@ -249,7 +250,7 @@ export class Workspaces {
     }
   }
 
-  async shell(command: string, ctx: Context) {
+  async shell(command: string, ctx: Context, backgroundProfile?: string) {
     ctx.signal.throwIfAborted()
     if (typeof command !== 'string' || !command.trim()) throw new Error('请提供 command')
     const refusal = shellRemoves(command)
@@ -258,7 +259,12 @@ export class Workspaces {
     try {
       const root = await this.files.root(ctx.root)
       if (ctx.policy?.fileRule(root, root, true) === 'deny') throw new Error('文件访问被 Write 规则拒绝')
-      const output = await runBash(command, root, ctx.signal)
+      if (backgroundProfile !== undefined) {
+        const task = await this.background.start({ profile: backgroundProfile, sessionId: ctx.sessionId }, command, root, ctx.signal)
+        ok = true
+        return task
+      }
+      const output = await runShell(command, root, ctx.signal)
       if (output.code !== 0) {
         const detail = (output.stderr || output.stdout || '命令失败').trim()
         throw new Error(`退出码 ${output.code}\n${detail}`.slice(0, 1200))
@@ -266,7 +272,7 @@ export class Workspaces {
       ok = true
       return { ok, stdout: output.stdout, stderr: output.stderr, ...(output.truncated && { truncated: true }) }
     } finally {
-      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: 'bash', path: command.slice(0, 200), ok })
+      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: backgroundProfile === undefined ? 'bash' : 'background', path: command.slice(0, 200), ok })
     }
   }
 
@@ -371,51 +377,4 @@ async function pythonVenv(dir: string) {
   if (!await file(join(dir, 'pyvenv.cfg'))) return false
   return await file(join(dir, 'bin', 'python')) || await file(join(dir, 'bin', 'python3'))
     || await file(join(dir, 'Scripts', 'python.exe'))
-}
-
-function shellEnvironment() {
-  const env: Record<string, string> = {}
-  const keep = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'LC_CTYPE', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'SYSTEMROOT', 'WINDIR']
-  for (const key of keep) {
-    const value = process.env[key]
-    if (value && !/(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PASSWD)/i.test(key)) env[key] = value
-  }
-  return env
-}
-
-function runBash(command: string, cwd: string, signal: AbortSignal) {
-  const cap = 16_000
-  return new Promise<{ code: number, stdout: string, stderr: string, truncated: boolean }>((resolve, reject) => {
-    const child = spawn('bash', ['--noprofile', '--norc', '-c', command], {
-      cwd, env: shellEnvironment(), detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
-    })
-    let stdout = ''
-    let stderr = ''
-    let truncated = false
-    const take = (current: string, chunk: string) => {
-      if (current.length >= cap) { truncated = true; return current }
-      const next = current + chunk
-      if (next.length > cap) { truncated = true; return next.slice(0, cap) }
-      return next
-    }
-    child.stdout.setEncoding('utf8')
-    child.stderr.setEncoding('utf8')
-    child.stdout.on('data', (chunk: string) => { stdout = take(stdout, chunk) })
-    child.stderr.on('data', (chunk: string) => { stderr = take(stderr, chunk) })
-    const kill = () => {
-      if (!child.pid) return
-      try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') }
-    }
-    signal.addEventListener('abort', kill, { once: true })
-    child.on('error', error => {
-      signal.removeEventListener('abort', kill)
-      const missing = (error as NodeJS.ErrnoException).code === 'ENOENT'
-      reject(new Error(missing ? '未找到 bash' : `无法执行命令：${error.message}`))
-    })
-    child.on('close', code => {
-      signal.removeEventListener('abort', kill)
-      if (signal.aborted) reject(new DOMException('已停止', 'AbortError'))
-      else resolve({ code: code ?? 1, stdout, stderr, truncated })
-    })
-  })
 }

@@ -10,6 +10,7 @@ import { active, api, cleanError, copy, engine, engines, manage, model, navigate
 import { chats, defaults, forget, persist, service } from '@/stores/conversations'
 import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
 import SchedulePanel from './SchedulePanel.vue'
+import BackgroundTasks from './composer/BackgroundTasks.vue'
 import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
@@ -278,7 +279,7 @@ onUnmounted(unsubscribe)
 function toggleStep(turn: Turn, id: string) {
   const step = turn.steps.find(s => s.id === id)
   if (!step || !chat.value) return
-  step.expanded = !(step.expanded ?? (step.task && step.status === 'running'))
+  step.expanded = !step.expanded
   persist(chat.value)
 }
 function collapse(turn: Turn, key: 'collapsed' | 'planCollapsed', value: boolean) {
@@ -419,8 +420,8 @@ async function send(value = draft.value, retry?: Turn) {
           <button class="primary" @click="execute(turn)">确认执行</button>
           <button class="plain" @click="turn.action = undefined; chat && persist(chat, true)">取消</button>
         </div>
-        <div v-if="pending.has(turn.id)" class="row muted"><LoaderCircle class="spin" />{{ turn.steps.find(s => s.status === 'running')?.title || progress[turn.id] || '处理中…' }}</div>
-        <div v-else class="row tools">
+        <div v-if="pending.has(turn.id) && !turn.steps.length && !turn.plan?.length" class="row muted"><LoaderCircle class="spin" />{{ progress[turn.id] || '处理中…' }}</div>
+        <div v-else-if="!pending.has(turn.id)" class="row tools">
           <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
           <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
           <button v-if="!readonly && !running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turn.prompt, turn)"><RefreshCw /></button>
@@ -431,6 +432,7 @@ async function send(value = draft.value, retry?: Turn) {
         </div>
       </article>
     </div>
+    <BackgroundTasks v-if="chat" :key="chat.id" :profile="chat.profile" :session-id="chat.id" :visible="section === 'chat'" />
     <footer v-if="readonly"><p class="muted">模型服务已变更，原会话只读。</p><button class="primary" @click="newChat">开始新对话</button></footer>
     <footer v-else @dragover.prevent @drop.capture="drop">
       <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>

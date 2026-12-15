@@ -79,7 +79,12 @@ async function start() {
   const assistant = new Assistant(directory, schedules)
   const sessions = new Sessions(directory)
   let resetting = false
+  let closing = false
   const { providers, workspaces } = assistant
+  const { background } = workspaces
+  background.changed = sessionId => {
+    if (!shell.isDestroyed() && !closing) shell.send('backgroundChanged', sessionId)
+  }
   const profile = (id: string) => {
     const item = browser.state().profiles.find(p => p.id === id)
     if (!item) throw new Error('账号空间不存在')
@@ -96,14 +101,20 @@ async function start() {
       settings: { workspace: null, thinking: 'off', contextWindow: config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
         maxOutput: config.maxOutput ?? DEFAULT_MAX_OUTPUT }
     }
-    await assistant.ask({
-      ...chat.settings, id: turn.id, sessionId: chat.id, profile: chat.profile, prompt: task.prompt,
-      skills: [], service: chat.service, history: []
-    }, browser, event => applyEvent(turn, event), task)
-    if (closing || resetting || !schedules.list(task.profile).some(item => item.id === task.id)) throw new Error('任务已取消')
-    profile(chat.profile)
-    chat.updated = Date.now()
-    sessions.save(chat)
+    try {
+      await assistant.ask({
+        ...chat.settings, id: turn.id, sessionId: chat.id, profile: chat.profile, prompt: task.prompt,
+        skills: [], service: chat.service, history: []
+      }, browser, event => applyEvent(turn, event), task)
+      if (closing || resetting || !schedules.list(task.profile).some(item => item.id === task.id)) throw new Error('任务已取消')
+      profile(chat.profile)
+      chat.updated = Date.now()
+      sessions.save(chat)
+    } catch (error) {
+      // No saved conversation remains from which to manage these commands.
+      await background.clear({ sessionId: chat.id })
+      throw error
+    }
     if (!shell.isDestroyed()) shell.send('scheduledChat', chat)
     return { chatId: chat.id, error: turn.error }
   }
@@ -113,6 +124,7 @@ async function start() {
     ipcMain.handle(name, (event, ...args) => {
       if (!trusted(event)) throw new Error('不允许的请求')
       if (resetting) throw new Error('正在清除数据')
+      if (closing && name === 'ask') throw new Error('应用正在退出')
       return fn(...args)
     })
   }
@@ -127,6 +139,7 @@ async function start() {
       assistant.stopProfile(action.id)
       schedules.removeProfile(action.id)
       for (const chat of sessions.list()) if (chat.profile === action.id) sessions.remove(chat.id)
+      await background.clear({ profile: action.id })
     }
   })
   handle('schedules', id => schedules.list(profile(id).id))
@@ -152,7 +165,7 @@ async function start() {
     schedules.stop()
     assistant.stop()
     try {
-      await browser.dispose()
+      await Promise.all([background.clear(), browser.dispose()])
       for (const p of browser.state().profiles) {
         if (p.private) continue
         const ses = session.fromPartition(partitionName(p.id))
@@ -183,11 +196,19 @@ async function start() {
   handle('skills', () => assistant.skills.list())
   handle('recent', () => ({ home: homedir(), paths: workspaces.recent() }))
   handle('workspace', (id, path) => workspaces.choose(win, path, !!profile(id).private))
+  const owner = (id: string, sessionId: string) => ({ profile: profile(id).id, sessionId })
+  handle('backgroundTasks', (id, sessionId) => background.list(owner(id, sessionId)))
+  handle('backgroundOutput', (id, sessionId, task) => background.read(owner(id, sessionId), task))
+  handle('stopBackground', async (id, sessionId, task) => { await background.stop(owner(id, sessionId), task) })
+  handle('dismissBackground', (id, sessionId, task) => background.dismiss(owner(id, sessionId), task))
   handle('sessions', () => sessions.list())
   handle('saveSession', chat => {
     if (!profile(chat.profile).private) sessions.save(chat)
   })
-  handle('deleteSession', id => sessions.remove(id))
+  handle('deleteSession', async id => {
+    sessions.remove(id)
+    await background.clear({ sessionId: id })
+  })
   handle('ollamaModels', async () => {
     const res = await fetch('http://127.0.0.1:11434/v1/models', {
       signal: AbortSignal.timeout(4000), redirect: 'error'
@@ -220,11 +241,14 @@ async function start() {
   shell.on('did-start-navigation', event => {
     if (event.isMainFrame) {
       assistant.stop()
+      // Private conversations cannot be restored after a renderer reload.
+      for (const space of browser.state().profiles) {
+        if (space.private) void background.clear({ profile: space.id }).catch(() => console.warn('隐私任务未完全清理'))
+      }
       browser.bounds(null)
     }
   })
   win.once('ready-to-show', () => win.show())
-  let closing = false
   let flushed = false
   win.on('close', event => {
     if (flushed) return
@@ -233,7 +257,8 @@ async function start() {
     closing = true
     schedules.stop()
     assistant.stop()
-    void browser.dispose().catch(() => console.warn('浏览数据未完全保存')).finally(() => {
+    void Promise.allSettled([background.clear(), browser.dispose()]).then(results => {
+      if (results.some(result => result.status === 'rejected')) console.warn('退出时部分资源未清理')
       flushed = true
       if (!win.isDestroyed()) win.close()
     })

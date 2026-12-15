@@ -27,19 +27,10 @@ new WebContentsView({
 
 `docs/concurrency.md` §2.1 原写「每个 session 有自己的标签绑定、**cookie 域**」——**这是错的**。
 
-`agent-browser --session a` 只是给**外部 CLI** 一个操作句柄，用于标签绑定与命令归属。
-它**不创建 cookie 容器**。实测：
+Agent 会话只是**操作句柄**，用于标签绑定与命令归属。
+它**不创建 cookie 容器**。同一 profile 下：会话 A 登录某站后，会话 B 打开同一站会看到 A 的登录态。
 
-```bash
-agent-browser --cdp 19334 --session a open https://example.com   # 登录 A 账号
-agent-browser --cdp 19334 --session b open https://example.com   # 看到的是 A 的登录态！
-```
-
-因为 every-code 里所有标签共用同一个分区：
-
-```ts
-const BROWSER_PARTITION = 'persist:everycode-browser'   // ← 全局唯一
-```
+若所有标签共用同一个分区（例如早期全局唯一 `persist:…`），则跨会话必然共享 cookie。
 
 **结论**：session（Agent 会话）与 profile（账号空间）是**两个正交的概念**：
 
@@ -256,9 +247,9 @@ const marker = path.join(profileDir, '.czprofile-ok')
 
 **不给默认值**：定时任务静默用「默认空间」可能读到错的账号，比报错更糟。
 
-### 6.3 CDP 与外部工具
+### 6.3 CDP 状态与 profile
 
-`browser-cdp.json` 需要补充 profile 信息，否则外部 agent-browser 不知道哪个标签属于哪个空间：
+`browser-cdp.json`（若启用外部 CDP 探测）需要补充 profile 信息，否则调用方无法分辨标签归属：
 
 ```jsonc
 {
@@ -269,7 +260,7 @@ const marker = path.join(profileDir, '.czprofile-ok')
 }
 ```
 
-> 外部工具跨 profile 操作时，只能通过 `Target.attachToTarget` 到具体 `targetId`，
+> 跨 profile 操作时，只能通过 `Target.attachToTarget` 到具体 `targetId`，
 > **不存在「切 profile」的 CDP 命令**——profile 是应用层概念。
 
 ---

@@ -19,7 +19,7 @@ const emit = defineEmits<{ toggle: [stepId: string]; retry: [] }>()
 
 const labels = { running: '运行中', done: '已完成', failed: '失败', cancelled: '已取消' }
 const status = computed(() => !props.running && props.step.status === 'running' ? 'cancelled' : props.step.status)
-const open = computed(() => props.step.expanded ?? (!!props.step.task && status.value === 'running'))
+const open = computed(() => !!props.step.expanded)
 const children = computed(() => props.groups.get(props.step.id) ?? [])
 const duration = computed(() => {
   const ms = status.value === 'running' ? props.now - props.step.started : props.step.duration
@@ -55,7 +55,7 @@ const preview = computed(() => {
         block quaternary size="tiny" class="summary" :aria-expanded="open"
         :title="[step.title, args, preview].filter(Boolean).join(' · ')" @click="emit('toggle', step.id)"
       >
-        <span v-if="step.task" class="badge"><GitBranchIcon width="11" height="11" />子 agent</span>
+        <span v-if="step.task" class="badge"><GitBranchIcon width="11" height="11" />子 Agent</span>
         <span class="name clip">{{ step.title }}</span>
         <template v-if="step.task">
           <span class="task-state">{{ labels[status] }} · {{ children.length }} 步</span>
@@ -68,7 +68,7 @@ const preview = computed(() => {
         <ChevronDownIcon class="chevron" width="10" height="10" />
       </UiButton>
       <div v-if="open" class="details">
-        <div v-if="step.task" class="description"><b>子任务：</b>{{ args || step.title }}</div>
+        <div v-if="step.task" class="description"><b>子任务：</b>{{ step.args || step.title }}</div>
         <div v-else class="detail"><span>调用</span><code>{{ step.args || step.title }}</code></div>
         <ol v-if="children.length" class="nested">
           <TimelineRow
@@ -208,6 +208,7 @@ const preview = computed(() => {
 .task-state { margin-left: auto; font-size: 9.5px }
 .task > .event-body > .details { padding: 0 9px 7px; border-top: 1px dashed var(--line-color) }
 .description {
+  max-height: 120px; overflow: auto; white-space: pre-wrap; user-select: text;
   margin: 7px 0;
   border-left: 2px solid color-mix(in srgb, var(--blue) 45%, transparent);
   padding-left: 7px;
