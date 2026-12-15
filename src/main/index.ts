@@ -7,6 +7,7 @@ import { Assistant } from './assistant'
 import { Browser } from './browser'
 import { Sessions } from './sessions'
 import { thinkingLevels } from './agent'
+import { contextWindowLimit, maxOutputLimit, supportsImages } from './model-catalog'
 import { partitionName } from './browser-profiles'
 import { createUpdater } from './updater'
 
@@ -163,6 +164,21 @@ async function start() {
     return data.map(item => item.id).filter(id => typeof id === 'string' && id.length <= 160)
   })
   handle('save', (config, key) => providers.save(config, key))
+  handle('capabilities', () => {
+    const config = providers.settings()
+    return {
+      vision: !!config && supportsImages(config),
+      maxOutput: config ? maxOutputLimit(config.model) : null,
+      contextWindow: config ? contextWindowLimit(config.model) : null
+    }
+  })
+  handle('catalog', (modelId: string) => {
+    if (typeof modelId !== 'string' || !modelId.trim()) return null
+    return {
+      contextWindow: contextWindowLimit(modelId),
+      maxOutput: maxOutputLimit(modelId)
+    }
+  })
   handle('ask', request => assistant.ask(request, browser, event => {
     if (!shell.isDestroyed()) shell.send('chat', event)
   }))

@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
-  ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Download, EllipsisVertical, Globe2, History,
+  ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
   House, LoaderCircle, LockKeyhole, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, X
 } from 'lucide-vue-next'
 import type { Shortcut } from '../../shared/types'
@@ -200,6 +200,7 @@ onMounted(async () => {
             <LoaderCircle v-if="tab.loading" class="spin" />
             <component v-else-if="tab.page" :is="pageIcons[tab.page]" />
             <img v-else-if="!tab.url" :src="orange" alt="">
+            <Code v-else-if="tab.url.startsWith('view-source:')" />
             <img v-else-if="tab.favicon && broken[tab.id] !== tab.favicon" :src="tab.favicon" alt=""
               referrerpolicy="no-referrer" @error="broken[tab.id] = tab.favicon">
             <Globe2 v-else />
@@ -212,6 +213,7 @@ onMounted(async () => {
         </div>
       </div>
       <button class="ico new" :title="`新建标签页 ${mod}T · 右键选择空间`" @click="create" @contextmenu.prevent="showProfiles()"><Plus /></button>
+      <div class="tab-drag" />
     </div>
     <nav class="row toolbar">
       <button class="ico" title="后退" :disabled="!active?.back" @click="act({ type: 'back' })"><ArrowLeft /></button>
@@ -223,6 +225,7 @@ onMounted(async () => {
       <form class="row omnibox" @submit.prevent="submit">
         <small v-if="internalAddress && !editing" class="internal">应用内页面</small>
         <Search v-else-if="!active?.url || editing" />
+        <Code v-else-if="active.url.startsWith('view-source:')" />
         <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
         <TriangleAlert v-else />
         <input ref="address" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"

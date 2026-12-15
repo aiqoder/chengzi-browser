@@ -1,7 +1,7 @@
 {
   "name": "chengzi-browser",
   "productName": "橙子浏览器",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "aiqoder",
   "homepage": "https://github.com/aiqoder/chengzi-browser",
   "private": true,
@@ -12,6 +12,7 @@
     "media:fetch": "node scripts/fetch-media.mjs",
     "verify:download": "npx esbuild src/main/browser-fetch.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/verify/browser-fetch.cjs --log-level=error && electron scripts/verify-download.cjs",
     "verify:workspace": "electron scripts/verify-workspace.cjs",
+    "verify:source": "npm run build && electron scripts/verify-source.cjs",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && electron-vite build",
     "start": "electron .",

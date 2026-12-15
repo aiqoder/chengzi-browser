@@ -19,6 +19,8 @@ const props = withDefaults(
     anchor: HTMLElement | null
     /** 浮层宽度是否跟随锚点（输入框建议列表一般开启） */
     matchWidth?: boolean
+    /** 按内容收窄，不把 minWidth 拉成锚点整行（二级菜单） */
+    compact?: boolean
     maxHeight?: number
     maxWidth?: number
     zIndex?: number
@@ -29,6 +31,7 @@ const props = withDefaults(
   }>(),
   {
     matchWidth: false,
+    compact: false,
     maxHeight: 280,
     maxWidth: 320,
     zIndex: 4000,
@@ -58,7 +61,8 @@ const { style: popStyle, prepare } = useAnchoredPop(
     maxHeight: props.maxHeight,
     maxWidth: props.maxWidth,
     zIndex: props.zIndex,
-    gap: props.gap
+    gap: props.gap,
+    compact: props.compact
   }
 )
 
@@ -80,6 +84,13 @@ useEventListener(
     if (!target) return
     if (anchorRef.value?.contains(target)) return
     if (popRef.value?.contains(target)) return
+    // 嵌套二级弹窗 Teleport 到 body，点击子层时不要关掉父层。
+    const el = target instanceof Element ? target : target.parentElement
+    const hit = el?.closest('.ui-popover')
+    if (hit && popRef.value) {
+      const stack = [...document.querySelectorAll('.ui-popover')]
+      if (stack.indexOf(hit) > stack.indexOf(popRef.value)) return
+    }
     emit('update:open', false)
   },
   true

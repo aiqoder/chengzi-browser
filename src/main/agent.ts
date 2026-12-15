@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Agent, type AgentMessage, type AgentTool, type AgentToolResult, type ThinkingLevel } from '@earendil-works/pi-agent-core'
+import type { ImageContent } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models'
@@ -10,7 +11,8 @@ import type { BrowserAgent } from './browser-agent'
 import { browserHelp } from './browser-agent'
 import type { Host, HostName } from './codemode'
 import { mediaCommands } from './ffmpeg-args'
-import { lookupModel } from './model-catalog'
+import { lookupModel, supportsImages } from './model-catalog'
+import { DEFAULT_MAX_OUTPUT } from '../shared/context-window'
 
 interface AgentOptions {
   config: ModelConfig
@@ -18,6 +20,7 @@ interface AgentOptions {
   request: ChatRequest
   system: string
   content: string
+  images?: ImageContent[]
   signal: AbortSignal
   send: (event: ChatEvent) => void
   browser?: BrowserAgent
@@ -43,7 +46,9 @@ const maxTodos = 20
  * 目录里查不到（私有部署、内网模型）时不猜：按最保守的方式声明，
  * 宁可少开思考，也不发出模型不支持的参数。
  */
-function modelFor(config: ModelConfig, contextWindow = config.contextWindow ?? 200_000): Model {
+function modelFor(config: ModelConfig,
+  contextWindow = config.contextWindow ?? lookupModel(config.model)?.model.contextWindow ?? 200_000,
+  maxOutput = config.maxOutput ?? lookupModel(config.model)?.model.maxTokens ?? DEFAULT_MAX_OUTPUT): Model {
   const { model: id, provider } = config
   const anthropic = provider === 'anthropic'
   const api = anthropic ? 'anthropic-messages' as const : 'openai-completions' as const
@@ -51,17 +56,21 @@ function modelFor(config: ModelConfig, contextWindow = config.contextWindow ?? 2
   const found = entry?.model
   const endpoint = config.endpoint.replace(/\/+$/, '')
   const custom = !anthropic && URL.parse(endpoint)?.hostname !== 'api.openai.com'
-  const window = Math.min(contextWindow, config.contextWindow ?? contextWindow)
+  // 用户填写的上限优先；未填时用目录值，避免会话请求超出模型真实窗口。
+  const ceiling = config.contextWindow ?? found?.contextWindow ?? contextWindow
+  const window = Math.min(contextWindow, ceiling)
   // 用户显式勾选优先，其次目录，最后保守取 false。
   const reasoning = config.reasoning ?? found?.reasoning ?? false
+  const vision = supportsImages(config)
   return {
     id, name: config.name || id, provider: custom ? 'openai-compatible' : provider,
     api,
     // The Anthropic SDK itself appends /v1/messages.
     baseUrl: anthropic ? endpoint.replace(/\/v1$/, '') : endpoint,
-    input: ['text'], cost, contextWindow: window,
+    input: (vision ? ['text', 'image'] : ['text']) as Model['input'],
+    cost, contextWindow: window,
     // 用户填写的窗口可能小于目录值，上限必须跟着窗口走。
-    maxTokens: Math.min(found?.maxTokens ?? window, window, 8192),
+    maxTokens: Math.min(found?.maxTokens ?? window, window, maxOutput),
     reasoning,
     // 目录的 compat 只描述它自己那条协议；与我们的协议不一致时必须丢弃，
     // 否则会把 responses 之类我们发不出的参数混进来。
@@ -276,10 +285,11 @@ interface Output { summary: string; steps: number; usage: number }
 class AgentLimitError extends Error {}
 
 async function executeAgent(options: AgentOptions, provider: Provider, parent?: string, withTools = true): Promise<Output> {
-  const { request, signal, send, content, system, host } = options
+  const { request, signal, send, content, system, host, images } = options
   const { id, sessionId } = request
   signal.throwIfAborted()
   const model = provider.getModels()[0]
+  const maxOutput = Math.min(model.maxTokens, request.maxOutput || model.maxTokens)
   const plan = createPlan(options)
   let rounds = 0
   let steps = 0
@@ -327,7 +337,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     sessionId: parent ? `${sessionId}:${parent}` : sessionId,
     getApiKey: () => options.key || 'local',
     streamFn: (target, context, stream) => provider.streamSimple(target, context, {
-      ...stream, maxRetries: 0, cacheRetention: 'none',
+      ...stream, maxRetries: 0, cacheRetention: 'none', maxTokens: maxOutput,
       fetch: (input, init) => fetch(input, { ...init, redirect: 'error' })
     }),
     onResponse: response => { status = response.status },
@@ -377,7 +387,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   const stop = () => agent.abort()
   signal.addEventListener('abort', stop, { once: true })
   try {
-    await agent.prompt(content)
+    await agent.prompt(content, parent ? undefined : images)
     signal.throwIfAborted()
     if (limit) throw new AgentLimitError(limit)
     const last = agent.state.messages.at(-1)
@@ -413,7 +423,7 @@ export async function runWithProvider(options: AgentOptions, provider: Provider)
 export async function runAgent(options: AgentOptions): Promise<void> {
   const { config, request, key } = options
   if (config.provider !== 'anthropic' && config.provider !== 'openai') throw new Error('不支持的模型协议')
-  const model = modelFor(config, request.contextWindow)
+  const model = modelFor(config, request.contextWindow, request.maxOutput)
   const provider = createProvider({
     id: model.provider, baseUrl: model.baseUrl, models: [model],
     auth: { apiKey: { name: 'API Key', resolve: async () => ({ auth: { apiKey: key || 'local' } }) } },

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { DEFAULT_CONTEXT_WINDOW, MIN_CONTEXT_WINDOW } from '../../../shared/context-window'
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  CONTEXT_PRESETS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT, MIN_CONTEXT_WINDOW, OUTPUT_PRESETS
+} from '../../../shared/context-window'
 import type { ModelConfig } from '../../../shared/types'
 import { api, cleanError, model, toast } from '@/stores/browser'
 import { useThemeStore } from '@/stores/themeStore'
@@ -11,6 +13,7 @@ import GenericMark from './icons/brand/GenericMark.vue'
 import { brandKind, brandMark } from './icons/brand/marks'
 import UiButton from './ui/UiButton.vue'
 import UiField from './ui/UiField.vue'
+import UiPresetField from './ui/UiPresetField.vue'
 import UiSwitch from './ui/UiSwitch.vue'
 import ServiceModelSelect from './ServiceModelSelect.vue'
 
@@ -47,6 +50,41 @@ const rows = computed(() => services.value.map(config => ({
   name: config.name || config.model,
   mark: brandMark(brandKind(config.name || config.model))
 })))
+const sizeLabel = (value: number) => value >= 1_000_000 ? `${value / 1_000_000}M` : `${value / 1000}K`
+/** 当前模型在 pi 目录里的声明；查不到时档位展示完整预设。 */
+const catalog = ref<{ contextWindow: number | null; maxOutput: number | null } | null>(null)
+const contextPresets = computed(() => {
+  const cap = catalog.value?.contextWindow
+  const values = CONTEXT_PRESETS.filter(value => !cap || value <= cap)
+  if (cap && cap >= MIN_CONTEXT_WINDOW && !values.includes(cap)) values.push(cap)
+  return [...values].sort((a, b) => a - b).map(value => ({ value, label: sizeLabel(value) }))
+})
+const outputPresets = computed(() => {
+  const cap = catalog.value?.maxOutput
+  const values = OUTPUT_PRESETS.filter(value => !cap || value <= cap)
+  if (cap && cap >= 256 && !values.includes(cap)) values.push(cap)
+  return [...values].sort((a, b) => a - b).map(value => ({ value, label: `${value / 1024}K` }))
+})
+const contextPlaceholder = computed(() => {
+  const fromPi = catalog.value?.contextWindow
+  if (fromPi) return `目录 ${sizeLabel(fromPi)}，最低 ${MIN_CONTEXT_WINDOW / 1000}K`
+  return `默认 ${DEFAULT_CONTEXT_WINDOW / 1000}K，最低 ${MIN_CONTEXT_WINDOW / 1000}K`
+})
+const outputPlaceholder = computed(() => {
+  const fromPi = catalog.value?.maxOutput
+  if (fromPi) return `目录 ${fromPi / 1024}K`
+  return `默认 ${DEFAULT_MAX_OUTPUT / 1024}K`
+})
+
+watch(() => form.value.model, async (id, _, onCleanup) => {
+  if (!id.trim()) { catalog.value = null; return }
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const info = await api.catalog(id)
+    if (!stale) catalog.value = info
+  } catch { if (!stale) catalog.value = null }
+}, { immediate: true })
 
 onMounted(async () => {
   try { services.value = await api.providers() }
@@ -214,12 +252,20 @@ async function save() {
           <small v-if="probeError" class="danger" role="alert">{{ probeError }}</small>
 
           <div class="group">
-            <label class="context">上下文窗口（tokens）
-              <UiField type="number" :min="MIN_CONTEXT_WINDOW" :max="2_000_000" :step="1"
-                :placeholder="`默认 ${DEFAULT_CONTEXT_WINDOW / 1000}K，最低 ${MIN_CONTEXT_WINDOW / 1000}K`"
-                :model-value="form.contextWindow?.toString()"
+            <div class="field-group">
+              <small>上下文窗口（tokens）</small>
+              <UiPresetField :model-value="form.contextWindow" :presets="contextPresets"
+                :min="MIN_CONTEXT_WINDOW" :max="2_000_000" aria-label="上下文窗口"
+                :placeholder="contextPlaceholder"
                 @update:model-value="form.contextWindow = $event ? Number($event) : undefined" />
-            </label>
+            </div>
+            <div class="field-group">
+              <small>最大输出（tokens）</small>
+              <UiPresetField :model-value="form.maxOutput" :presets="outputPresets"
+                :min="256" :max="1_000_000" aria-label="最大输出"
+                :placeholder="outputPlaceholder"
+                @update:model-value="form.maxOutput = $event ? Number($event) : undefined" />
+            </div>
             <div v-if="form.provider !== 'gateway'" class="format">
               <span>推理能力</span>
               <div class="segmented" role="group" aria-label="推理能力">
@@ -229,6 +275,17 @@ async function save() {
                   @click="form.reasoning = true">支持</UiButton>
                 <UiButton size="small" :aria-pressed="form.reasoning === false"
                   @click="form.reasoning = false">不支持</UiButton>
+              </div>
+            </div>
+            <div v-if="form.provider !== 'gateway'" class="format">
+              <span>图片输入</span>
+              <div class="segmented" role="group" aria-label="图片输入能力">
+                <UiButton size="small" :aria-pressed="form.vision === undefined"
+                  @click="form.vision = undefined">自动</UiButton>
+                <UiButton size="small" :aria-pressed="form.vision === true"
+                  @click="form.vision = true">支持</UiButton>
+                <UiButton size="small" :aria-pressed="form.vision === false"
+                  @click="form.vision = false">不支持</UiButton>
               </div>
             </div>
           </div>
@@ -295,7 +352,8 @@ label { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:var
 .row { display:flex; align-items:center; gap:8px; min-width:0 }
 .forget { font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
 .row > :not(.clip,.spacer) { flex-shrink:0 }
-.context { flex:1; display:grid; grid-template-columns:auto minmax(90px,1fr); align-items:center; gap:10px; max-width:320px }
+.field-group { display:flex; flex-direction:column; gap:7px; min-width:0; font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
+.field-group small { font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
 .hint { margin:0; color:var(--ec-fg-muted); font-size:var(--ec-text-meta) }
 .success { color:var(--ec-success) }
 .danger { color:var(--ec-danger); overflow-wrap:anywhere }

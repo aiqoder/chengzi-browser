@@ -43,11 +43,21 @@ export interface ModelConfig {
   /** 该服务已添加的模型，model 为当前使用的一个。旧配置只有 model。 */
   models?: string[]
   id?: string; name?: string; contextWindow?: number; reasoning?: boolean
+  /** 单次回答的最大输出 tokens。未设置时按 8K 保守取值。 */
+  maxOutput?: number
+  /** 是否接受图片输入。未设置时按模型目录自动判断。 */
+  vision?: boolean
+}
+export interface ImageAttachment {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  /** base64，不含 data: 前缀 */
+  data: string
 }
 export interface SessionOptions {
   workspace: string | null
   thinking: string
   contextWindow: number
+  maxOutput: number
 }
 export interface ChatRequest extends SessionOptions {
   id: string
@@ -56,6 +66,8 @@ export interface ChatRequest extends SessionOptions {
   service: string
   skills: string[]
   prompt: string
+  /** 随本条消息发送的图片，只作用于当前提问，不进历史文本。 */
+  images?: ImageAttachment[]
   /** 地址栏选定的搜索引擎前缀，Agent 自己开结果页时用。 */
   engine?: string
   history: { role: 'user' | 'assistant'; content: string }[]
@@ -73,6 +85,8 @@ export interface Turn {
   prompt: string
   text: string
   steps: TimelineStep[]
+  /** 随提问附带的图片，按已压缩的 base64 保存在会话里用于回显。 */
+  images?: ImageAttachment[]
   plan?: TodoItem[]
   collapsed?: boolean
   planCollapsed?: boolean
@@ -111,6 +125,9 @@ export interface Bridge {
   activateProvider(id: string, model?: string): Promise<ModelConfig>
   removeProvider(id: string): Promise<ModelConfig | null>
   probe(config: ModelConfig, key?: string): Promise<{ models: string[]; ms: number }>
+  capabilities(): Promise<{ vision: boolean; maxOutput: number | null; contextWindow: number | null }>
+  /** 按模型 ID 查 pi 目录声明的上下文 / 最大输出；查不到时字段为 null。 */
+  catalog(modelId: string): Promise<{ contextWindow: number | null; maxOutput: number | null } | null>
   skills(): Promise<{ name: string; description: string }[]>
   levels(): Promise<string[]>
   workspace(profile: string, path?: string): Promise<string | null>

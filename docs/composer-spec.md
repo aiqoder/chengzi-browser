@@ -362,8 +362,9 @@ agent.state.messages.push({
 
 ### 5.4 技能的来源
 
-本期：**用户本机目录**（`~/.chengzi-browser/skills/` + 用户自定义路径）。
-不做远程下发（纯本地产品），不做 `builtin:` 前缀。
+本期：**用户本机目录**（`~/.chengzi-browser/skills/` + `~/.claude/skills/` + 用户自定义路径）。
+不做远程下发（纯本地产品），不做 `builtin:` 前缀。Claude 技能目录按 `CLAUDE_CONFIG_DIR` 解析，
+软链进来的技能目录按真实路径读取；同名技能以应用自己的目录优先。
 
 ---
 

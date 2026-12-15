@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
-  Activity, ArrowUp, ChevronDown, Copy, FileText, History, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
+  Activity, ArrowUp, ChevronDown, Copy, FileText, History, ImagePlus, LoaderCircle, MessageSquarePlus, MousePointer2, Video,
   Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText, Settings2, Sparkles, Square, Trash2, X, FolderOpen, ArrowDown
 } from 'lucide-vue-next'
-import type { Chat, ChatRequest, Turn } from '../../../shared/types'
+import type { Chat, ChatRequest, ImageAttachment, Turn } from '../../../shared/types'
 import { active, api, cleanError, copy, engine, engines, manage, model, navigate, notes, panel, profile, searchURL, toast } from '@/stores/browser'
 import { chats, defaults, forget, persist, service } from '@/stores/conversations'
+import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
 import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
@@ -30,6 +31,14 @@ const draft = ref('')
 const menu = ref<'history' | 'workspace' | 'model' | ''>('')
 const skills = ref<{name: string; description: string}[]>([])
 const selectedSkills = ref<string[]>([])
+const shots = ref<ImageAttachment[]>([])
+const vision = ref(false)
+/** pi 目录声明的上下文窗口；null 表示查不到，回退默认值。 */
+const modelContext = ref<number | null>(null)
+/** 目录声明的最大输出上限；null 表示查不到，不额外限制。 */
+const modelOutput = ref<number | null>(null)
+const fileInput = ref<HTMLInputElement>()
+const uploading = ref(false)
 const recent = ref({ home: '', paths: [] as string[] })
 const fresh = ref(defaults())
 const options = computed(() => chat.value?.settings ?? fresh.value)
@@ -57,6 +66,23 @@ async function refreshOptions() {
   } catch (error) { toast(cleanError(error)) }
 }
 watch([service, panel], () => { if (panel.value && model.value) void refreshOptions() }, { immediate: true })
+watch([model, panel], async ([config, visible], _, onCleanup) => {
+  if (!visible || !config) {
+    if (!config) { vision.value = false; modelContext.value = null; modelOutput.value = null }
+    return
+  }
+  let stale = false
+  onCleanup(() => { stale = true })
+  try {
+    const result = await api.capabilities()
+    if (stale) return
+    vision.value = result.vision
+    modelContext.value = result.contextWindow
+    modelOutput.value = result.maxOutput
+  } catch {
+    if (!stale) { vision.value = false; modelContext.value = null; modelOutput.value = null }
+  }
+}, { immediate: true })
 watch(options, (value, old) => {
   if (value === old && chat.value) persist(chat.value, true)
 }, { deep: true })
@@ -74,12 +100,55 @@ async function workspace(path?: string | null) {
   } catch (error) { toast(cleanError(error)) }
 }
 function drop(e: DragEvent) {
-  const file = e.dataTransfer?.files[0]
+  const files = [...(e.dataTransfer?.files ?? [])]
+  const images = files.filter(file => file.type.startsWith('image/'))
+  if (images.length) {
+    e.preventDefault()
+    e.stopPropagation()
+    menu.value = ''
+    void attach(images)
+    return
+  }
+  const file = files[0]
   if (!file) return
   e.preventDefault()
   e.stopPropagation()
   const path = api.droppedDirectory(file)
   if (path) void workspace(path)
+}
+
+async function attach(files: File[]) {
+  menu.value = ''
+  if (!files.length || uploading.value || running.value || readonly.value) return
+  if (!vision.value) return toast('当前模型不支持图片输入，请在模型设置中确认或更换模型')
+  const room = MAX_IMAGES - shots.value.length
+  if (room <= 0) return toast(`每条消息最多 ${MAX_IMAGES} 张图片`)
+  uploading.value = true
+  try {
+    const picked = await Promise.all(files.slice(0, room).map(toAttachment))
+    shots.value.push(...picked)
+    if (files.length > room) toast(`每条消息最多 ${MAX_IMAGES} 张图片，已保留前 ${room} 张`)
+  } catch (error) { toast(cleanError(error)) }
+  finally { uploading.value = false }
+}
+
+function paste(e: ClipboardEvent) {
+  const files = [...(e.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'))
+  if (!files.length) return
+  e.preventDefault()
+  void attach(files)
+}
+
+function pickFiles() {
+  if (!vision.value) return toast('当前模型不支持图片输入，请在模型设置中确认或更换模型')
+  fileInput.value?.click()
+}
+
+function pickedFiles(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  void attach(files)
 }
 function remember() {
   if (chat.value && flow.value) positions.set(chat.value.id, flow.value.scrollTop)
@@ -102,6 +171,7 @@ function newChat() {
   remember()
   fresh.value = defaults()
   selectedSkills.value = []
+  shots.value = []
   unread.value = false
   current.value = ''
   draft.value = ''
@@ -144,6 +214,7 @@ function openChat(c: Chat) {
   menu.value = ''
   draft.value = ''
   selectedSkills.value = []
+  shots.value = []
   restore()
 }
 function remove(c: Chat) {
@@ -210,9 +281,14 @@ function collapse(turn: Turn, key: 'collapsed' | 'planCollapsed', value: boolean
 }
 
 async function send(value = draft.value, retry?: Turn) {
-  const prompt = value.trim()
+  const text = value.trim()
+  const images = (retry ? retry.images : shots.value)?.map(image => ({ ...image }))
+  const hasImages = !!images?.length
+  // 只发图片也允许；此时给模型一句默认指令。
+  const prompt = text || (hasImages ? '请看图片。' : '')
   if (!profile.value || !prompt || running.value || readonly.value) return
   if (!model.value) return toast('请先选择或配置模型')
+  if (hasImages && !vision.value) return toast('当前模型不支持图片输入，请在模型设置中确认或更换模型')
   if (prompt.length > 12000) return toast('每条消息最多 12000 字符')
   if (!chat.value) {
     const id = crypto.randomUUID()
@@ -227,7 +303,11 @@ async function send(value = draft.value, retry?: Turn) {
   const history: ChatRequest['history'] = completed.slice(-6)
     .flatMap(t => [{ role: 'user' as const, content: t.prompt.slice(0, 6000) },
       { role: 'assistant' as const, content: t.text.slice(0, 6000) }])
-  c.turns.push({ id, prompt, text: '', steps: [],
+  // 会话里存缩略图，发送给模型的是完整压好的图片。
+  const thumbnails = images?.length
+    ? await Promise.all(images.map(image => toThumbnail(image)))
+    : images
+  c.turns.push({ id, prompt, text: '', steps: [], images: thumbnails,
     skills: [...(retry?.skills ?? selectedSkills.value)], started: Date.now() })
   const turn = c.turns.at(-1)!
   inFlight.set(id, { turn, owner: c })
@@ -235,9 +315,10 @@ async function send(value = draft.value, retry?: Turn) {
   pending.value.add(id)
   draft.value = ''
   selectedSkills.value = []
+  shots.value = []
   scroll()
   try {
-    await api.ask({ id, prompt, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
+    await api.ask({ id, prompt, images, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
       engine: engines[engine.value], ...c.settings, sessionId: c.id,
       profile: c.profile, service: c.service, skills: [...turn.skills] })
   } catch (error) {
@@ -299,6 +380,9 @@ async function send(value = draft.value, retry?: Turn) {
         </template>
       </div>
       <article v-for="turn in chat?.turns" :key="turn.id">
+        <div v-if="turn.images?.length" class="asked-shots">
+          <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
+        </div>
         <div class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
         <div class="meta">
           <UiButton v-if="turn.prompt.length > 160 || turn.prompt.split('\n').length > 6" size="tiny" quaternary
@@ -340,23 +424,39 @@ async function send(value = draft.value, retry?: Turn) {
           @click="workspace(path)"><span class="clip">{{ shorten(path) }}</span></UiButton>
         <UiButton v-if="options.workspace" size="small" @click="workspace(null)">移除工作目录</UiButton>
       </div>
-      <div class="composer">
+      <div class="composer" @paste.capture="paste">
+        <div v-if="shots.length" class="row shots">
+          <figure v-for="(image, index) in shots" :key="index">
+            <img :src="imageURL(image)" alt="待发送的图片" />
+            <button type="button" class="rm" title="移除图片" @click="shots.splice(index, 1)"><X /></button>
+          </figure>
+        </div>
         <div class="row attachments">
           <UiButton v-if="tools" size="tiny" class="folder" quaternary :disabled="!!running"
             :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '默认目录' }}</span>
           </UiButton>
+          <UiButton size="tiny" quaternary class="vision" :loading="uploading"
+            :disabled="!!running || !vision || shots.length >= MAX_IMAGES"
+            :title="vision ? '添加图片（也可粘贴或拖入）' : '当前模型不支持图片输入'"
+            @click="pickFiles">
+            <ImagePlus /><span v-if="shots.length" class="clip">{{ shots.length }}/{{ MAX_IMAGES }}</span>
+          </UiButton>
+          <input ref="fileInput" type="file" :accept="IMAGE_TYPES.join(',')" multiple hidden @change="pickedFiles" />
         </div>
         <EditorCm :key="current + service + profile" ref="input" v-model="draft" :skills="model ? skills : []"
           @focus="menu = ''" @selected="selectedSkills = $event" @submit="send()" />
         <div class="row controls">
           <ModelPicker :open="menu === 'model'" :disabled="!!running"
             v-model:thinking="options.thinking" v-model:context-window="options.contextWindow"
+            v-model:max-output="options.maxOutput"
+            :context-limit="modelContext" :output-limit="modelOutput"
             @update:open="menu = $event ? 'model' : ''" />
           <span class="spacer" />
           <small v-if="tools" :class="{ high: usage > options.contextWindow * .8 }" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
           <UiButton v-if="running" class="submit stop" title="停止" @click="api.stop(running.id)"><Square fill="currentColor" /></UiButton>
-          <UiButton v-else class="submit" type="primary" title="发送" :disabled="!model || !draft.trim()" @click="send()"><ArrowUp /></UiButton>
+          <UiButton v-else class="submit" type="primary" title="发送"
+            :disabled="!model || (!draft.trim() && !shots.length) || uploading" @click="send()"><ArrowUp /></UiButton>
         </div>
       </div>
       <div v-if="model" class="tip">{{ privateMode ? '隐私会话不保存 · ' : '' }}点击和填写前需确认 · Enter 发送 · Shift + Enter 换行</div>
@@ -385,6 +485,8 @@ header { padding:9px 12px 9px 16px; border-bottom:1px solid var(--line); gap:3px
 article { margin-bottom:16px }
 .question { white-space:pre-wrap; width:fit-content; max-width:88%; margin-left:auto; padding:9px 13px; background:var(--tint); border-radius:12px 12px 4px; line-height:1.65 }
 .folded { display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden }
+.asked-shots { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; max-width:88%; margin-left:auto; margin-bottom:6px }
+.asked-shots img { width:96px; height:96px; object-fit:cover; border-radius:10px; border:1px solid var(--ec-border) }
 .meta { text-align:right; margin-top:4px; color:var(--muted); font-size:10px }
 .by { margin:16px 0 8px; font-weight:600; font-size:13px }
 .by span,.tools,.tip { font-size:11px; color:var(--muted); font-weight:400 }
@@ -401,6 +503,13 @@ footer { padding:8px 12px 10px; position:relative }
 .composer-menu { position:absolute; bottom:calc(100% - 3px); left:12px; right:12px; max-height:245px; overflow:auto; background:var(--paper); border:1px solid var(--line); box-shadow:var(--shadow); padding:12px; border-radius:14px; font-size:13px; z-index:1 }
 .folder.ui-btn { min-width:0; padding:3px; max-width:38%; color:var(--ec-success) }
 .folder svg { width:14px; height:14px }
+.vision.ui-btn { min-width:0; padding:3px; color:var(--ec-fg-muted); gap:4px; font-size:11px }
+.vision svg { width:14px; height:14px }
+.shots { flex-wrap:wrap; gap:6px; padding:2px 2px 6px }
+.shots figure { position:relative; margin:0; width:56px; height:56px; border-radius:9px; overflow:hidden; border:1px solid var(--ec-border) }
+.shots img { width:100%; height:100%; object-fit:cover; display:block }
+.shots .rm { position:absolute; top:1px; right:1px; width:16px; height:16px; border-radius:50%; display:grid; place-items:center; background:var(--ec-overlay); color:#fff }
+.shots .rm svg { width:10px; height:10px; stroke-width:2.6 }
 .controls,.attachments { gap:4px }
 .controls small,.tools small { font:10px ui-monospace,monospace; white-space:nowrap }
 .high { color:var(--ec-attention) }

@@ -58,3 +58,24 @@ export function lookupModel(id: string): CatalogEntry | undefined {
   const rank = ({ provider }: CatalogEntry) => (owners.has(provider) ? 0 : 2)
   return entries.slice().sort((a, b) => rank(a) - rank(b))[0]
 }
+
+/**
+ * 是否接受图片输入。
+ *
+ * 用户显式设置优先，其次查模型目录；目录里没有的私有模型按不支持处理，
+ * 避免把图片地址发给不接受图片的服务而整轮失败。
+ */
+export function supportsImages(config: { model: string; vision?: boolean }): boolean {
+  if (typeof config.vision === 'boolean') return config.vision
+  return lookupModel(config.model)?.model.input.includes('image') ?? false
+}
+
+/** 目录里该模型声明的最大输出 tokens；查不到时返回 null，交给用户按服务实际情况填。 */
+export function maxOutputLimit(model: string): number | null {
+  return lookupModel(model)?.model.maxTokens ?? null
+}
+
+/** 目录里该模型声明的上下文窗口；查不到时返回 null，交给用户按服务实际情况填。 */
+export function contextWindowLimit(model: string): number | null {
+  return lookupModel(model)?.model.contextWindow ?? null
+}

@@ -1,6 +1,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { DEFAULT_MAX_OUTPUT } from '../shared/context-window'
 import type { Chat } from '../shared/types'
 
 const uuid = z.string().uuid()
@@ -24,6 +25,8 @@ export class Sessions {
         if (`${chat.id}.json` !== file || !chat.settings || !Array.isArray(chat.turns) ||
             !/^p_[a-z0-9_]+$/.test(chat.profile)) continue
         if ('mode' in chat.settings) delete chat.settings.mode
+        // 旧会话没有最大输出设置，按当时的默认 8K 补上。
+        if (!Number.isInteger(chat.settings.maxOutput)) chat.settings.maxOutput = DEFAULT_MAX_OUTPUT
         for (const turn of chat.turns) {
           if (turn.duration === undefined) {
             turn.duration = Math.max(0, chat.updated - turn.started)

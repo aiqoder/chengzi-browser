@@ -129,9 +129,14 @@ export function searchURL(query: string) {
   return engines[engine.value] + encodeURIComponent(query)
 }
 
-export function address(input: string, allowSearch = true) {
+export function address(input: string, allowSearch = true): string | undefined {
   const raw = input.trim()
   if (!raw) return
+  // 右键「查看网页源代码」打开的标签，地址栏里带 view-source: 前缀，回车可按原样重新加载。
+  if (/^view-source:/i.test(raw)) {
+    const inner = address(raw.slice('view-source:'.length), false)
+    return inner && `view-source:${inner}`
+  }
   const host = /^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[\da-f:]+\])(?::\d+)?(?:[/?#]|$)/i.test(raw)
   const domain = /^[^\s/:?#@]+\.[\p{L}\d-]+(?::\d+)?(?:[/?#]|$)/u.test(raw)
   let value = raw

@@ -9,18 +9,31 @@ export function useAnchoredPop(
   anchor: Ref<HTMLElement | null>,
   pop: Ref<HTMLElement | null>,
   matchWidth: () => boolean,
-  limits: { maxHeight?: number; maxWidth?: number; zIndex?: number; gap?: number } = {}
+  limits: { maxHeight?: number; maxWidth?: number; zIndex?: number; gap?: number; compact?: boolean } = {}
 ): { style: Ref<CSSProperties>; prepare: () => void } {
   const capHeight = limits.maxHeight ?? 280
   const capWidth = limits.maxWidth ?? 320
   const zIndex = limits.zIndex ?? 4000
   const gap = limits.gap ?? 6
+  const compact = limits.compact ?? false
   const style = ref<CSSProperties>({
     position: 'fixed',
     zIndex
   })
   let listening = false
   let observer: ResizeObserver | null = null
+
+  function sizeStyle(rect: DOMRect): Pick<CSSProperties, 'minWidth' | 'width' | 'maxWidth'> {
+    if (matchWidth()) {
+      return { minWidth: `${Math.round(rect.width)}px`, width: `${Math.round(rect.width)}px` }
+    }
+    return {
+      // compact：二级菜单按内容收窄，不跟整行锚点同宽
+      minWidth: compact ? undefined : `${Math.round(rect.width)}px`,
+      width: 'max-content',
+      maxWidth: `min(${capWidth}px, calc(100vw - 16px))`
+    }
+  }
 
   function place(): void {
     const trigger = anchor.value
@@ -30,7 +43,9 @@ export function useAnchoredPop(
     const margin = 8
     const height = node?.offsetHeight ?? 0
     const naturalWidth = node?.scrollWidth ?? rect.width
-    const width = matchWidth() ? rect.width : Math.min(Math.max(rect.width, naturalWidth), capWidth)
+    const width = matchWidth()
+      ? rect.width
+      : Math.min(compact ? naturalWidth : Math.max(rect.width, naturalWidth), capWidth)
     const spaceBelow = window.innerHeight - rect.bottom - margin
     const spaceAbove = rect.top - margin
     const openUp = height > 0 && spaceBelow < height && spaceAbove > spaceBelow
@@ -45,9 +60,7 @@ export function useAnchoredPop(
       position: 'fixed',
       top: `${Math.round(top)}px`,
       left: `${Math.round(left)}px`,
-      minWidth: `${Math.round(rect.width)}px`,
-      width: matchWidth() ? `${Math.round(rect.width)}px` : 'max-content',
-      maxWidth: matchWidth() ? undefined : `min(${capWidth}px, calc(100vw - 16px))`,
+      ...sizeStyle(rect),
       maxHeight: `${Math.min(capHeight, Math.round(available))}px`,
       zIndex
     }
@@ -61,16 +74,17 @@ export function useAnchoredPop(
       position: 'fixed',
       top: `${Math.round(rect.bottom + gap)}px`,
       left: `${Math.round(rect.left)}px`,
-      minWidth: `${Math.round(rect.width)}px`,
-      width: matchWidth() ? `${Math.round(rect.width)}px` : 'max-content',
-      maxWidth: matchWidth() ? undefined : `min(${capWidth}px, calc(100vw - 16px))`,
+      ...sizeStyle(rect),
       maxHeight: `${capHeight}px`,
       zIndex
     }
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || !open.value) return
+    if (event.key !== 'Escape' || !open.value || !pop.value) return
+    // 只让最上层（后打开的）浮层响应 Esc，避免二级弹窗连同父层一起关掉。
+    const top = [...document.querySelectorAll('.ui-popover')].at(-1)
+    if (top && top !== pop.value) return
     event.preventDefault()
     event.stopPropagation()
     open.value = false

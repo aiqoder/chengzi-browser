@@ -1,6 +1,7 @@
 import {
   closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 
@@ -54,23 +55,35 @@ function readSkill(file: string, selected: Set<string>): Skill | undefined {
 }
 
 export class Skills {
-  private readonly directory: string
+  private readonly roots: string[]
 
   constructor(directory: string) {
-    this.directory = directory
+    // 应用自己的技能目录优先，同时读取 Claude Code 的技能目录：
+    // 用户常在 ~/.claude/skills 维护技能，软链到别处也很常见，这里按真实路径读取。
+    const claude = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
+    this.roots = [join(directory, 'skills'), join(claude, 'skills')]
   }
 
   private scan(selected = new Set<string>()): Skill[] {
     const index = new Map<string, Skill>()
+    for (const root of this.roots) this.load(root, index, selected)
+    return [...index.values()].sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  private load(root: string, index: Map<string, Skill>, selected: Set<string>) {
     try {
-      const root = join(realpathSync(this.directory), 'skills')
-      if (!lstatSync(root).isDirectory()) return []
-      const folders = readdirSync(root, { withFileTypes: true })
-        .filter(entry => entry.isDirectory()).map(entry => entry.name).sort()
+      const base = realpathSync(root)
+      if (!lstatSync(base).isDirectory()) return
+      const folders = readdirSync(base, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() || entry.isSymbolicLink())
+        .map(entry => entry.name).sort()
       // 路径只来自本地枚举，渲染进程传入的名称只做匹配。
       for (const folder of folders) {
         try {
-          const skill = readSkill(join(root, folder, 'SKILL.md'), selected)
+          // 技能目录本身可以是软链，但 SKILL.md 必须是真实文件，不在链接目标之外取值。
+          const target = realpathSync(join(base, folder))
+          if (!lstatSync(target).isDirectory()) continue
+          const skill = readSkill(join(target, 'SKILL.md'), selected)
           if (skill && !index.has(skill.name)) {
             index.set(skill.name, skill)
             selected.delete(skill.name)
@@ -78,7 +91,6 @@ export class Skills {
         } catch { /* 单个技能损坏、被删除或无法读取，不影响其他技能。 */ }
       }
     } catch { /* 未创建或不可访问的技能目录视为空。 */ }
-    return [...index.values()].sort((a, b) => a.name.localeCompare(b.name))
   }
 
   list(): { name: string; description: string }[] {

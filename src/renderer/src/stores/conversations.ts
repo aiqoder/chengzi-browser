@@ -1,5 +1,5 @@
 import { computed, ref, toRaw, watch } from 'vue'
-import { DEFAULT_CONTEXT_WINDOW } from '../../../shared/context-window'
+import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT } from '../../../shared/context-window'
 import type { Chat, SessionOptions, Turn } from '../../../shared/types'
 import { api, cleanError, model, state, toast } from './browser'
 
@@ -8,7 +8,11 @@ export const service = computed(() => model.value ? JSON.stringify([
   model.value.provider, model.value.endpoint, model.value.model, model.value.id
 ]) : '')
 export function defaults(): SessionOptions {
-  return { workspace: null, thinking: 'off', contextWindow: model.value?.contextWindow ?? DEFAULT_CONTEXT_WINDOW }
+  return {
+    workspace: null, thinking: 'off',
+    contextWindow: model.value?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    maxOutput: model.value?.maxOutput ?? DEFAULT_MAX_OUTPUT
+  }
 }
 
 const timers = new Map<string, number>()

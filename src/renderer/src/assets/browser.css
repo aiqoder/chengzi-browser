@@ -57,6 +57,8 @@ main { display:flex; flex-direction:column; height:100vh }
 .tab .close svg { width:13px; height:13px; stroke-width:2 }
 .tab:hover .close,.current .close,.tab:focus-within .close { opacity:1 }
 .new { margin:0 0 4px 5px; width:29px; height:29px }
+/* 标签和按钮是 no-drag，条上的 drag 盖不到它们右边的空隙。 */
+.tab-drag { flex:1; align-self:stretch; margin:-10px -65px 0 0; -webkit-app-region:drag }
 .toolbar { background:var(--paper); padding:8px 13px; gap:3px; border-bottom:1px solid var(--line); position:relative }
 .toolbar>.ico svg { width:18px; height:18px }
 .omnibox { flex:1; border:1px solid transparent; background:var(--soft); border-radius:20px; padding:0 4px 0 14px; height:36px; margin:0 7px; gap:10px; color:var(--muted) }

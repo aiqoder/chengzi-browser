@@ -13,9 +13,11 @@ function publicConfig({ config, encrypted }: Entry): ModelConfig {
 
 function baseURL(input: string) {
   const url = URL.parse(input.trim())
-  if (!url || url.username || url.password || /[?#]/.test(url.href) ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))) {
-    throw new Error('请使用 HTTPS 地址或本机 HTTP 地址，不含账号、查询参数和片段')
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) {
+    throw new Error('请填写完整的接口地址，需以 http:// 或 https:// 开头')
+  }
+  if (url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error('接口地址不能包含账号、查询参数或片段')
   }
   return url.href.replace(/\/+$/, '').replace(/\/models$/i, '')
 }
@@ -40,7 +42,12 @@ function normalize(input: ModelConfig, probing = false): ModelConfig {
     throw new Error('上下文窗口必须是 1 到 2,000,000 之间的整数')
   }
   const reasoning = typeof input.reasoning === 'boolean' ? input.reasoning : undefined
-  return { id, name, provider, endpoint, model, models, contextWindow, reasoning, hasKey: false }
+  const vision = typeof input.vision === 'boolean' ? input.vision : undefined
+  const maxOutput = input.maxOutput === undefined ? undefined : Number(input.maxOutput)
+  if (maxOutput !== undefined && (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 1_000_000)) {
+    throw new Error('最大输出必须是 256 到 1,000,000 之间的整数')
+  }
+  return { id, name, provider, endpoint, model, models, contextWindow, reasoning, vision, maxOutput, hasKey: false }
 }
 
 function storage() {

@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { sessionContext } from '../shared/context-window'
+import { DEFAULT_MAX_OUTPUT, sessionContext } from '../shared/context-window'
+import { supportsImages } from './model-catalog'
 import type { ChatEvent, ChatRequest } from '../shared/types'
 import type { Browser } from './browser'
 import { browserHelp, browserInput, createBrowserAgent } from './browser-agent'
@@ -17,6 +18,10 @@ function localTime(date: Date) {
   return `${date.getFullYear()}-${two(date.getMonth()+1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
 }
 
+const imageSchema = z.object({
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  data: z.string().max(8_000_000)
+})
 const requestSchema = z.object({
   id: z.string().uuid(),
   sessionId: z.string().uuid(),
@@ -26,7 +31,9 @@ const requestSchema = z.object({
   workspace: z.string().max(4096).nullable(),
   thinking: z.string().max(20),
   contextWindow: z.number().int().positive().max(2_000_000),
+  maxOutput: z.number().int().positive().max(1_000_000).default(DEFAULT_MAX_OUTPUT),
   prompt: z.string().trim().min(1).max(12000),
+  images: z.array(imageSchema).max(4).optional(),
   // 地址栏选定的搜索引擎前缀，例如 https://www.bing.com/search?q=
   engine: z.string().max(2048).regex(/^https?:\/\/[^\s"'<>]+$/).default('https://www.bing.com/search?q='),
   skippedMessages: z.number().int().nonnegative().default(0),
@@ -75,6 +82,11 @@ export class Assistant {
     if (!config) throw new Error('请先在设置中选择或添加模型服务')
     const { model, provider, endpoint } = config
     if (request.service !== JSON.stringify([provider, endpoint, model, config.id])) throw new Error('模型服务已变更，请新建会话')
+    if (request.images?.length && provider !== 'gateway' && !supportsImages(config)) {
+      throw new Error('当前模型不支持图片输入，请在模型设置中确认或更换模型')
+    }
+    const images = request.images?.map(({ data, mimeType }) =>
+      ({ type: 'image' as const, data, mimeType }))
     const state = browser.state()
     const target = state.tabs.find(t => t.id === state.active && t.profile === request.profile)
     if (!target) throw new Error('账号空间已切换，请重新发送')
@@ -135,13 +147,13 @@ ${this.skills.prompt(request.skills)}`
       send({ id, type: 'status', value: '正在生成回答…' })
       if (provider !== 'gateway') {
         const host = createHost(request, this.workspaces, this.policy, send, this.media)
-        await runAgent({ config, key: apiKey, request, system, content: prompt, signal, send, host, browser: pageAgent })
+        await runAgent({ config, key: apiKey, request, system, content: prompt, images, signal, send, host, browser: pageAgent })
       } else {
         const { ToolLoopAgent, tool, isStepCount } = await import('ai')
         const canPropose = /打开|搜索|搜一下|查找|\b(open|search|find)\b/i.test(prompt)
         const agent = new ToolLoopAgent({
           model: (await import('@ai-sdk/gateway')).createGateway({ apiKey })(model),
-          instructions: system, maxRetries: 0, stopWhen: isStepCount(12),
+          instructions: system, maxRetries: 0, maxOutputTokens: request.maxOutput, stopWhen: isStepCount(12),
           prepareStep: ({ stepNumber }) => stepNumber >= 11 ? { toolChoice: 'none' } : {},
           tools: {
             browser: tool({
@@ -161,7 +173,17 @@ ${this.skills.prompt(request.skills)}`
           }
         })
         const result = await agent.stream({
-          messages: [...request.history, { role: 'user', content: prompt }], abortSignal: signal
+          messages: [...request.history, {
+            role: 'user',
+            content: images?.length
+              ? [{ type: 'text', text: prompt }, ...images.map(image => ({
+                  type: 'image' as const,
+                  image: `data:${image.mimeType};base64,${image.data}`,
+                  mediaType: image.mimeType
+                }))]
+              : prompt
+          }],
+          abortSignal: signal
         })
         let received = false
         for await (const part of result.stream) {

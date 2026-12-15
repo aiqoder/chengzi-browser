@@ -8,7 +8,7 @@ import type { BrowserAction, BrowserState, Page, Rect, Site, Tab } from '../shar
 import { Downloads } from './browser-downloads'
 import { readPage } from './browser-page'
 import { partitionName, removePartition, saveProfiles, validColor, type Profile } from './browser-profiles'
-import { httpUrl, newTab, restoreTabs, saveTabs } from './browser-store'
+import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle } from './browser-store'
 
 interface Entry {
   tab: Tab
@@ -159,7 +159,7 @@ export class Browser {
         this.open(action.url ?? '', action.profile ?? entry.tab.profile)
         break
       case 'navigate': {
-        const url = httpUrl(action.url)
+        const url = pageUrl(action.url)
         if (!url) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
         this.load(entry, url)
         break
@@ -229,11 +229,44 @@ export class Browser {
     }
   }
 
+  /** 右键「查看源代码」：在新标签打开当前页的 view-source 视图（Chromium 自带渲染）。 */
+  viewSource(): void {
+    if (this.disposed) return
+    const { tab } = this.active
+    if (!tab.url || tab.error) throw new Error('请先打开网页')
+    if (isSource(tab.url)) return
+    this.open(`view-source:${tab.url}`, tab.profile)
+  }
+
+  /** 右键「打印」：调系统打印对话框；取消打印不算错误。 */
+  printPage(): void {
+    if (this.disposed) return
+    const { tab, view } = this.active
+    const wc = view?.webContents
+    if (!wc || wc.isDestroyed() || !tab.url || tab.error) throw new Error('请先打开网页')
+    wc.print({ printBackground: true }, (success, reason) => {
+      if (!success && reason && !/cancel/i.test(reason)) {
+        void dialog.showMessageBox(this.win, { message: `打印失败：${reason}` })
+      }
+    })
+  }
+
+  /** 右键「检查」：打开开发者工具并定位到坐标处的元素。 */
+  inspect(x: number, y: number): void {
+    if (this.disposed) return
+    const { tab, view } = this.active
+    const wc = view?.webContents
+    if (!wc || wc.isDestroyed() || !tab.url || tab.error) throw new Error('请先打开网页')
+    // 源代码页没有可检查的 DOM，DevTools 自己会给出提示，这里只保证不报错。
+    wc.inspectElement(Math.round(x), Math.round(y))
+  }
   // The native view sits above the shell. Keep a transient backdrop while a
   // toolbar popup covers it, never returning a frame from a different document.
   async preview(id: string) {
     const { tab, view, doc } = this.active
     if (!view || view !== this.visible || tab.id !== id || view.webContents.isDestroyed()) return ''
+    // 源代码页没有可捕获的合成帧，直接退回无背景。
+    if (isSource(tab.url)) return ''
     const frame = await view.webContents.capturePage()
     if (view !== this.visible || this.active.doc !== doc || frame.isEmpty()) return ''
     return `data:image/jpeg;base64,${frame.toJPEG(90).toString('base64')}`
@@ -638,7 +671,7 @@ export class Browser {
 
   private open(raw: string, profile: string, background = false): void {
     this.requireProfile(profile)
-    const url = raw === '' ? '' : httpUrl(raw)
+    const url = raw === '' ? '' : pageUrl(raw)
     if (url === undefined) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
     const existing = url && this.entries.find(e => e.tab.url === url && e.tab.profile === profile)
     if (existing) {
@@ -694,7 +727,7 @@ export class Browser {
     const wc = entry.view.webContents
     delete tab.page
     if (tab.url !== url) {
-      tab.title = new URL(url).hostname
+      tab.title = urlTitle(url)
       tab.favicon = undefined
     }
     tab.url = url
@@ -744,6 +777,7 @@ export class Browser {
     wc.on('before-input-event', () => {
       if (live() && entry === this.active) entry.lastUsed = this.serial++
     })
+    // 网页自身发起的跳转仍只放行 http(s)：view-source 只由右键菜单、地址栏和恢复标签发起。
     const filter = (event: { url: string; preventDefault(): void }) => {
       if (!httpUrl(event.url)) event.preventDefault()
     }
@@ -766,7 +800,7 @@ export class Browser {
       tab.forward = wc.navigationHistory.canGoForward()
     }
     const visit = () => {
-      if (!isPrivate(tab.profile) && !tab.error && tab.url && tab.url === wc.getURL()) {
+      if (!isPrivate(tab.profile) && !tab.error && tab.url && !isSource(tab.url) && tab.url === wc.getURL()) {
         this.send('visit', {
           title: tab.title, url: tab.url, time: Date.now(), profile: tab.profile, favicon: tab.favicon
         })
@@ -774,7 +808,8 @@ export class Browser {
     }
     const commit = (raw: string, sameDocument: boolean) => {
       if (!live()) return
-      const url = httpUrl(raw)
+      // 源代码页的 did-navigate 回报的是内层 http 地址，真实地址以 getURL 为准
+      const url = pageUrl(wc.getURL()) ?? httpUrl(raw)
       // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
       if (!sameDocument) entry.doc = randomUUID()
       entry.pending = false
@@ -788,7 +823,7 @@ export class Browser {
         tab.loading = wc.isLoadingMainFrame()
       } else {
         tab.favicon = undefined
-        tab.title = new URL(url).hostname
+        tab.title = urlTitle(url)
       }
       history()
       this.publish()
@@ -796,7 +831,7 @@ export class Browser {
     }
     wc.on('did-start-navigation', event => {
       if (!live() || !event.isMainFrame) return
-      if (event.isSameDocument || !httpUrl(event.url)) return
+      if (event.isSameDocument || !pageUrl(event.url)) return
       // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
       entry.doc = randomUUID()
       entry.consoleCounts = { warnings: 0, errors: 0 }
@@ -811,7 +846,8 @@ export class Browser {
     })
     wc.on('did-finish-load', () => {
       if (!live() || tab.error || wc.getURL() !== tab.url) return
-      tab.title = wc.getTitle().trim().slice(0, 512) || tab.title
+      tab.title = isSource(tab.url) ? urlTitle(tab.url)
+        : wc.getTitle().trim().slice(0, 512) || tab.title
       visit()
     })
     wc.on('did-stop-loading', () => {
@@ -819,10 +855,11 @@ export class Browser {
       entry.pending = false
       tab.loading = false
       if (!tab.error) {
-        const actual = httpUrl(wc.getURL())
+        const actual = pageUrl(wc.getURL())
         if (actual) {
           tab.url = actual
-          tab.title = wc.getTitle().trim().slice(0, 512) || new URL(actual).hostname
+          tab.title = isSource(actual) ? urlTitle(actual)
+            : wc.getTitle().trim().slice(0, 512) || urlTitle(actual)
         } else tab.error = '网页未加载，请重试'
       }
       history()
@@ -830,19 +867,20 @@ export class Browser {
     })
     wc.on('did-fail-load', (_event, code, description, raw, main) => {
       if (!live() || !main || code === -3) return
-      const url = httpUrl(raw)
-      if (url) tab.url = url
+      const url = pageUrl(raw)
+      // 源代码页失败时事件回报的是内层地址，别把 view-source: 前缀丢掉。
+      if (url && !(isSource(tab.url) && tab.url === `view-source:${url}`)) tab.url = url
       history()
       this.fail(entry, `网页加载失败（${description || code}）`)
     })
     wc.on('page-title-updated', (_event, title) => {
-      if (!live() || tab.error || wc.getURL() !== tab.url) return
-      tab.title = title.trim().slice(0, 512) || new URL(tab.url).hostname
+      if (!live() || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
+      tab.title = title.trim().slice(0, 512) || urlTitle(tab.url)
       this.publish()
     })
     wc.on('page-favicon-updated', (_event, urls) => {
       // The shell's <img> uses a persistent session, never request private favicons there.
-      if (!live() || isPrivate(tab.profile) || tab.error || wc.getURL() !== tab.url) return
+      if (!live() || isPrivate(tab.profile) || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
       tab.favicon = urls.map(httpUrl).find(Boolean)
       this.publish()
     })
@@ -872,11 +910,26 @@ export class Browser {
       if (params.editFlags.canCopy) items.push({ label: '复制', role: 'copy' })
       if (params.isEditable) items.push({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste })
       if (items.length) items.push({ type: 'separator' })
+      const page = tab.url && !tab.error && !isSource(tab.url)
       items.push(
         { label: '后退', enabled: tab.back, click: () => this.act({ type: 'back' }) },
         { label: '前进', enabled: tab.forward, click: () => this.act({ type: 'forward' }) },
         { label: '重新加载', click: () => this.act({ type: 'reload' }) }
       )
+      // 源代码页没有可检查的 DOM，检查与查看源代码对它也不适用。
+      if (page) {
+        const run = (task: () => void) => () => {
+          try { task() } catch (error) {
+            void dialog.showMessageBox(this.win, { message: (error as Error).message })
+          }
+        }
+        items.push(
+          { type: 'separator' },
+          { label: '打印…', click: run(() => this.printPage()) },
+          { label: '查看网页源代码', click: run(() => this.viewSource()) },
+          { label: '检查', click: run(() => this.inspect(params.x, params.y)) }
+        )
+      }
       Menu.buildFromTemplate(items).popup({ window: this.win })
     })
     return view
