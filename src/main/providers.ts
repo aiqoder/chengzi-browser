@@ -1,4 +1,4 @@
-import { safeStorage } from 'electron'
+import { storage } from './secure-storage'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -48,14 +48,6 @@ function normalize(input: ModelConfig, probing = false): ModelConfig {
     throw new Error('最大输出必须是 256 到 1,000,000 之间的整数')
   }
   return { id, name, provider, endpoint, model, models, contextWindow, reasoning, vision, maxOutput, hasKey: false }
-}
-
-function storage() {
-  if (!safeStorage.isEncryptionAvailable() ||
-      (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) {
-    throw new Error('系统密钥存储不可用，请解锁系统密钥库后重试')
-  }
-  return safeStorage
 }
 
 function decrypt(encrypted?: string) {

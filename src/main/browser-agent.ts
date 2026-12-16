@@ -121,6 +121,10 @@ const alias: Record<string, CommandName> = {
   downloads: 'downloads', downloadList: 'downloads', transfers: 'downloads'
 }
 
+const scrollTitles = new Map([
+  ['up', '向上滚动'], ['down', '向下滚动'], ['top', '滚动到顶部'], ['bottom', '滚动到底部']
+])
+
 const NON_INTERACTIVE = new Set<CommandName>([
   'snapshot', 'elements', 'find', 'query', 'get', 'state', 'inspect', 'styles', 'box',
   'screenshot', 'network', 'request', 'console', 'cookies', 'storage', 'media', 'diagnostics', 'tabs',
@@ -227,10 +231,11 @@ export function createBrowserAgent(
   let calls = 0
   let lastTrace: ReturnType<typeof analyzeTrace> | null = null
 
-  function select(next: string) {
+  function select(next: string, step: TimelineStep) {
     browser.lockAgentTab(id, next, tab.profile)
     dropCdp()
     tabId = next
+    browser.agentStep(id, tabId, step)
     lastPage = undefined
     rebind()
   }
@@ -360,10 +365,12 @@ export function createBrowserAgent(
 
   /** 页面命令的唯一入口：统一带上文档身份，并回收页面回报的身份。 */
   async function page(wc: Electron.WebContents, action: PageAction, argument = '', value = '') {
+    const doc = bound.doc
     const reply = await runPageCommand(wc, {
       action, argument, value, turn: id, since, expires: Date.now() + 8000
     })
     remember(reply)
+    if (reply.highlight && !reply.error) browser.agentHighlight(id, tabId, doc, reply.highlight)
     return reply
   }
 
@@ -401,11 +408,11 @@ export function createBrowserAgent(
     }
   }
 
-  async function execute(input: Input, abort: AbortSignal, parent?: string) {
+  async function execute(input: Input, abort: AbortSignal, step: TimelineStep) {
     const name = (alias[input.action] ?? input.action) as CommandName
     const arg = input.target ?? ''
     const value = input.value ?? ''
-    if (parent) {
+    if (step.parent) {
       // 子任务只读：主任务已读取的正文，加上纯观察类命令
       if (!['get', 'snapshot'].includes(name)) throw new Error('子任务只能查看主任务已读取的正文')
       if (!lastPage) throw new Error('尚未读取网页')
@@ -426,7 +433,7 @@ export function createBrowserAgent(
       const url = httpUrl(arg)
       if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
       if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      select(browser.openAgentTab(url, tab.profile, background, id))
+      select(browser.openAgentTab(url, tab.profile, background, id), step)
       await settle(abort)
       return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(tab.profile).findIndex(item => item.id === tabId) }
     }
@@ -448,7 +455,7 @@ export function createBrowserAgent(
       const wanted = pageOf(arg)
       if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings，或 chengzi://downloads 这类应用内页面地址')
       if (!policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      select(browser.agentOpenPage(tab.profile, wanted, id))
+      select(browser.agentOpenPage(tab.profile, wanted, id), step)
       return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
     }
     if (name === 'switchTab') {
@@ -457,7 +464,7 @@ export function createBrowserAgent(
       const list = browser.agentTabs(tab.profile)
       const picked = list[index]
       if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
-      select(picked.id)
+      select(picked.id, step)
       await settle(abort)
       return { switched: true, url: bound.url, title: browser.agentTabs(tab.profile)[index]?.title }
     }
@@ -478,6 +485,9 @@ export function createBrowserAgent(
 
     if (!tabId) throw new Error('请先用 open 打开网址')
     browser.lockAgentTab(id, tabId, tab.profile)
+    const effect = name === 'click' || name === 'dblclick' ? 'click'
+      : ['snapshot', 'elements', 'find', 'query', 'get', 'audit'].includes(name) ? 'scan' : undefined
+    browser.agentStep(id, tabId, step, effect)
     if (!bound) rebind()
     let live = start(abort)
     // 从历史恢复的后台标签可能刚开始加载。
@@ -574,7 +584,7 @@ export function createBrowserAgent(
         return reply.data
       }
       case 'scroll': {
-        const direction = ['up', 'down', 'top', 'bottom'].includes(arg) ? arg : 'down'
+        const direction = scrollTitles.has(arg) ? arg : 'down'
         const reply = await call('scroll', direction)
         return reply.data
       }
@@ -1043,14 +1053,14 @@ export function createBrowserAgent(
     abort.throwIfAborted()
     if (closed || cancelled || ++calls > 200) throw new Error('浏览器任务已停止或达到调用上限')
     const name = (alias[input.action] ?? input.action) as CommandName
-    const title = names[name] ?? input.action
+    const title = name === 'scroll' ? scrollTitles.get(input.target ?? '') ?? '向下滚动' : names[name]
     const step: TimelineStep = {
       id: randomUUID(), parent, title, started: Date.now(), status: 'running',
       args: (input.target ?? '').slice(0, 120) + (input.value ? ` ${input.value.slice(0, 80)}` : '')
     }
     send({ id, type: 'timeline', step: { ...step } })
     try {
-      const data = await execute(input, abort, parent)
+      const data = await execute(input, abort, step)
       abort.throwIfAborted()
       step.status = 'done'
       const result = data as { items?: unknown[]; count?: number; nodes?: number; total?: number; saved?: boolean | string; bytes?: number; name?: string }
@@ -1070,6 +1080,7 @@ export function createBrowserAgent(
       throw new Error(step.result)
     } finally {
       step.duration = Date.now() - step.started
+      if (!parent && tabId) browser.agentStep(id, tabId, step)
       send({ id, type: 'timeline', step })
     }
   }

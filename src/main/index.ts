@@ -159,7 +159,7 @@ async function start() {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
       message: '清除所有账号空间的浏览数据和应用设置？',
-      detail: '将停止任务和下载，清除所有网站登录状态、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
+      detail: '将停止任务和下载，清除所有网站登录状态、已保存的登录账号、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
     })
     if (response !== 1 || closing || resetting) return
     resetting = true
@@ -183,6 +183,9 @@ async function start() {
       // clear it or delete user-managed downloads, skills or workspaces.
       for (const file of readdirSync(directory, { withFileTypes: true })) {
         if (!file.isFile()) continue
+        if (/^login-accounts-p_[a-z0-9_]{1,64}\.json(?:\.tmp)?$/.test(file.name)) {
+          rmSync(join(directory, file.name))
+        }
         if (/^(?:tabs|profiles|schedules|providers|model|permissions|workspace-recent)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }

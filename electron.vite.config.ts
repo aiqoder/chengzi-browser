@@ -2,8 +2,6 @@ import { resolve } from 'node:path'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'electron-vite'
 
-const cjs = { format: 'cjs', entryFileNames: 'index.cjs' } as const
-
 export default defineConfig({
   main: {
     build: {
@@ -15,7 +13,15 @@ export default defineConfig({
       }
     }
   },
-  preload: { build: { outDir: 'dist/preload', rollupOptions: { output: cjs } } },
+  preload: {
+    build: {
+      outDir: 'dist/preload',
+      rollupOptions: {
+        input: { index: resolve('src/preload/index.ts'), accounts: resolve('src/preload/accounts.ts') },
+        output: { format: 'cjs', entryFileNames: '[name].cjs' }
+      }
+    }
+  },
   renderer: {
     plugins: [vue()],
     resolve: { alias: { '@': resolve('src/renderer/src') } },

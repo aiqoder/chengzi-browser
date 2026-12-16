@@ -115,7 +115,7 @@ function openProfiles(id?: string) {
 
 function measure() {
   const rect = viewport.value?.getBoundingClientRect()
-  if (!rect || panel.value || active.value?.locked || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
+  if (!rect || panel.value || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
     api.bounds(null)
     return
   }
@@ -313,7 +313,7 @@ onMounted(async () => {
         <i v-if="chatBadge || taskBadge" class="badge" role="status" aria-label="有新结果" />
       </button>
       <div ref="tabs" class="tabs" @wheel="e => { if (tabs) tabs.scrollLeft += e.deltaY }">
-        <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: !panel && tab.id === state.active, locked: tab.locked }"
+        <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: !panel && tab.id === state.active, locked: tab.locked, working: !!tab.activity }"
           :title="`${tab.locked ? 'AI 操作中 · 只读\n' : ''}「${profileName}」${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
           @contextmenu.prevent="showTabMenu($event, tab.id)"
           @dragstart="dragged = tab.id" @dragend="dragged = ''" @dragover.prevent
@@ -469,6 +469,12 @@ onMounted(async () => {
 .badge { display:block; flex:none; width:8px; height:8px; background:var(--danger); border-radius:50% }
 .lock { width:14px; height:14px; margin-inline:4px; color:var(--accent) }
 .locked .tabLabel { min-width:0 }
+.tab.working::after { content:''; position:absolute; bottom:0; left:6px; right:6px; height:2px; border-radius:2px;
+  background:linear-gradient(100deg,#6884ff,#43d5d3,#9471ff,#6884ff) 0 0 / 200% 100%; pointer-events:none }
+@media (prefers-reduced-motion:no-preference) {
+  .tab.working::after { animation:task-flow 2.4s linear infinite }
+}
+@keyframes task-flow { to { background-position:200% 0 } }
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }

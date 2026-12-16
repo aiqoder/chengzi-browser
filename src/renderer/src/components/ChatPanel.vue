@@ -9,6 +9,7 @@ import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '..
 import { act, active, api, cleanError, copy, engine, engines, manage, markCompleted, model, navigate, notes, panel, profile, searchURL, state, toast } from '@/stores/browser'
 import { chats, defaults, forget, persist, service } from '@/stores/conversations'
 import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
+import AgentStatus from './AgentStatus.vue'
 import ChatHistory from './ChatHistory.vue'
 import SchedulePanel from './SchedulePanel.vue'
 import BackgroundTasks from './composer/BackgroundTasks.vue'
@@ -44,6 +45,10 @@ const readonly = computed(() => !!chat.value && (!model.value || chat.value.serv
 const pending = ref(new Set<string>())
 const progress = ref<Record<string, string>>({})
 const running = computed(() => chat.value?.turns.find(t => pending.value.has(t.id)))
+const taskTab = computed(() => {
+  const id = running.value?.id
+  return id ? state.value.tabs.find(t => t.activity?.runId === id) : undefined
+})
 const input = ref<InstanceType<typeof EditorCm>>()
 const flow = ref<HTMLElement>()
 const draft = ref('')
@@ -469,8 +474,13 @@ async function send(value = draft.value, retry?: Turn) {
           @click="workspace(path)"><span class="clip">{{ shorten(path) }}</span></UiButton>
         <UiButton v-if="options.workspace" size="small" @click="workspace(null)">移除工作目录</UiButton>
       </div>
+      <button v-if="taskTab" class="row watch-task" :title="taskTab.title" @click="act({ type: 'switch', id: taskTab.id })">
+        <AgentStatus :activity="taskTab.activity" />
+        <span class="clip muted">{{ taskTab.title }}</span>
+        <span class="row watch-link">查看操作<MousePointer2 /></span>
+      </button>
       <div class="composer" @paste.capture="paste">
-        <div v-if="targetId" class="row target" :class="{ invalid: targetError }" :title="page?.url">
+        <div v-if="targetId && taskTab?.id !== targetId" class="row target" :class="{ invalid: targetError }" :title="page?.url">
           <Globe2 /><span class="clip">{{ targetError || '操作网页 · ' + page?.title }}</span>
           <button v-if="!running" class="ico" title="移除指定网页" @click="targets.delete(current); focus()"><X /></button>
         </div>
@@ -548,6 +558,13 @@ article { max-width:800px; margin:0 auto 26px }
 .action .ui-btn + .ui-btn { margin-left:8px }
 footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,36px) 18px; position:relative }
 .unread.ui-btn { position:absolute; right:16px; bottom:100%; box-shadow:var(--shadow); background:var(--paper) }
+.watch-task { background:linear-gradient(110deg,var(--tint),var(--soft)); padding:11px 14px; border-radius:12px;
+  width:100%; margin-bottom:8px; gap:12px; font-size:12px; text-align:left }
+.watch-task:hover { box-shadow:inset 0 0 0 1px var(--accent) }
+.watch-task .agent-status { flex:none; max-width:65% }
+.watch-link { flex:none; margin-left:auto; color:var(--accent); font-weight:550; gap:4px }
+.watch-link svg { width:14px; height:14px }
+@container (width < 450px) { .watch-task .muted { display:none } }
 .composer { background:var(--paper); border:1px solid var(--edge); padding:8px; border-radius:15px; font-size:12px }
 .target { width:fit-content; max-width:100%; margin-bottom:6px; padding:3px 5px 3px 9px; border-radius:8px;
   background:var(--tint); color:var(--accent); min-height:28px }

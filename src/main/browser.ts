@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { defaultProfile, isPrivate, pageTitles, profileColors, type ManagementPage } from '../shared/browser-extra'
-import type { BrowserAction, BrowserState, Page, Rect, Site, Tab } from '../shared/types'
+import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, Page, Rect, Site, Tab, TimelineStep } from '../shared/types'
 import { Downloads } from './browser-downloads'
+import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
 import { partitionName, removePartition, saveProfiles, validColor, type Profile } from './browser-profiles'
 import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle } from './browser-store'
@@ -17,6 +18,7 @@ interface Entry {
   lastUsed: number
   holds: number
   agent?: string // 本轮新建、结束时可回收
+  activity?: AgentActivity
   lockedBy?: string // 当前任务独占，接手保留与操作锁相互独立
   /**
    * 文档代号：跨文档导航（含刷新）才换，同文档路由变化不换。
@@ -61,12 +63,14 @@ export class Browser {
   /** 按账号空间记录被静音的站点（origin），与标签的 muted 标记保持同步。 */
   private readonly muted = new Map<string, Set<string>>()
   private readonly downloads: Downloads
+  private readonly accounts: LoginAccounts
   private readonly limit: number
   private autoCloseAI: boolean
   private readonly pendingSpaces = new Set<string>()
   private serial = 0
   private active: Entry
-  private visible?: WebContentsView
+  private attached?: WebContentsView
+  private get visible() { return this.active.lockedBy ? undefined : this.attached }
   private area: Rect | null = null
   private timer?: NodeJS.Timeout
   private disposed = false
@@ -78,6 +82,7 @@ export class Browser {
     private readonly bindShortcuts: (wc: WebContents) => void
   ) {
     this.file = join(directory, 'tabs.json')
+    this.accounts = new LoginAccounts(win, directory)
     this.downloads = new Downloads(join(directory, 'downloads'), () => this.send('state', this.state()))
     const saved = restoreTabs(this.file)
     const limit = Number(process.env.CHENGZI_MAX_TABS)
@@ -128,7 +133,8 @@ export class Browser {
     return {
       autoCloseAI: this.autoCloseAI,
       tabs: this.tabsFor(this.active.tab.profile).map(e => ({
-        ...e.tab, locked: !!e.lockedBy, zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
+        ...e.tab, locked: !!e.lockedBy, activity: e.activity,
+        zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
           ? Math.round(e.view.webContents.getZoomFactor() * 100) : undefined
       })),
       active: this.active.tab.id,
@@ -366,20 +372,27 @@ export class Browser {
   // toolbar popup covers it, never returning a frame from a different document.
   async preview(id: string) {
     const { tab, view, doc } = this.active
-    if (!view || (!this.active.lockedBy && view !== this.visible) || tab.id !== id || view.webContents.isDestroyed()) return ''
+    if (!view || view !== this.attached || tab.id !== id || view.webContents.isDestroyed()) return ''
     // 源代码页没有可捕获的合成帧，直接退回无背景。
     if (isSource(tab.url)) return ''
     // A hidden or newly attached view may not have a composited frame yet.
     const frame = await view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null)
     if (!frame || view !== this.active.view || this.active.doc !== doc || frame.isEmpty()) return ''
-    return `data:image/jpeg;base64,${frame.toJPEG(90).toString('base64')}`
+    // 限制连续预览的编码和 IPC 开销，保留普通工具栏截图的原始分辨率。
+    const preview = this.active.lockedBy && frame.getSize().width > 1920 ? frame.resize({ width: 1920 }) : frame
+    return `data:image/jpeg;base64,${preview.toJPEG(this.active.lockedBy ? 82 : 90).toString('base64')}`
   }
 
   async taskPreview(id: string) {
     const entry = this.active
     const { doc, lockedBy } = entry
     if (!lockedBy || entry.tab.id !== id || entry.pending || entry.tab.error || !entry.view) return {}
-    const image = await this.preview(id)
+    // 切走时 Chromium 可能丢弃尚未合成的帧，避免卡住本次预览。
+    let timer: NodeJS.Timeout | undefined
+    const image = await Promise.race([
+      this.preview(id), new Promise<string>(resolve => { timer = setTimeout(() => resolve(''), 1000) })
+    ]).finally(() => clearTimeout(timer))
+    if (entry !== this.active || entry.doc !== doc || entry.lockedBy !== lockedBy) return {}
     // 离屏页面可能没有合成帧，退回到只读正文，避免把原生网页放回前台。
     const text = image ? undefined : await this.read(id, doc).then(page => page.text.slice(0, 4000)).catch(() => '')
     if (entry !== this.active || entry.doc !== doc || entry.lockedBy !== lockedBy) return {}
@@ -448,10 +461,32 @@ export class Browser {
     }
   }
 
+  // 只广播真实工具步骤的展示字段，参数、表单值和执行结果不进入标签状态。
+  agentStep(runId: string, id: string, { id: stepId, title, status, started }: TimelineStep, effect?: AgentActivity['effect']) {
+    const entry = this.entries.find(e => e.tab.id === id && e.lockedBy === runId)
+    if (!entry || this.pendingSpaces.has(entry.tab.profile)) return
+    if (status === 'running') {
+      for (const other of this.entries) {
+        if (other.activity?.runId === runId) delete other.activity
+      }
+      entry.activity = { runId, id: stepId, title, status, started, effect }
+    } else if (entry.activity?.id === stepId) {
+      entry.activity.status = status
+    } else return
+    if (entry.tab.profile === this.active.tab.profile) this.send('state', this.state())
+  }
+
+  agentHighlight(runId: string, id: string, doc: string, target: AgentTarget) {
+    const entry = this.entries.find(e => e.tab.id === id && e.lockedBy === runId)
+    if (!entry?.activity || entry.doc !== doc || entry.activity.status !== 'running') return
+    entry.activity.target = target
+    if (entry.tab.profile === this.active.tab.profile) this.send('state', this.state())
+  }
+
   agentResize(id: string, width: number, height: number) {
     const entry = this.entries.find(e => e.tab.id === id)
     if (!entry?.view || !entry.lockedBy) throw new Error('任务标签不可用')
-    entry.view.setBounds({ x: 0, y: 0, width, height })
+    entry.view.setBounds({ x: -width - 1, y: 0, width, height })
     return { requested: { width, height }, content: entry.view.getBounds() }
   }
 
@@ -475,6 +510,7 @@ export class Browser {
     if (!temporary && !owned.length && !locked.length) return
     for (const entry of locked) {
       delete entry.lockedBy
+      delete entry.activity
       const wc = entry.view?.webContents
       if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
     }
@@ -766,6 +802,7 @@ export class Browser {
       Object.assign(entry.tab, { back: false, forward: false, loading: false, error: undefined })
     }
     if (entries.length) this.publish()
+    if (!isPrivate(id)) this.accounts.clear(id)
     await ses.closeAllConnections()
     await ses.clearStorageData()
     await ses.clearCache()
@@ -837,19 +874,24 @@ export class Browser {
     if (this.win.isDestroyed()) return
     // Never show a previous document under the address of a pending load.
     const { view, tab, pending } = this.active
-    const next = this.area && !this.active.lockedBy && !pending && !tab.error && tab.url ? view : undefined
-    if (this.visible && this.visible !== next) this.detach(this.visible)
+    const next = this.area && !pending && !tab.error && tab.url ? view : undefined
+    if (this.attached && this.attached !== next) this.detach(this.attached)
     if (!next || !this.area) return
-    next.setBounds(this.area)
-    if (this.visible !== next) {
+    if (this.active.lockedBy) {
+      // 分离的视图没有合成帧。让 Chromium 在窗口左侧之外渲染，保持任务原有视口。
+      const { width, height } = next.getBounds()
+      next.setBounds({ x: -width - 1, y: 0, width, height })
+      if (next.webContents.isFocused()) this.win.webContents.focus()
+    } else next.setBounds(this.area)
+    if (this.attached !== next) {
       this.win.contentView.addChildView(next)
       next.setVisible(true)
-      this.visible = next
+      this.attached = next
     }
   }
 
   private detach(view: WebContentsView): void {
-    this.visible = undefined
+    this.attached = undefined
     if (!this.win.isDestroyed()) {
       const focused = !view.webContents.isDestroyed() && view.webContents.isFocused()
       view.setVisible(false)
@@ -864,7 +906,7 @@ export class Browser {
     entry.view = undefined
     entry.pending = false
     entry.find = undefined
-    if (this.visible === view) this.detach(view)
+    if (this.attached === view) this.detach(view)
     if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
   }
 
@@ -988,8 +1030,10 @@ export class Browser {
   private createView(entry: Entry): WebContentsView {
     const { tab } = entry
     const ses = this.sessionFor(tab.profile)
+    const accounts = !isPrivate(tab.profile) && !tab.scheduled
     const view = new WebContentsView({
       webPreferences: {
+        preload: accounts ? join(__dirname, '../preload/accounts.cjs') : undefined,
         session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
         navigateOnDragDrop: false
@@ -1000,6 +1044,9 @@ export class Browser {
     const wc = view.webContents
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
+    if (accounts) this.accounts.bind(view, tab.profile, () =>
+      live() && entry === this.active && this.visible === view && !entry.pending && !tab.error &&
+      !this.cleaning.has(tab.profile) ? entry.doc : undefined)
     entry.consoleCounts = { warnings: 0, errors: 0 }
     wc.on('console-message', details => {
       if (!live() || !entry.consoleCounts || details.frame !== wc.mainFrame) return
@@ -1011,6 +1058,9 @@ export class Browser {
       if (!live() || entry !== this.active || entry.tab.scheduled) return
       entry.lastUsed = this.serial++
     }
+    wc.on('focus', () => {
+      if (live() && entry.lockedBy && !this.win.isDestroyed()) this.win.webContents.focus()
+    })
     wc.on('before-input-event', touch)
     wc.on('before-mouse-event', (_, input) => { if (input.type === 'mouseDown') touch() })
     // 网页自身发起的跳转仍只放行 http(s)：view-source 只由右键菜单、地址栏和恢复标签发起。
@@ -1056,6 +1106,7 @@ export class Browser {
       const url = pageUrl(wc.getURL()) ?? httpUrl(raw)
       // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
       if (!sameDocument) entry.doc = randomUUID()
+      if (entry.activity) delete entry.activity.target
       entry.pending = false
       if (!url) {
         this.fail(entry, '不支持的地址')
@@ -1079,6 +1130,7 @@ export class Browser {
       if (event.isSameDocument || !pageUrl(event.url)) return
       // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
       entry.doc = randomUUID()
+      if (entry.activity) delete entry.activity.target
       entry.consoleCounts = { warnings: 0, errors: 0 }
       tab.loading = true
       if (tab.error) entry.pending = true
@@ -1142,7 +1194,7 @@ export class Browser {
     wc.on('destroyed', () => {
       if (entry.view !== view || this.disposed) return
       entry.view = undefined
-      if (this.visible === view) this.detach(view)
+      if (this.attached === view) this.detach(view)
       this.fail(entry, '网页已关闭，请重新加载')
     })
     wc.on('context-menu', (_event, params) => {

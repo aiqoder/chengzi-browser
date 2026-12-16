@@ -74,8 +74,8 @@ async function clean() {
   </form>
   <section v-else-if="confirmation" class="stack">
     <strong>{{ confirmation.deleting ? '删除空间' : '清除网站数据' }}「{{ confirmation.item.name }}」？</strong>
-    <div v-if="confirmation.deleting">此空间的登录状态、历史、书签、笔记、对话和定时任务将被删除，无法恢复。已下载的文件不受影响。</div>
-    <div v-else>该空间所有网站需要重新登录。已打开的页面会重新加载，未保存的输入将丢失。其他空间不受影响。</div>
+    <div v-if="confirmation.deleting">此空间的登录状态、已保存的登录账号、历史、书签、笔记、对话和定时任务将被删除，无法恢复。已下载的文件不受影响。</div>
+    <div v-else>该空间已保存的登录账号将被清除，所有网站需要重新登录。已打开的页面会重新加载，未保存的输入将丢失。其他空间不受影响。</div>
     <div class="row">
       <span class="spacer" />
       <button class="plain" :disabled="busy" @click="confirmation = undefined">取消</button>

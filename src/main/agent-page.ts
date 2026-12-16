@@ -1,4 +1,5 @@
 import type { WebContents } from 'electron'
+import type { AgentTarget } from '../shared/types'
 
 export type PageAction =
   | 'snapshot' | 'elements' | 'query' | 'find' | 'get' | 'inspect' | 'styles' | 'box' | 'state'
@@ -26,6 +27,7 @@ export interface Reply {
   timeOrigin?: number
   /** Never goes back to the model. */
   download?: string
+  highlight?: AgentTarget
 }
 
 /**
@@ -38,7 +40,7 @@ export interface Reply {
  * SPA 的 pushState 不会变，刷新或跨文档导航一定会变。这正好等于 ref 的
  * 真实生存期——同一文档里的路由切换，ref 仍然指向同一批节点。
  */
-function operate({ action, argument, value, turn, since, expires }: Command): Reply {
+function operate({ action, argument, value, turn, since, expires }: Command, visual: Pick<Reply, 'highlight'>): Reply {
   if (!document.body || Date.now() > expires) {
     return { error: '页面已变化或操作已超时，请重新 snapshot' }
   }
@@ -149,6 +151,17 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
     nodes.set(ref, { node: new WeakRef(el), fingerprint: fingerprint(el) })
   }
 
+  // 和动作共用已验证的节点。随命令回传坐标，不向网页注入可见元素或读取输入值。
+  const highlight = (node: HTMLElement) => {
+    const rect = node.getBoundingClientRect()
+    if (!innerWidth || !innerHeight || !rect.width || !rect.height) return
+    visual.highlight = {
+      label: !node.matches(INTERACTIVE) || node.isContentEditable || sensitive(node) ? '' : label(node).slice(0, 32),
+      x: rect.x / innerWidth, y: rect.y / innerHeight,
+      width: rect.width / innerWidth, height: rect.height / innerHeight
+    }
+  }
+
   // ---- 导航与诊断类，不依赖 ref ----
   if (action === 'scroll') {
     const before = Math.round(scrollY)
@@ -211,6 +224,7 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
   if (action === 'tag') {
     const tagged = resolve(argument)
     if (!tagged) return { error: '目标已变化，请重新 snapshot 或 elements' }
+    highlight(tagged)
     // 隔离世界与主世界共享 DOM：打一个一次性属性，CDP 就能用它定位同一个节点。
     const marker = `cz${crypto.getRandomValues(new Uint32Array(2)).join('')}`
     tagged.setAttribute('data-cz-node', marker)
@@ -357,6 +371,7 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
   // ---- 需要 ref 的动作 ----
   const ref = argument
   const el = ref ? resolve(ref) : null
+  if (el && !['click', 'dblclick', 'scrollIntoView'].includes(action)) highlight(el)
 
   // ---- download：接受网址或 ref，都不依赖页面里有没有可点的元素 ----
   //
@@ -588,6 +603,7 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
         } else {
           results.push({ target: key, ok: false, detail: '该控件不支持填写' })
         }
+        if (results.at(-1)?.ok) highlight(target)
       } catch (error) {
         results.push({ target: key, ok: false, detail: error instanceof Error ? error.message : '填写失败' })
       }
@@ -606,11 +622,13 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
     const name = label(el) || el.localName
     if (action === 'scrollIntoView') {
       el.scrollIntoView({ block: 'center', behavior: 'instant' })
+      highlight(el)
       const box = el.getBoundingClientRect()
       return { data: { scrolled: true, centerX: Math.round(box.x + box.width / 2), centerY: Math.round(box.y + box.height / 2) } }
     }
     if (action === 'focus') {
       el.focus()
+      highlight(el)
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select()
       return { data: { focused: document.activeElement === el } }
     }
@@ -653,6 +671,7 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
         return { error: `内容超过长度限制（${el.maxLength}）` }
       }
       el.focus()
+      highlight(el)
       if (el.isContentEditable) {
         el.textContent = value
       } else {
@@ -709,6 +728,7 @@ function operate({ action, argument, value, turn, since, expires }: Command): Re
           notice: '目标被其他元素遮挡，已返回坐标，可用 CDP 真实点击或改用其他 ref'
         } }
       }
+      highlight(el)
       el.click()
       if (action === 'dblclick') {
         el.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, detail: 2 }))
@@ -730,8 +750,9 @@ export async function runPageCommand(wc: WebContents, command: Command, timeoutM
   // 包一层：把执行时所在文档的身份一起带回来。主进程用它确认命令确实落在
   // 任务绑定的那份文档上，而不是「校验时是旧文档、执行时已经换成新文档」。
   const code = `(() => {
-    const reply = (${operate.toString()})(${JSON.stringify(command)});
-    return { ...reply, timeOrigin: performance.timeOrigin };
+    const visual = {};
+    const reply = (${operate.toString()})(${JSON.stringify(command)}, visual);
+    return { ...reply, ...visual, timeOrigin: performance.timeOrigin };
   })()`
   let timer: NodeJS.Timeout | undefined
   try {

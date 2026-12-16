@@ -1,3 +1,18 @@
+/** 仅供观看操作的临时状态，坐标是相对于网页视口的比例。 */
+export interface AgentTarget {
+  label: string
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface AgentActivity extends Pick<TimelineStep, 'id' | 'title' | 'status' | 'started'> {
+  runId: string
+  effect?: 'scan' | 'click'
+  target?: AgentTarget
+}
+
 export interface Tab {
   id: string
   url: string
@@ -12,6 +27,7 @@ export interface Tab {
   error?: string
   muted?: boolean
   locked?: boolean
+  activity?: AgentActivity
   scheduled?: boolean
   selected?: boolean
 }
