@@ -7,7 +7,7 @@ import {
 } from 'lucide-vue-next'
 import {
   act, active, barFolder, bookmarks, currentProfile, dialog, folderOf, folders, justAdded, keys,
-  manage, marked, mod, popup, profileName, showProfiles, toast, type Popup
+  manage, marked, mod, panel, popup, profileName, showProfiles, toast, type Popup
 } from '@/stores/browser'
 import DownloadsPanel from './DownloadsPanel.vue'
 import QuickSites from './QuickSites.vue'
@@ -124,13 +124,13 @@ onUnmounted(() => clearTimeout(hover))
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
         <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>
         <hr>
-        <div class="row zoom">
+        <div v-if="!panel && !active?.locked" class="row zoom">
           缩放<span class="spacer" />
           <button class="ico" title="缩小" :disabled="!active?.url || zoom <= 25" @click="act({ type: 'zoom', delta: -1 })"><Minus /></button>
           <button class="percent" title="重置缩放" :disabled="!active?.url" @click="act({ type: 'zoom', delta: 0 })">{{ zoom }}%</button>
           <button class="ico" title="放大" :disabled="!active?.url || zoom >= 500" @click="act({ type: 'zoom', delta: 1 })"><Plus /></button>
         </div>
-        <button class="row option" @click="emit('find')"><Search />查找<small>{{ mod }}F</small></button>
+        <button v-if="panel === 'chat' || (!panel && !active?.locked)" class="row option" @click="emit('find')"><Search />查找<small>{{ mod }}F</small></button>
         <hr>
         <button class="row option" @click="manage('settings')"><Settings />设置<small>{{ mod }},</small></button>
         <button class="row option" @click="manage('settings', 'about')"><Info />关于橙子浏览器</button>

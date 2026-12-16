@@ -35,6 +35,7 @@ export const settingsSection = ref<SettingsSection>('appearance')
 export function manage(page: ManagementPage, section: SettingsSection = 'appearance') {
   dialog.value = ''
   popup.value = ''
+  panel.value = ''
   if (page === 'settings') settingsSection.value = section
   void act({ type: 'manage', page })
 }
@@ -49,7 +50,22 @@ export function showProfiles(tab = '') {
   dialog.value = 'profiles'
 }
 watch(dialog, value => { if (value !== 'profiles') copyTab.value = '' })
-export const panel = ref(false)
+// 固定页签独立于网页列表，保留上次选中的网页作为提问上下文。
+export const panel = ref<'' | 'chat' | 'tasks'>('')
+const unseen = { chat: ref(new Set<string>()), tasks: ref(new Set<string>()) }
+export const chatBadge = computed(() => !!profile.value && unseen.chat.value.has(profile.value))
+export const taskBadge = computed(() => !!profile.value && unseen.tasks.value.has(profile.value))
+export function markCompleted(kind: 'chat' | 'tasks', space: string) {
+  if (space !== profile.value || panel.value !== kind) unseen[kind].value.add(space)
+}
+watch([panel, profile], ([kind, space]) => {
+  if (kind && space) unseen[kind].value.delete(space)
+})
+watch(state, ({ profiles }) => {
+  for (const set of Object.values(unseen)) {
+    for (const id of set.value) if (!profiles.some(p => p.id === id)) set.value.delete(id)
+  }
+})
 export const notice = ref('')
 let timer: number
 export function toast(text: string) {
@@ -236,8 +252,11 @@ export function deleteFolder(name: string) {
 }
 
 export async function act(action: BrowserAction) {
-  try { await api.act(action); return true }
-  catch (error) { toast(cleanError(error)); return false }
+  try {
+    await api.act(action)
+    if (['switch', 'open', 'restore', 'restore-tab', 'duplicate', 'copy-to-profile', 'switch-profile', 'create-profile'].includes(action.type)) panel.value = ''
+    return true
+  } catch (error) { toast(cleanError(error)); return false }
 }
 
 export function cleanError(error: unknown) {
@@ -273,7 +292,7 @@ export function navigate(value: string, fresh = false, allowSearch = true) {
   if (!url) { toast('不支持的地址，请使用 HTTP 或 HTTPS'); return }
   dialog.value = ''
   popup.value = ''
-  void act({ type: fresh ? 'open' : 'navigate', url })
+  void act({ type: fresh || panel.value || active.value?.locked ? 'open' : 'navigate', url })
 }
 
 export function bookmark() {

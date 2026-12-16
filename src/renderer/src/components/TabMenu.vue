@@ -4,12 +4,12 @@
  * 关闭相关动作改在主进程批量处理，这里只发动作。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { ArrowUpRight, Copy, Plus, RotateCw, Volume2, VolumeX, X } from 'lucide-vue-next'
+import { ArrowUpRight, Copy, Plus, RotateCw, Sparkles, Volume2, VolumeX, X } from 'lucide-vue-next'
 import type { BrowserAction, Tab } from '../../../shared/types'
 import { act, state } from '@/stores/browser'
 
 const props = defineProps<{ tab: Tab; index: number; x: number; y: number }>()
-const emit = defineEmits<{ close: []; profiles: [id: string] }>()
+const emit = defineEmits<{ close: []; profiles: [id: string]; assist: [id: string] }>()
 const el = ref<HTMLElement>()
 const total = computed(() => state.value.tabs.length)
 
@@ -20,6 +20,10 @@ function run(action: BrowserAction) {
 function profiles() {
   emit('close')
   emit('profiles', props.tab.id)
+}
+function assist() {
+  emit('close')
+  emit('assist', props.tab.id)
 }
 function dismiss() {
   emit('close')
@@ -65,18 +69,21 @@ onUnmounted(() => {
     <button class="row" role="menuitem" @click="run({ type: 'open', profile: tab.profile, after: tab.id })">
       <Plus />在右侧新增标签页
     </button>
-    <button class="row" role="menuitem" :disabled="!tab.url || !!tab.page" @click="run({ type: 'reload', id: tab.id })">
+    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.error || !/^https?:\/\//i.test(tab.url)" @click="assist">
+      <Sparkles />让 AI 操作此页
+    </button>
+    <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page" @click="run({ type: 'reload', id: tab.id })">
       <RotateCw />重新加载
     </button>
-    <button class="row" role="menuitem" :disabled="!!tab.page" @click="run({ type: 'duplicate', id: tab.id })">
+    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.page" @click="run({ type: 'duplicate', id: tab.id })">
       <Copy />复制
     </button>
-    <button class="row" role="menuitem" :disabled="!tab.url || !!tab.page"
+    <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page"
       @click="run({ type: 'mute', id: tab.id, muted: !tab.muted })">
       <VolumeX v-if="tab.muted" /><Volume2 v-else />{{ tab.muted ? '取消网站静音' : '将网站静音' }}
     </button>
     <hr>
-    <button class="row" role="menuitem" @click="run({ type: 'close', id: tab.id })"><X />关闭</button>
+    <button class="row" role="menuitem" :disabled="tab.locked" @click="run({ type: 'close', id: tab.id })"><X />关闭</button>
     <button class="row" role="menuitem" @click="run({ type: 'close-others', id: tab.id })"><X />关闭其他标签页</button>
     <button class="row" role="menuitem" :disabled="index >= total - 1" @click="run({ type: 'close-right', id: tab.id })">
       <X />关闭右侧标签页

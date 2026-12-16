@@ -73,8 +73,8 @@ async function start() {
   shell.setWindowOpenHandler(() => ({ action: 'deny' }))
   shell.on('will-navigate', event => event.preventDefault())
   const browser = new Browser(win, directory, bind)
-  const schedules = new Schedules(directory, id => {
-    if (!shell.isDestroyed()) shell.send('schedulesChanged', id)
+  const schedules = new Schedules(directory, (profile, completed) => {
+    if (!shell.isDestroyed()) shell.send('schedulesChanged', { profile, completed })
   }, runScheduled)
   const assistant = new Assistant(directory, schedules)
   const sessions = new Sessions(directory)
@@ -98,6 +98,7 @@ async function start() {
     const chat: Chat = {
       id: randomUUID(), profile: task.profile, service: JSON.stringify([provider, endpoint, model, id]),
       name: model, turns: [turn], updated: turn.started,
+      schedule: { id: task.id, title: task.title },
       settings: { workspace: null, thinking: 'off', contextWindow: config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
         maxOutput: config.maxOutput ?? DEFAULT_MAX_OUTPUT }
     }
@@ -133,6 +134,7 @@ async function start() {
   handle('checkUpdate', updater.check)
   handle('state', () => browser.state())
   handle('preview', id => browser.preview(id))
+  handle('taskPreview', id => browser.taskPreview(id))
   handle('act', async action => {
     await browser.act(action)
     if (action.type === 'delete-profile') {

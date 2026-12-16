@@ -68,18 +68,12 @@ main { display:flex; flex-direction:column; height:100vh }
 .omnibox .ico { border-radius:50%; width:28px; height:28px }
 .marked { color:var(--solid) }
 .rule { height:18px; width:1px; background:var(--edge); margin:0 8px }
-.ai-toggle { gap:5px; background:var(--tint); font-size:13px; font-weight:600; padding:6px 12px 6px 9px; border-radius:18px; color:var(--accent) }
-.ai-toggle.on,.ai-toggle:hover { box-shadow:inset 0 0 0 1px var(--focus) }
 .profile { background:var(--soft); border-radius:50%; margin:0 4px 0 9px; width:30px; height:30px }
 .progress { position:absolute; bottom:-1px; left:0; height:2px; width:36%; background:linear-gradient(90deg,transparent,var(--solid),transparent); animation:load 1.1s linear infinite }
 .finder { background:var(--paper); border-bottom:1px solid var(--line); justify-content:flex-end; padding:4px 14px }
 .finder input { width:230px; padding:6px }
 .workspace { display:flex; flex:1; min-height:0 }
 .viewport { flex:1; min-width:0; position:relative }
-.side { position:relative; flex:none }
-.handle { position:absolute; top:0; bottom:0; left:0; width:6px; cursor:col-resize; touch-action:none; z-index:3 }
-.handle:hover,.resizing .handle { border-left:2px solid var(--focus) }
-.resizing * { cursor:col-resize }
 .error-page { width:75%; margin:15vh auto; text-align:center }
 .error-page>svg { width:40px; height:40px; color:var(--accent) }
 .error-page p { margin-bottom:30px }

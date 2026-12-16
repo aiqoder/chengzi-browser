@@ -16,6 +16,7 @@ const bridge: Bridge = {
   act: action => ipcRenderer.invoke('act', action),
   bounds: rect => ipcRenderer.send('bounds', rect),
   preview: id => ipcRenderer.invoke('preview', id),
+  taskPreview: id => ipcRenderer.invoke('taskPreview', id),
   settings: () => ipcRenderer.invoke('settings'),
   providers: () => ipcRenderer.invoke('providers'),
   activateProvider: (id, model) => ipcRenderer.invoke('activateProvider', id, model),

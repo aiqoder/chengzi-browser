@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useResizeObserver, useWindowSize } from '@vueuse/core'
+import { useResizeObserver } from '@vueuse/core'
 import {
-  ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, VolumeX, X
+  ArrowLeft, ArrowRight, CalendarClock, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
+  House, LoaderCircle, LockKeyhole, MessageCircle, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
 import type { Shortcut, Site } from '../../shared/types'
 import {
   act, active, address as resolveAddress, api, bookmark, bookmarkDialog, currentProfile, dialog, downloads, engine, faviconOf, mac,
   marked, mod, model, navigate, barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, myHistory,
-  notice, panel, popup, profile, profileName, record, saved, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
+  notice, panel, popup, profile, profileName, record, chatBadge, taskBadge, markCompleted, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
 } from '@/stores/browser'
 import { useThemeStore } from '@/stores/themeStore'
+import LockedTab from '@/components/LockedTab.vue'
 import ChatPanel from '@/components/ChatPanel.vue'
 import Home from '@/components/Home.vue'
 import Library from '@/components/Library.vue'
@@ -40,10 +41,6 @@ const finder = ref<HTMLInputElement>()
 const finding = ref(false)
 const query = ref('')
 const matches = ref({ index: 0, count: 0 })
-const { width } = useWindowSize()
-const preferred = saved('panelWidth', 452)
-const panelWidth = computed(() => Math.min(Math.max(preferred.value, 334), width.value * .49))
-const resizing = ref(false)
 const broken = ref<Record<string, string>>({})
 const downloading = computed(() => downloads.value.filter(d => ['paused', 'progressing'].includes(d.status)).length)
 const backdrop = ref('')
@@ -116,12 +113,9 @@ function openProfiles(id?: string) {
   showProfiles(id)
 }
 
-function resize(e: PointerEvent) {
-  if (resizing.value) preferred.value = Math.max(334, Math.min(width.value * .49, width.value - e.clientX))
-}
 function measure() {
   const rect = viewport.value?.getBoundingClientRect()
-  if (!rect || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
+  if (!rect || panel.value || active.value?.locked || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
     api.bounds(null)
     return
   }
@@ -129,27 +123,32 @@ function measure() {
   api.bounds({ x, y, width, height })
 }
 useResizeObserver(viewport, measure)
-watch([dialog, bookmarkDialog, panel, finding, resizing, active, covered, showBookmarkBar], measure, { flush: 'post' })
+watch([panel, dialog, bookmarkDialog, finding, active, covered, showBookmarkBar], measure, { flush: 'post' })
 /**
- * CSS 无法盖在 WebContentsView 之上：工具栏浮层、标签/书签右键菜单和书签弹窗都可能
+ * CSS 无法盖在 WebContentsView 之上，工具栏浮层和右键菜单都可能
  * 遮住页面区域，所以先截一帧再撤下原生视图，从菜单和弹窗后面看仍然是同一张页面。
  */
-watch(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value, async (open, _, cleanup) => {
+watch([() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value,
+  panel, () => active.value?.id, () => active.value?.url, () => active.value?.error, () => active.value?.locked], async ([open], _, cleanup) => {
+  backdrop.value = ''
   const tab = active.value
-  if (!open || !tab?.url || tab.error) {
+  if (!open || panel.value || !tab?.url || tab.error || tab.locked) {
     covered.value = false
-    backdrop.value = ''
     return
   }
   let cancelled = false
   const fallback = window.setTimeout(() => { covered.value = true }, 250)
   cleanup(() => { cancelled = true; clearTimeout(fallback) })
   try {
-    const image = new Image()
-    image.src = await api.preview(tab.id)
-    await image.decode()
-    if (!cancelled) backdrop.value = image.src
+    const src = await api.preview(tab.id)
+    if (src && !cancelled) {
+      const image = new Image()
+      image.src = src
+      await image.decode()
+      if (!cancelled) backdrop.value = src
+    }
   } catch { /* A navigation may have discarded the frame. */ }
+  clearTimeout(fallback)
   if (!cancelled) covered.value = true
 })
 watch(locationText, value => { if (!editing.value) url.value = value })
@@ -167,7 +166,7 @@ watch(downloads, (next, previous) => {
     if (d.status === 'interrupted') toast(`下载中断 · ${d.name}`)
   }
 })
-watch(() => state.value.active, () => {
+watch([() => state.value.active, panel, () => active.value?.locked], () => {
   finding.value = false
   editing.value = false
   url.value = locationText.value
@@ -209,6 +208,7 @@ function addressEscape() {
   address.value?.blur()
 }
 function focusAddress() {
+  if (panel.value || active.value?.locked) { void create(); return }
   dialog.value = ''
   popup.value = ''
   nextTick(() => { address.value?.focus(); address.value?.select() })
@@ -216,9 +216,16 @@ function focusAddress() {
 async function create() {
   dialog.value = ''
   popup.value = ''
-  if (await act({ type: 'open' })) focusAddress()
+  if (await act({ type: 'open' })) nextTick(() => address.value?.focus())
 }
 function showFind(text?: string) {
+  if (panel.value && text === undefined) {
+    openAI('chat')
+    nextTick(() => document.querySelector<HTMLInputElement>('.ai-panel [aria-label="搜索历史对话"]')?.focus())
+    return
+  }
+  if (active.value?.locked) return toast('AI 正在操作此页')
+  panel.value = ''
   dialog.value = ''
   popup.value = ''
   if (active.value?.page && text === undefined) return managers.value[0]?.focusSearch()
@@ -235,14 +242,20 @@ function closeFind() {
   finding.value = false
   void act({ type: 'find', text: '' })
 }
-function flipPanel() {
-  if (panel.value) panel.value = false
-  else assistant.value?.launch()
+const lastView = ref<'chat' | 'tasks'>('chat')
+watch(panel, view => { if (view) lastView.value = view })
+function openAI(kind = lastView.value) {
+  popup.value = ''
+  dialog.value = ''
+  if (kind === 'chat') assistant.value?.launch()
+  else if (!panel.value && lastView.value === 'tasks') panel.value = 'tasks'
+  else if (panel.value !== 'tasks') assistant.value?.showTasks()
 }
 function shortcut(key: Shortcut) {
   const tab = active.value
   if (!tab) return
   if (dialog.value && key === 'close') { dialog.value = ''; return }
+  if (panel.value && ['close', 'reload', 'back', 'forward', 'bookmark', 'zoomIn', 'zoomOut', 'zoomReset'].includes(key)) return
   if (key === 'menu') return togglePopup('menu')
   if (key !== 'bookmark') popup.value = ''
   dialog.value = ''
@@ -257,12 +270,15 @@ function shortcut(key: Shortcut) {
     case 'history': return manage(key)
     case 'bookmarkBar': showBookmarkBar.value = !showBookmarkBar.value; return
     case 'bookmark': return bookmark()
-    case 'chat': return flipPanel()
+    case 'chat': return openAI('chat')
     case 'previous':
     case 'next': {
       const all = state.value.tabs
-      const i = (all.indexOf(tab) + (key === 'next' ? 1 : -1) + all.length) % all.length
-      return void act({ type: 'switch', id: all[i].id })
+      const count = all.length + 1
+      const index = panel.value ? 0 : all.indexOf(tab) + 1
+      const next = (index + (key === 'next' ? 1 : -1) + count) % count
+      if (!next) return openAI()
+      return void act({ type: 'switch', id: all[next - 1].id })
     }
     case 'zoomIn':
     case 'zoomOut':
@@ -271,6 +287,9 @@ function shortcut(key: Shortcut) {
   }
 }
 const cleanup = [
+  api.onSchedulesChanged(({ profile, completed }) => {
+    if (completed) markCompleted('tasks', profile)
+  }),
   api.onState(data => { state.value = data }),
   api.onVisit(record),
   api.onShortcut(shortcut),
@@ -286,15 +305,20 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main :class="{ resizing }">
+  <main>
     <div class="tabstrip" :class="{ mac }">
+      <button class="tab ai-tab" :class="{ current: panel }" :aria-current="panel ? 'page' : undefined"
+        :title="`橙子 AI · 固定标签 ${keys.chat}`" @click="openAI()">
+        <img :src="orange" width="19" alt="">橙子 AI
+        <i v-if="chatBadge || taskBadge" class="badge" role="status" aria-label="有新结果" />
+      </button>
       <div ref="tabs" class="tabs" @wheel="e => { if (tabs) tabs.scrollLeft += e.deltaY }">
-        <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: tab.id === state.active }"
-          :title="`「${profileName}」${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
+        <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: !panel && tab.id === state.active, locked: tab.locked }"
+          :title="`${tab.locked ? 'AI 操作中 · 只读\n' : ''}「${profileName}」${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
           @contextmenu.prevent="showTabMenu($event, tab.id)"
           @dragstart="dragged = tab.id" @dragend="dragged = ''" @dragover.prevent
           @drop.prevent="dragged && act({ type: 'move', id: dragged, index })"
-          @click.middle="act({ type: 'close', id: tab.id })">
+          @click.middle="!tab.locked && act({ type: 'close', id: tab.id })">
           <button class="tabLabel" @click="act({ type: 'switch', id: tab.id })">
             <LoaderCircle v-if="tab.loading" class="spin" />
             <component v-else-if="tab.page" :is="pageIcons[tab.page]" />
@@ -306,16 +330,19 @@ onMounted(async () => {
             <span class="clip">{{ tab.title }}</span>
             <VolumeX v-if="tab.muted" class="silent" aria-label="已静音" />
           </button>
-          <button class="close ico" title="关闭标签页" @click="act({ type: 'close', id: tab.id })"><X /></button>
+          <LockKeyhole v-if="tab.locked" class="lock" aria-label="AI 操作中，已锁定" />
+          <button v-else class="close ico" title="关闭标签页" @click="act({ type: 'close', id: tab.id })"><X /></button>
         </div>
       </div>
       <button class="ico new" :title="`新建标签页 ${mod}T · 右键选择空间`" @click="create" @contextmenu.prevent="showProfiles()"><Plus /></button>
       <div class="tab-drag" />
     </div>
     <nav class="row toolbar">
-      <button class="ico" title="后退" :disabled="!active?.back" @click="act({ type: 'back' })"><ArrowLeft /></button>
-      <button class="ico" title="前进" :disabled="!active?.forward" @click="act({ type: 'forward' })"><ArrowRight /></button>
-      <button class="ico" :title="active?.loading ? '停止' : '刷新'" @click="act({ type: active?.loading ? 'stop' : 'reload' })">
+      <span v-if="panel" class="spacer" />
+      <template v-else>
+      <button class="ico" title="后退" :disabled="active?.locked || !active?.back" @click="act({ type: 'back' })"><ArrowLeft /></button>
+      <button class="ico" title="前进" :disabled="active?.locked || !active?.forward" @click="act({ type: 'forward' })"><ArrowRight /></button>
+      <button class="ico" :disabled="active?.locked" :title="active?.loading ? '停止' : '刷新'" @click="act({ type: active?.loading ? 'stop' : 'reload' })">
         <X v-if="active?.loading" /><RotateCw v-else />
       </button>
       <button v-if="showHome" class="ico" title="打开主页" @click="active?.url || active?.page ? create() : focusAddress()"><House /></button>
@@ -326,7 +353,7 @@ onMounted(async () => {
           <Code v-else-if="active.url.startsWith('view-source:')" />
           <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
           <TriangleAlert v-else />
-          <input ref="address" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
+          <input ref="address" :readonly="active?.locked" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
             role="combobox" aria-autocomplete="list" :aria-controls="suggesting ? 'omni-list' : undefined" :aria-expanded="suggesting"
             @focus="editing = true; suggestionsHidden = false; address?.select()"
             @input="suggestionsHidden = false"
@@ -351,15 +378,13 @@ onMounted(async () => {
           </button>
         </div>
       </div>
+      </template>
       <button class="ico" title="书签" data-popup="bookmarks" :aria-expanded="popup === 'bookmarks'" @click="togglePopup('bookmarks')"><BookMarked /></button>
       <button class="ico" title="历史记录" data-popup="history" :aria-expanded="popup === 'history'" @click="togglePopup('history')"><History /></button>
       <button class="ico downloads" title="下载管理" data-popup="downloads" :aria-expanded="popup === 'downloads'" @click="togglePopup('downloads')">
         <Download /><small v-if="downloading">{{ downloading }}</small>
       </button>
       <span class="rule" />
-      <button class="row ai-toggle" :class="{ on: panel }" :title="`浏览器 Agent ${keys.chat}`" @click="flipPanel">
-        <img :src="orange" width="21" alt="">橙子 AI
-      </button>
       <button class="row profile" :title="`账号空间 · ${profileName}`" @click="showProfiles()">
         <i :style="{ background: currentProfile?.color }" />
         <Shield v-if="currentProfile?.private" />
@@ -367,9 +392,9 @@ onMounted(async () => {
         <ChevronDown />
       </button>
       <button class="ico" title="菜单与设置" data-popup="menu" :aria-expanded="popup === 'menu'" @click="togglePopup('menu')"><EllipsisVertical /></button>
-      <div v-if="active?.loading" class="progress" />
+      <div v-if="!panel && active?.loading" class="progress" />
     </nav>
-    <nav v-if="showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
+    <nav v-if="!panel && showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
       @contextmenu.prevent="showBookmarkMenu($event)">
       <div class="row pinned">
         <button v-for="site in pinned" :key="site.url" class="row" :title="site.url"
@@ -389,7 +414,17 @@ onMounted(async () => {
       <button class="ico" title="关闭" @click="closeFind"><X /></button>
     </div>
     <div class="workspace">
-      <section ref="viewport" class="viewport">
+      <nav v-if="panel" class="ai-nav" aria-label="助手导航">
+        <button :aria-pressed="panel === 'chat'" @click="openAI('chat')">
+          <MessageCircle />聊天<i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
+        </button>
+        <button :aria-pressed="panel === 'tasks'" @click="openAI('tasks')">
+          <CalendarClock />定时任务<i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
+        </button>
+      </nav>
+      <section v-show="!panel" ref="viewport" class="viewport">
+        <LockedTab v-if="!panel && active?.locked" :key="active.id" :tab="active" @chat="openAI('chat')" />
+        <div v-show="!active?.locked" class="pages" :inert="!!active?.locked">
         <!-- Cache drafts and search only for tabs still open in this space. -->
         <KeepAlive v-for="tab in managementTabs" :key="tab.id">
           <Manager v-if="active?.id === tab.id && tab.page" ref="managers" :page="tab.page" />
@@ -401,17 +436,14 @@ onMounted(async () => {
           <p class="clip muted">{{ active.url }}</p>
           <button class="primary" @click="act({ type: 'reload' })">重新加载</button>
         </div>
+        </div>
       </section>
-      <div v-show="panel" class="side" :style="{ width: panelWidth + 'px' }">
-        <div class="handle" @pointerdown="resizing = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
-          @lostpointercapture="resizing = false" @pointermove="resize" @dblclick="preferred = 452" />
-        <ChatPanel ref="assistant" @find="showFind" />
-      </div>
+      <ChatPanel v-show="panel" ref="assistant" :view="panel || lastView" @find="showFind" />
     </div>
     <ToolbarPopup v-if="popup" :key="popup" :kind="popup" @create="create" @find="showFind()" />
     <TabMenu v-if="tabMenu && menuTab" :key="`${tabMenu.id}:${tabMenu.x}:${tabMenu.y}`"
       :tab="menuTab" :index="menuIndex" :x="tabMenu.x" :y="tabMenu.y"
-      @close="tabMenu = null" @profiles="openProfiles" />
+      @close="tabMenu = null" @profiles="openProfiles" @assist="assistant?.targetPage($event)" />
     <BookmarkMenu v-if="bookmarkMenu" :key="`${bookmarkMenu.target.kind}:${bookmarkMenu.x}:${bookmarkMenu.y}`"
       :target="bookmarkMenu.target" :x="bookmarkMenu.x" :y="bookmarkMenu.y" @close="bookmarkMenu = null" />
     <BookmarkDialogs />
@@ -423,6 +455,20 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.pages { height:100% }
+.ai-tab { flex:none; height:100%; width:118px; min-width:118px; gap:8px; font-weight:600; margin-right:3px }
+.ai-tab:hover { color:var(--accent) }
+.ai-nav { flex:none; display:flex; flex-direction:column; justify-content:center; gap:10px;
+  padding:0 6px; background:var(--paper); border-right:1px solid var(--line) }
+.ai-nav button { position:relative; display:grid; place-items:center; align-content:center; gap:6px;
+  width:56px; height:62px; border-radius:12px; color:var(--secondary); font-size:12px }
+.ai-nav svg { width:21px; height:21px }
+.ai-nav .badge { position:absolute; right:10px; top:7px; box-shadow:0 0 0 2px var(--paper) }
+.ai-nav button:hover { background:var(--hover) }
+.ai-nav [aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:600 }
+.badge { display:block; flex:none; width:8px; height:8px; background:var(--danger); border-radius:50% }
+.lock { width:14px; height:14px; margin-inline:4px; color:var(--accent) }
+.locked .tabLabel { min-width:0 }
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }

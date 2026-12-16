@@ -11,6 +11,7 @@ export interface Tab {
   forward: boolean
   error?: string
   muted?: boolean
+  locked?: boolean
   scheduled?: boolean
   selected?: boolean
 }
@@ -72,6 +73,7 @@ export interface SessionOptions {
 export interface ChatRequest extends SessionOptions {
   id: string
   sessionId: string
+  targetTabId?: string
   profile: string
   service: string
   skills: string[]
@@ -110,6 +112,7 @@ export interface Turn {
 export interface Chat {
   id: string; profile: string; service: string; name: string; turns: Turn[]
   settings: SessionOptions; updated: number
+  schedule?: { id: string; title: string }
 }
 export type ChatEvent =
   | { id: string; type: 'timeline'; step: TimelineStep }
@@ -161,6 +164,7 @@ export interface Bridge {
   act(action: BrowserAction): Promise<void>
   bounds(rect: Rect | null): void
   preview(id: string): Promise<string>
+  taskPreview(id: string): Promise<{ image?: string; text?: string }>
   settings(): Promise<ModelConfig | null>
   providers(): Promise<ModelConfig[]>
   activateProvider(id: string, model?: string): Promise<ModelConfig>
@@ -176,7 +180,7 @@ export interface Bridge {
   recent(): Promise<{ home: string; paths: string[] }>
   schedules(profile: string): Promise<ScheduledTask[]>
   changeSchedule(profile: string, change: TaskChange): Promise<void>
-  onSchedulesChanged(callback: (profile: string) => void): () => void
+  onSchedulesChanged(callback: (change: { profile: string; completed?: string }) => void): () => void
   onScheduledChat(callback: (chat: Chat) => void): () => void
   backgroundTasks(profile: string, sessionId: string): Promise<BackgroundTask[]>
   backgroundOutput(profile: string, sessionId: string, id: string): Promise<BackgroundOutput>

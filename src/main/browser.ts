@@ -16,7 +16,8 @@ interface Entry {
   consoleCounts?: { warnings: number; errors: number }
   lastUsed: number
   holds: number
-  agent?: string
+  agent?: string // 本轮新建、结束时可回收
+  lockedBy?: string // 当前任务独占，接手保留与操作锁相互独立
   /**
    * 文档代号：跨文档导航（含刷新）才换，同文档路由变化不换。
    * Agent 用它确认「还是我发起任务时的那一份文档」，ref 也只在这份文档里有效。
@@ -127,7 +128,7 @@ export class Browser {
     return {
       autoCloseAI: this.autoCloseAI,
       tabs: this.tabsFor(this.active.tab.profile).map(e => ({
-        ...e.tab, zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
+        ...e.tab, locked: !!e.lockedBy, zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
           ? Math.round(e.view.webContents.getZoomFactor() * 100) : undefined
       })),
       active: this.active.tab.id,
@@ -141,7 +142,7 @@ export class Browser {
     }
   }
 
-  // Multiple read-only requests can hold the same entry. Manual close still wins.
+  // 短期保护只阻止容量回收，AI 操作锁还阻止用户输入和标签操作。
   protect(ids: string[]): () => void {
     const held = this.entries.filter(entry => ids.includes(entry.tab.id))
     for (const entry of held) {
@@ -155,9 +156,12 @@ export class Browser {
     if (this.disposed) return
     const entry = this.active
     const wc = entry.view?.webContents
+    const target = 'id' in action && action.id ? this.entries.find(e => e.tab.id === action.id) : entry
+    if (target?.lockedBy && ['navigate', 'back', 'forward', 'reload', 'stop', 'find', 'zoom', 'close', 'mute', 'duplicate'].includes(action.type)) {
+      throw new Error('AI 正在操作此标签，任务结束后自动解锁')
+    }
     if (['navigate', 'back', 'forward', 'reload', 'stop', 'find', 'zoom'].includes(action.type)) {
       entry.lastUsed = this.serial++
-      delete entry.agent
     }
     if ('id' in action && ['switch', 'close', 'reload', 'duplicate', 'mute', 'close-others', 'close-right', 'close-left', 'move'].includes(action.type)
       && action.id && !this.tabsFor(entry.tab.profile).some(e => e.tab.id === action.id)) {
@@ -182,6 +186,7 @@ export class Browser {
       case 'delete-profile': {
         if (action.confirmed !== true) throw new Error('请先确认操作')
         this.requireProfile(action.id)
+        if (this.tabsFor(action.id).some(e => e.lockedBy)) throw new Error('请先停止此空间的 AI 任务')
         const task = this.cleanProfile(action.id, action.type === 'delete-profile')
         this.cleaning.set(action.id, task)
         try { await task } finally {
@@ -226,7 +231,6 @@ export class Browser {
       case 'switch': {
         const target = this.entries.find(e => e.tab.id === action.id)
         if (target && target.tab.profile === entry.tab.profile) {
-          delete target.agent
           this.activate(target)
         }
         break
@@ -362,12 +366,24 @@ export class Browser {
   // toolbar popup covers it, never returning a frame from a different document.
   async preview(id: string) {
     const { tab, view, doc } = this.active
-    if (!view || view !== this.visible || tab.id !== id || view.webContents.isDestroyed()) return ''
+    if (!view || (!this.active.lockedBy && view !== this.visible) || tab.id !== id || view.webContents.isDestroyed()) return ''
     // 源代码页没有可捕获的合成帧，直接退回无背景。
     if (isSource(tab.url)) return ''
-    const frame = await view.webContents.capturePage()
-    if (view !== this.visible || this.active.doc !== doc || frame.isEmpty()) return ''
+    // A hidden or newly attached view may not have a composited frame yet.
+    const frame = await view.webContents.capturePage(undefined, { stayHidden: true }).catch(() => null)
+    if (!frame || view !== this.active.view || this.active.doc !== doc || frame.isEmpty()) return ''
     return `data:image/jpeg;base64,${frame.toJPEG(90).toString('base64')}`
+  }
+
+  async taskPreview(id: string) {
+    const entry = this.active
+    const { doc, lockedBy } = entry
+    if (!lockedBy || entry.tab.id !== id || entry.pending || entry.tab.error || !entry.view) return {}
+    const image = await this.preview(id)
+    // 离屏页面可能没有合成帧，退回到只读正文，避免把原生网页放回前台。
+    const text = image ? undefined : await this.read(id, doc).then(page => page.text.slice(0, 4000)).catch(() => '')
+    if (entry !== this.active || entry.doc !== doc || entry.lockedBy !== lockedBy) return {}
+    return { image, text }
   }
 
   bounds(rect: Rect | null): void {
@@ -408,47 +424,35 @@ export class Browser {
     }
   }
 
-  /**
-   * 截图、录屏、改视口这类操作只能落在窗口里真正渲染的那个标签上。
-   * 任务绑定的标签在后台时，把它切到前台并如实告诉调用方切过。
-   */
-  agentFocus(id: string) {
-    const entry = this.entries.find(item => item.tab.id === id)
-    if (!entry) throw new Error('标签已关闭，请在目标页面重新发起任务')
-    if (entry.tab.profile !== this.active.tab.profile) throw new Error('用户已切换账号空间，不能切回前台')
-    const switched = entry !== this.active
-    if (switched) this.activate(entry)
-    return { switched }
+  private prepareTaskView(view: WebContentsView) {
+    // 从未切到前台的网页还没有视口，控件检测会误判所有元素都在屏幕外。
+    const bounds = view.getBounds()
+    if (!bounds.width || !bounds.height) {
+      const [width, height] = this.win.getContentSize()
+      view.setBounds({ x: 0, y: 0, width: this.area?.width ?? width, height: this.area?.height ?? height })
+    }
+    view.webContents.setBackgroundThrottling(false)
   }
 
-  /**
-   * 真正改视口尺寸。Electron 下 CDP 的 Emulation.setDeviceMetricsOverride
-   * 只对 deviceScaleFactor 生效，width/height 会被忽略，所以视口仿真
-   * 只能落到 BrowserWindow 上。用 setContentSize 直接定内容区，
-   * 不必去推算侧栏/工具栏/边框的差值。
-   * 窗口只有一个，所以改尺寸必然作用在窗口当前显示的标签上：
-   * 任务标签在后台时先把它切到前台，不让尺寸改动落到别人的页面上。
-   */
-  agentResize(id: string, width: number, height: number) {
-    const entry = this.entries.find(item => item.tab.id === id)
-    if (!entry) throw new Error('标签已关闭，请在目标页面重新发起任务')
-    const focused = this.agentFocus(id)
-    const win = this.win
-    if (!win || win.isDestroyed()) throw new Error('窗口不可用')
-    win.setContentSize(
-      Math.min(8000, Math.max(200, Math.round(width))),
-      Math.min(8000, Math.max(200, Math.round(height)))
-    )
-    // 窗口尺寸变了，WebContentsView 的 bounds 必须跟着重算，否则页面不会重排
-    if (this.area) this.bounds(this.area)
-    const [contentWidth, contentHeight] = win.getContentSize()
-    const [windowWidth, windowHeight] = win.getSize()
-    return {
-      requested: { width, height },
-      content: { width: contentWidth, height: contentHeight },
-      window: { width: windowWidth, height: windowHeight },
-      ...(focused.switched && { notice: '任务标签已切到前台，改视口会同时改变窗口尺寸' })
+  // 任务视图始终离屏。选中锁定标签时，渲染层只能得到只读预览。
+  lockAgentTab(run: string, id: string, profile: string) {
+    const entry = this.entries.find(e => e.tab.id === id && e.tab.profile === profile)
+    if (!entry || this.disposed || this.cleaning.has(profile)) throw new Error('任务标签不可用')
+    if (entry.lockedBy === run) return
+    if (entry.lockedBy) throw new Error('标签正在被其他会话使用，请稍后重试')
+    entry.lockedBy = run
+    if (!entry.view && entry.tab.url && !entry.tab.error) this.load(entry, entry.tab.url)
+    else {
+      if (entry.view) this.prepareTaskView(entry.view)
+      this.publish(entry)
     }
+  }
+
+  agentResize(id: string, width: number, height: number) {
+    const entry = this.entries.find(e => e.tab.id === id)
+    if (!entry?.view || !entry.lockedBy) throw new Error('任务标签不可用')
+    entry.view.setBounds({ x: 0, y: 0, width, height })
+    return { requested: { width, height }, content: entry.view.getBounds() }
   }
 
   // 每次执行都有独立的内存分区。需要用户接手时才把它交给空间选择器。
@@ -467,7 +471,13 @@ export class Browser {
     const temporary = this.pendingSpaces.has(profile)
     const busy = this.downloads.busy(profile)
     const owned = this.entries.filter(e => e.agent === run && e.tab.profile === profile)
-    if (!temporary && !owned.length) return
+    const locked = this.entries.filter(e => e.lockedBy === run && e.tab.profile === profile)
+    if (!temporary && !owned.length && !locked.length) return
+    for (const entry of locked) {
+      delete entry.lockedBy
+      const wc = entry.view?.webContents
+      if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
+    }
     for (const entry of owned) {
       if (!this.autoCloseAI || entry.holds || busy) {
         delete entry.agent
@@ -495,7 +505,7 @@ export class Browser {
     if (!this.entries.includes(this.active)) {
       const previous = this.entries.find(e => e.tab.id === original && e.tab.profile === profile)
       if (previous) this.activate(previous)
-      else this.switchProfile(profile, false)
+      else this.switchProfile(profile)
     } else this.publish()
   }
 
@@ -504,7 +514,7 @@ export class Browser {
     if (entry) delete entry.agent
   }
 
-  openAgentTab(url: string, profile: string, background = false, run?: string) {
+  openAgentTab(url: string, profile: string, scheduled: boolean, run: string) {
     if (!httpUrl(url) || this.disposed || this.tabsFor(profile).length >= this.limit) {
       throw new Error('无法新开任务标签，请检查地址、账号空间和标签数量')
     }
@@ -512,8 +522,8 @@ export class Browser {
       throw new Error('账号空间已切换，请在当前页面重新发起任务')
     }
     const tab = newTab(profile, url)
-    if (background) tab.scheduled = true
-    this.insert(tab, this.entries.length, background || this.active.tab.profile !== profile, run)
+    if (scheduled) tab.scheduled = true
+    this.insert(tab, this.entries.length, true, run)
     return tab.id
   }
 
@@ -522,12 +532,6 @@ export class Browser {
     return this.entries
       .filter(entry => entry.tab.profile === profile)
       .map(entry => ({ id: entry.tab.id, title: entry.tab.title, url: entry.tab.url }))
-  }
-
-  agentSelectTab(id: string) {
-    const entry = this.entries.find(item => item.tab.id === id)
-    if (!entry) throw new Error('标签已关闭，请重新查看标签列表')
-    if (entry.tab.profile === this.active.tab.profile) this.activate(entry)
   }
 
   /**
@@ -541,7 +545,6 @@ export class Browser {
     if (!this.profiles.some(item => item.id === profile)) {
       throw new Error('账号空间不存在，请在当前页面重新发起任务')
     }
-    if (profile !== this.active.tab.profile) throw new Error('用户已切换账号空间，不能打开前台面板')
     return this.showPage(profile, page, run)
   }
 
@@ -559,19 +562,20 @@ export class Browser {
   private showPage(profile: string, page: ManagementPage, run?: string) {
     const existing = this.entries.find(e => e.tab.profile === profile && e.tab.page === page)
     if (existing) {
-      if (!run) delete existing.agent
-      this.activate(existing)
+      if (run) this.lockAgentTab(run, existing.tab.id, profile)
+      else this.activate(existing)
       return existing.tab.id
     }
     const tab = { ...newTab(profile), page, title: pageTitles[page] }
     if (run && this.tabsFor(profile).length >= this.limit) throw new Error('标签已达上限')
-    this.insert(tab, this.entries.length, false, run)
+    this.insert(tab, this.entries.length, !!run, run)
     return tab.id
   }
 
-  agentCloseTab(id: string) {
+  agentCloseTab(id: string, run: string) {
     const index = this.entries.findIndex(item => item.tab.id === id)
     if (index < 0) throw new Error('标签已关闭')
+    if (this.entries[index].lockedBy !== run || this.entries[index].agent !== run) throw new Error('只能关闭本次任务创建的临时标签')
     this.close(index)
   }
 
@@ -680,7 +684,7 @@ export class Browser {
   }
 
   private closeWhere(match: (entry: Entry, index: number) => boolean, profile: string): void {
-    const doomed = new Set(this.entries.filter((entry, index) => entry.tab.profile === profile && match(entry, index)))
+    const doomed = new Set(this.entries.filter((entry, index) => entry.tab.profile === profile && !entry.lockedBy && match(entry, index)))
     if (!doomed.size) return
     const activeIndex = this.entries.indexOf(this.active)
     const activeGone = doomed.has(this.active)
@@ -698,13 +702,12 @@ export class Browser {
     else this.open('', profile)
   }
 
-  private switchProfile(id: string, user = true) {
+  private switchProfile(id: string) {
     this.requireProfile(id)
     if (this.pendingSpaces.has(id)) throw new Error('定时任务正在运行')
     const tabs = this.tabsFor(id)
     const selected = tabs.find(e => e.tab.selected) ?? tabs.at(-1)
     if (selected) {
-      if (user) delete selected.agent
       this.activate(selected)
     } else this.open('', id)
   }
@@ -753,7 +756,7 @@ export class Browser {
     }
     if (this.downloads.busy(id)) throw new Error('请先完成或取消该空间的下载')
     if (deleting && entries.length) {
-      if (entries[0] === this.active) this.switchProfile(defaultProfile, false)
+      if (entries[0] === this.active) this.switchProfile(defaultProfile)
       this.remove(this.entries.indexOf(entries[0]))
     }
     const ses = this.sessionFor(id)
@@ -834,7 +837,7 @@ export class Browser {
     if (this.win.isDestroyed()) return
     // Never show a previous document under the address of a pending load.
     const { view, tab, pending } = this.active
-    const next = this.area && !pending && !tab.error && tab.url ? view : undefined
+    const next = this.area && !this.active.lockedBy && !pending && !tab.error && tab.url ? view : undefined
     if (this.visible && this.visible !== next) this.detach(this.visible)
     if (!next || !this.area) return
     next.setBounds(this.area)
@@ -887,25 +890,24 @@ export class Browser {
     else this.publish()
   }
 
-  private open(raw: string, profile: string, background = false, after?: string, run?: string): void {
+  private open(raw: string, profile: string, background = false, after?: string): void {
     this.requireProfile(profile)
     const url = raw === '' ? '' : pageUrl(raw)
     if (url === undefined) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
-    const existing = url && this.entries.find(e => e.tab.url === url && e.tab.profile === profile)
+    const existing = url && this.entries.find(e => e.tab.url === url && e.tab.profile === profile && !e.lockedBy)
     if (existing) {
-      if (!run && !background) delete existing.agent
       if (!background) this.activate(existing)
       return
     }
     // 「在右侧新增标签页」把新标签插到指定标签之后；否则追加到末尾。
     const at = after ? this.entries.findIndex(e => e.tab.profile === profile && e.tab.id === after) : -1
-    this.insert(newTab(profile, url), at >= 0 ? at + 1 : this.entries.length, background, run)
+    this.insert(newTab(profile, url), at >= 0 ? at + 1 : this.entries.length, background)
   }
 
   private evictionCandidate(profile: string): Entry | undefined {
     const tabs = this.tabsFor(profile)
     if (tabs.length < this.limit) return
-    const candidates = tabs.filter(e => !e.holds)
+    const candidates = tabs.filter(e => !e.holds && !e.lockedBy)
     if (!candidates.length) throw new Error(`标签已达上限（${this.limit}）且都在使用，请等待任务结束或手动关闭标签`)
     return candidates.reduce((a, b) => a.lastUsed < b.lastUsed ? a : b)
   }
@@ -919,9 +921,11 @@ export class Browser {
     if (oldest) this.remove(this.entries.indexOf(oldest))
     const entry = this.entry(tab)
     entry.agent = run
+    entry.lockedBy = run
     this.entries.splice(index, 0, entry)
-    if (background && tab.url) this.load(entry, tab.url)
-    else this.activate(entry)
+    if (!background) this.activate(entry)
+    else if (tab.url) this.load(entry, tab.url)
+    else this.publish(entry)
   }
 
   private remove(index: number, remember = true): Entry {
@@ -992,6 +996,7 @@ export class Browser {
       }
     })
     view.setVisible(false)
+    if (entry.lockedBy) this.prepareTaskView(view)
     const wc = view.webContents
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
@@ -1002,13 +1007,12 @@ export class Browser {
       if (details.level === 'error') entry.consoleCounts.errors++
     })
     if (!entry.tab.scheduled) this.bindShortcuts(wc)
-    const takeOver = () => {
+    const touch = () => {
       if (!live() || entry !== this.active || entry.tab.scheduled) return
       entry.lastUsed = this.serial++
-      delete entry.agent
     }
-    wc.on('before-input-event', takeOver)
-    wc.on('before-mouse-event', (_, input) => { if (input.type === 'mouseDown') takeOver() })
+    wc.on('before-input-event', touch)
+    wc.on('before-mouse-event', (_, input) => { if (input.type === 'mouseDown') touch() })
     // 网页自身发起的跳转仍只放行 http(s)：view-source 只由右键菜单、地址栏和恢复标签发起。
     const filter = (event: { url: string; preventDefault(): void }) => {
       if (!httpUrl(event.url)) event.preventDefault()
@@ -1017,16 +1021,19 @@ export class Browser {
     wc.on('will-frame-navigate', filter)
     wc.on('will-redirect', filter)
     wc.setWindowOpenHandler(({ url, disposition }) => {
+      const run = entry.lockedBy
       if (httpUrl(url)) {
         setImmediate(() => {
+          if (!live() || run !== entry.lockedBy) return
           // 定时网页的新窗口链接留在任务标签内，不切换用户的前台页面。
-          if (tab.scheduled && live()) {
+          if (tab.scheduled) {
             this.load(entry, url)
             return
           }
           // A site opening popups must never evict the user's tabs.
-          if (live() && this.tabsFor(tab.profile).length < this.limit) {
-            this.open(url, tab.profile, disposition === 'background-tab' || tab.profile !== this.active.tab.profile, undefined, entry.agent)
+          if (this.tabsFor(tab.profile).length < this.limit) {
+            if (run) this.openAgentTab(url, tab.profile, false, run)
+            else this.open(url, tab.profile, disposition === 'background-tab' || tab.profile !== this.active.tab.profile)
           }
         })
       }

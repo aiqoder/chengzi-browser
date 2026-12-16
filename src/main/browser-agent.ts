@@ -194,11 +194,11 @@ export const browserHelp = `调用本工具操作当前标签，不要写脚本�
 媒体：media（识别页面音视频）/ download（target 写网址或 ref，不给则自动找页面里的媒体；value 为并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再把地址作为 download 的 target；音视频两个分片下载完成后调用 ffmpeg，command 填 merge，合成一个 mp4。
 ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在产生它的那份文档里有效：同一文档内的路由变化（SPA 换地址）不影响它们，跨文档导航或刷新后必须重新 snapshot。
 点链接、提交表单引起跳转是正常的，不会让任务失败：跳转后会自动跟到新页面，旧 ref 作废，重新 snapshot 即可。报错里会给出跳转前的地址，要回去就把 goto 的 target 填 back。用 trail 可以看这个标签依次到过哪些页面、现在在哪。
-任务绑定的是发起时的那个标签，与窗口此刻显示哪个标签无关：用户切标签不影响你继续操作；只有那个标签被关掉或账号空间被清理才会失败。截图、录屏、resize、emulate 只能在窗口实际渲染的标签上生效，需要时会把任务标签切到前台并在结果里说明。`
+在独立的后台标签中工作，打开网址时用 open，不要占用或改写用户原来的网页。用户明确要求读取或操作当前网页时，使用提问时绑定的网页。用户切换标签不影响任务，switchTab 仅切换你的操作目标，不改变用户正在看的页面。closeTab 只关闭本次任务新建的临时标签。`
 
 /** One serial browser lane per turn. */
 export function createBrowserAgent(
-  browser: Browser, tab: Pick<Tab, 'profile'> & { id?: string }, policy: Policy, owners: Set<string>, id: string,
+  browser: Browser, tab: Pick<Tab, 'profile'> & { id?: string }, policy: Policy, id: string,
   signal: AbortSignal, send: (event: ChatEvent) => void,
   /** 本会话的默认工作目录（downloads/yyyy-mm-dd/会话id），由调用方按会话创建 */
   workspace: string
@@ -210,7 +210,6 @@ export function createBrowserAgent(
   let cdpWc: Electron.WebContents | undefined
   const target = () => browser.agentTarget(tabId, tab.profile)
   let bound: ReturnType<typeof target>
-  if (tabId) bound = target()
   /**
    * 页面侧认定的文档身份（`performance.timeOrigin`）。null 表示这份文档还没
    * 跑过命令，第一条命令执行后由页面回报。它与 `bound.doc` 是同一件事的两个
@@ -221,7 +220,6 @@ export function createBrowserAgent(
   let stale: { from: string } | undefined
   /** 这个标签依次到过的页面，最新在后。让 agent 知道自己走过哪里。 */
   const trail: { url: string; title: string; page?: string; doc: string; at: number }[] = []
-  let release: (() => void) | undefined
   let lastPage: Page | undefined
   let queue = Promise.resolve()
   let closed = false
@@ -229,18 +227,12 @@ export function createBrowserAgent(
   let calls = 0
   let lastTrace: ReturnType<typeof analyzeTrace> | null = null
 
-  function acquire() {
-    if (release) return
-    if (owners.has(tabId)) throw new Error('标签正在被其他会话使用，请稍后重试')
-    release = browser.protect([tabId])
-    owners.add(tabId)
-  }
-  function unlock() {
-    if (release) {
-      release()
-      owners.delete(tabId)
-      release = undefined
-    }
+  function select(next: string) {
+    browser.lockAgentTab(id, next, tab.profile)
+    dropCdp()
+    tabId = next
+    lastPage = undefined
+    rebind()
   }
   function dropCdp() {
     cdp?.dispose()
@@ -430,24 +422,14 @@ export function createBrowserAgent(
     if (background && ['tabs', 'switchTab', 'closeTab', 'panel', 'screenshot', 'screencast', 'resize', 'emulate'].includes(name)) {
       throw new Error('定时任务仅可在自己的后台标签内操作')
     }
-    if (name === 'newTab' || name === 'open') {
-      if (!background) { acquire(); start(abort) }
+    if (name === 'newTab' || name === 'open' || (name === 'goto' && tabId === tab.id && httpUrl(arg))) {
       const url = httpUrl(arg)
       if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
       if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      const next = browser.openAgentTab(url, tab.profile, background, id)
-      dropCdp()
-      unlock()
-      tabId = next
-      lastPage = undefined
-      acquire()
-      rebind()
+      select(browser.openAgentTab(url, tab.profile, background, id))
       await settle(abort)
       return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(tab.profile).findIndex(item => item.id === tabId) }
     }
-    if (!tabId) throw new Error('定时任务请先用 open 打开网址')
-    acquire()
-    const live = start(abort)
 
     // ---- 标签类：不需要当前页面已加载 ----
     if (name === 'tabs') {
@@ -462,6 +444,47 @@ export function createBrowserAgent(
         received: item.received, total: item.total, time: item.time
       }))
     }
+    if (name === 'panel') {
+      const wanted = pageOf(arg)
+      if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings，或 chengzi://downloads 这类应用内页面地址')
+      if (!policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
+      select(browser.agentOpenPage(tab.profile, wanted, id))
+      return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
+    }
+    if (name === 'switchTab') {
+      const index = Number(arg)
+      if (!Number.isSafeInteger(index) || index < 0) throw new Error('请提供标签序号，先用 tabs 查看')
+      const list = browser.agentTabs(tab.profile)
+      const picked = list[index]
+      if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
+      select(picked.id)
+      await settle(abort)
+      return { switched: true, url: bound.url, title: browser.agentTabs(tab.profile)[index]?.title }
+    }
+    if (name === 'closeTab') {
+      const list = browser.agentTabs(tab.profile)
+      const index = arg === '' ? list.findIndex(item => item.id === tabId) : Number(arg)
+      const picked = list[index]
+      if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
+      if (list.length === 1) throw new Error('这是最后一个标签，不能关闭')
+      browser.agentCloseTab(picked.id, id)
+      if (picked.id === tabId) {
+        dropCdp()
+        tabId = ''
+        lastPage = undefined
+      }
+      return { closed: true, remaining: browser.agentTabs(tab.profile).length }
+    }
+
+    if (!tabId) throw new Error('请先用 open 打开网址')
+    browser.lockAgentTab(id, tabId, tab.profile)
+    if (!bound) rebind()
+    let live = start(abort)
+    // 从历史恢复的后台标签可能刚开始加载。
+    if (name !== 'goto' && !live.ready && live.wc?.isLoadingMainFrame()) {
+      await settle(abort)
+      live = start(abort)
+    }
     if (name === 'trail') {
       // 让 agent 知道自己在这个标签里依次到过哪些页面，以及现在在哪
       const current = target()
@@ -475,60 +498,6 @@ export function createBrowserAgent(
         }))
       }
     }
-    if (name === 'panel') {
-      const wanted = pageOf(arg)
-      if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings，或 chengzi://downloads 这类应用内页面地址')
-      if (!policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      // 已经在目标内部页时直接复用，不要反复开新标签
-      const current = target()
-      if (current.page === wanted) {
-        rebind()
-        return { opened: false, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
-      }
-      const next = browser.agentOpenPage(tab.profile, wanted, id)
-      dropCdp()
-      unlock()
-      tabId = next
-      lastPage = undefined
-      acquire()
-      rebind()
-      return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
-    }
-    if (name === 'switchTab') {
-      const index = Number(arg)
-      if (!Number.isSafeInteger(index) || index < 0) throw new Error('请提供标签序号，先用 tabs 查看')
-      const list = browser.agentTabs(tab.profile)
-      const picked = list[index]
-      if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
-      browser.agentSelectTab(picked.id)
-      dropCdp()
-      unlock()
-      tabId = picked.id
-      lastPage = undefined
-      acquire()
-      rebind()
-      await settle(abort)
-      return { switched: true, url: bound.url, title: browser.agentTabs(tab.profile)[index]?.title }
-    }
-    if (name === 'closeTab') {
-      const list = browser.agentTabs(tab.profile)
-      const index = arg === '' ? list.findIndex(item => item.id === tabId) : Number(arg)
-      const picked = list[index]
-      if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
-      if (list.length === 1) throw new Error('这是最后一个标签，不能关闭')
-      browser.agentCloseTab(picked.id)
-      dropCdp()
-      unlock()
-      const next = browser.agentTabs(tab.profile)[0]
-      if (!next) throw new Error('没有可用的标签')
-      tabId = next.id
-      lastPage = undefined
-      acquire()
-      rebind()
-      await settle(abort)
-      return { closed: true, remaining: browser.agentTabs(tab.profile).length }
-    }
-
     if (name !== 'goto' && !live.ready) throw new Error('请先打开网页并等待加载完成')
 
     // ---- 导航 ----
@@ -676,7 +645,7 @@ export function createBrowserAgent(
         requireSameDocument()
         // 后台标签没有可见视口，直接调用元素方法，避免真实鼠标静默失效。
         let data: unknown
-        if (background) {
+        if (background || !live.visible) {
           data = (await call(name as PageAction, arg)).data
         } else {
           try {
@@ -696,7 +665,7 @@ export function createBrowserAgent(
       case 'hover': {
         if (!arg) throw new Error('hover 需要 ref')
         requireSameDocument()
-        if (background) {
+        if (background || !live.visible) {
           lastPage = undefined
           return (await call('hover', arg)).data
         }
@@ -767,8 +736,6 @@ export function createBrowserAgent(
         }
       }
       case 'screenshot': {
-        // 截图只能取窗口里真正渲染的那一帧：任务标签在后台时先切回前台并说明
-        const focused = target().visible ? { switched: false } : browser.agentFocus(tabId)
         const session = await channel(abort)
         // 第一个参数可以是 full / element:ref / 输出路径，可组合
         const parts = arg.split(',').map(item => item.trim()).filter(Boolean)
@@ -793,8 +760,7 @@ export function createBrowserAgent(
         })
         const saved = await browser.saveAgentScreenshot(
           buffer, elementRef ? '元素截图' : full ? '整页截图' : '视口截图', format)
-        return { saved, path: saved, format: format.toUpperCase(), full: full || !!clip,
-          ...(focused.switched && { notice: '任务标签原本在后台，截图前已切到前台' }) }
+        return { saved, path: saved, format: format.toUpperCase(), full: full || !!clip }
       }
       case 'resize': {
         const [rawWidth, rawHeight] = arg.split(/[x×,\s]+/).filter(Boolean)
@@ -802,7 +768,6 @@ export function createBrowserAgent(
         const height = Number(rawHeight)
         if (!Number.isFinite(width) || width < 50 || width > 8000) throw new Error('resize 需要宽度，范围 50–8000')
         if (!Number.isFinite(height) || height < 50 || height > 8000) throw new Error('resize 需要高度，范围 50–8000')
-        // Electron 下 CDP 改不了视口尺寸，只能动真窗口
         const resized = await browser.agentResize(tabId, Math.round(width), Math.round(height))
         await delay(320, undefined, { signal: abort })
         const viewport = await wc.executeJavaScript('[innerWidth, innerHeight]')
@@ -812,7 +777,7 @@ export function createBrowserAgent(
           content: resized.content,
           notice: viewport[0] !== Math.round(width) || viewport[1] !== Math.round(height)
             ? '页面布局（侧栏/工具栏）占去部分内容区，实际 innerWidth/innerHeight 与请求不一致'
-            : resized.notice
+            : undefined
         }
       }
       case 'audit': {
@@ -939,11 +904,7 @@ export function createBrowserAgent(
               throw new Error('screencast 第二个参数应为 JSON，例如 {"quality":60,"maxWidth":800}')
             }
           }
-          // 后台标签不产生帧，先确保标签是当前可见的
-          const focused = browser.agentFocus(tabId)
-          await delay(200, undefined, { signal: abort })
-          return { ...await session.startScreencast(options),
-            ...(focused.switched && { notice: '任务标签原本在后台，录屏前已切到前台' }) }
+          return session.startScreencast(options)
         }
         if (mode !== 'stop') throw new Error('screencast 只接受 start 或 stop')
         const result = session.stopScreencast()
@@ -992,7 +953,7 @@ export function createBrowserAgent(
             throw new Error('emulate 需要一个 JSON 对象，例如 {"viewport":{"width":390,"height":844},"mobile":true}')
           }
         }
-        // 视口尺寸只能通过真窗口实现，先做这一步
+        // 只修改本次任务视图的尺寸。
         let resized: Awaited<ReturnType<Browser['agentResize']>> | undefined
         if (settings.viewport) {
           const v = settings.viewport
@@ -1005,7 +966,7 @@ export function createBrowserAgent(
           }
         }
         const applied = await session.emulate(settings)
-        return { ...applied, ...(resized ? { resized: resized.requested, notice: resized.notice } : {}) }
+        return { ...applied, ...(resized ? { resized: resized.requested } : {}) }
       }
       case 'reset': {
         const session = await channel(abort)
@@ -1135,10 +1096,12 @@ export function createBrowserAgent(
     },
     async close(keepCurrent = false) {
       closed = true
-      dropCdp()
-      unlock()
-      if (keepCurrent && tabId) browser.keepAgentTab(id, tabId)
-      await browser.finishAgentRun(id, tab.profile, tab.id)
+      try {
+        dropCdp()
+      } finally {
+        if (keepCurrent && tabId) browser.keepAgentTab(id, tabId)
+        await browser.finishAgentRun(id, tab.profile, tab.id)
+      }
     }
   }
 }

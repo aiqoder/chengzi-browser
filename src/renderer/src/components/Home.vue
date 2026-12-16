@@ -10,7 +10,7 @@ import orchard from '@/assets/orchard.svg'
 import { links, editLink } from '@/stores/links'
 
 const emit = defineEmits<{ ask: [text: string]; resume: [id: string] }>()
-const recent = computed(() => chats.value.filter(c => c.profile === profile.value && c.turns.length)
+const recent = computed(() => chats.value.filter(c => c.profile === profile.value && c.turns.length && (!c.schedule || c.turns.length > 1))
   .sort((a, b) => b.updated - a.updated).slice(0, 3))
 const now = ref(new Date())
 useIntervalFn(() => { now.value = new Date() }, 30000)

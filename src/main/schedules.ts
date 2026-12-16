@@ -72,7 +72,7 @@ export class Schedules {
   private unavailable = false
   private busy = false
 
-  constructor(directory: string, private changed: (profile: string) => void,
+  constructor(directory: string, private changed: (profile: string, completed?: string) => void,
     private run: (task: ScheduledTask, runId: string) => Promise<RunResult>) {
     this.file = join(directory, 'schedules.json')
     try {
@@ -108,10 +108,10 @@ export class Schedules {
     return this.tasks.filter(t => t.profile === profile)
   }
 
-  private commit(profile: string, tasks: ScheduledTask[]) {
+  private commit(profile: string, tasks: ScheduledTask[], completed?: string) {
     atomicWrite(this.file, tasks)
     this.tasks = tasks
-    this.changed(profile)
+    this.changed(profile, completed)
   }
 
   removeProfile(profile: string) {
@@ -174,7 +174,7 @@ export class Schedules {
       if (updated.next && updated.next <= Date.now() && updated.frequency !== 'once') {
         updated.next = nextRun(updated, Date.now())
       }
-      this.commit(due.profile, this.tasks.map(t => t === current ? updated : t))
+      this.commit(due.profile, this.tasks.map(t => t === current ? updated : t), current.id)
     } finally { this.busy = false }
   }
 }
