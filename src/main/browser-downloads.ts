@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, extname, join } from 'node:path'
-import { shell, type DownloadItem, type Session } from 'electron'
+import { shell, type DownloadItem, type Session, type WebContents } from 'electron'
 import { type Download, type ExtraAction } from '../shared/browser-extra'
 import { httpUrl } from './browser-store'
 
 interface Transfer {
+  source?: number
+  session: Session
   info: Download
   item?: DownloadItem
   path?: string
@@ -35,8 +37,8 @@ export class Downloads {
     return join(this.directory, `${stem} (${Date.now()})${extension}`)
   }
 
-  attach(ses: Session, profile: string, allowed: () => boolean) {
-    const start = (event: Electron.Event, item: DownloadItem) => {
+  attach(ses: Session, allowed: () => boolean) {
+    const start = (event: Electron.Event, item: DownloadItem, source?: WebContents) => {
       if (!allowed() || !httpUrl(item.getURL()) || item.getURLChain().some(url => !httpUrl(url))) {
         event.preventDefault()
         return
@@ -54,9 +56,9 @@ export class Downloads {
       }
       const info: Download = {
         time: Date.now(), host: new URL(item.getURL()).hostname,
-        id: randomUUID(), profile, name, status: 'progressing', received: 0, total: item.getTotalBytes()
+        id: randomUUID(), name, status: 'progressing', received: 0, total: item.getTotalBytes()
       }
-      const transfer: Transfer = { info, item, path }
+      const transfer: Transfer = { info, item, path, source: source?.id, session: ses }
       this.transfers.set(info.id, transfer)
       const update = () => {
         info.received = item.getReceivedBytes()
@@ -85,8 +87,8 @@ export class Downloads {
     return () => { ses.off('will-download', start) }
   }
 
-  state(): Download[] {
-    return [...this.transfers.values()].reverse().map(t => ({ ...t.info }))
+  state(session?: Session): Download[] {
+    return [...this.transfers.values()].filter(t => !session || t.session === session).reverse().map(t => ({ ...t.info }))
   }
 
   act({ id, operation }: Extract<ExtraAction, { type: 'download' }>) {
@@ -109,13 +111,17 @@ export class Downloads {
     this.publish()
   }
 
-  busy(profile: string) {
-    return [...this.transfers.values()].some(t => t.item && t.info.profile === profile)
+  busy(session?: Session) {
+    return [...this.transfers.values()].some(t => t.item && (!session || t.session === session))
   }
 
-  forget(profile: string) {
+  downloading(source: number) {
+    return [...this.transfers.values()].some(t => t.item && t.source === source)
+  }
+
+  forget() {
     for (const [id, t] of this.transfers) {
-      if (t.info.profile === profile && !t.item) this.transfers.delete(id)
+      if (!t.item) this.transfers.delete(id)
     }
   }
 

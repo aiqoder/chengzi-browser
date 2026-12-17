@@ -21,9 +21,10 @@ export class Sessions {
     for (const file of readdirSync(this.dir)) {
       if (!file.endsWith('.json') || !uuid.safeParse(file.slice(0, -5)).success) continue
       try {
-        const chat: Chat = JSON.parse(readFileSync(join(this.dir, file), 'utf8'))
+        const chat: Chat & { profile?: string } = JSON.parse(readFileSync(join(this.dir, file), 'utf8'))
         if (`${chat.id}.json` !== file || !chat.settings || !Array.isArray(chat.turns) ||
-            !/^p_[a-z0-9_]+$/.test(chat.profile)) continue
+            (chat.profile !== undefined && !/^p_[a-z0-9_]+$/.test(chat.profile))) continue
+        delete chat.profile
         if ('mode' in chat.settings) delete chat.settings.mode
         // 旧会话没有最大输出设置，按当时的默认 8K 补上。
         if (!Number.isInteger(chat.settings.maxOutput)) chat.settings.maxOutput = DEFAULT_MAX_OUTPUT
@@ -43,7 +44,6 @@ export class Sessions {
   }
 
   save(chat: Chat) {
-    if (!/^p_[a-z0-9_]+$/.test(chat.profile)) throw new Error('无法持久化此空间')
     const path = join(this.dir, `${uuid.parse(chat.id)}.json`)
     const data = JSON.stringify(chat)
     if (data.length > 16_000_000) throw new Error('会话过长，请新建会话')

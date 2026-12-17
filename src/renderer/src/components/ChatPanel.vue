@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
-  ArrowUp, Copy, FileText, Globe2, ImagePlus, LoaderCircle, MousePointer2, Newspaper, NotebookPen, RefreshCw,
-  ScanText, Settings2, Sparkles, Square, X, FolderOpen, ArrowDown
+  ArrowDown, ArrowUp, CalendarClock, ChevronDown, Copy, FileText, FolderOpen, Globe2, History, ImagePlus, LoaderCircle,
+  MessageCircle, MessageSquarePlus, MousePointer2, Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText,
+  SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent } from '../../../shared/turn'
+import type { EditBlock } from '../../../shared/local-edit'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
-import { act, active, api, cleanError, copy, engine, engines, manage, markCompleted, model, navigate, notes, panel, profile, searchURL, state, toast } from '@/stores/browser'
-import { chats, defaults, forget, persist, service } from '@/stores/conversations'
+import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, model, navigate, notes, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
+import { chats, conversationsReady, defaults, forget, persist, service } from '@/stores/conversations'
 import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
 import AgentStatus from './AgentStatus.vue'
 import ChatHistory from './ChatHistory.vue'
@@ -20,24 +22,30 @@ import TurnTimeline from './TurnTimeline.vue'
 import AnswerBody from './AnswerBody.vue'
 import orange from '@/assets/orange.svg'
 
-defineProps<{ view: 'chat' | 'tasks' }>()
 const emit = defineEmits<{ find: [text: string] }>()
 const tools = computed(() => model.value?.provider === 'openai' || model.value?.provider === 'anthropic')
 const inFlight = new Map<string, { turn: Turn; owner: Chat }>()
-const list = computed(() => chats.value.filter(c => c.profile === profile.value).sort((a,b) => b.updated - a.updated))
-const schedules = ref<InstanceType<typeof SchedulePanel>>()
+const list = computed(() => chats.value.slice().sort((a,b) => b.updated - a.updated))
 const root = ref<HTMLElement>()
 const current = ref('')
+const lastChat = saved('lastChatId', '')
+watch(current, id => { if (id) lastChat.value = id })
 // 标签绑定只在本次浏览器会话内有效，不随历史对话写盘。
 const targets = ref(new Map<string, string>())
-const targetId = computed(() => targets.value.get(current.value))
+const block = shallowRef<EditBlock>()
+function blockLabel(selection: EditBlock) {
+  return selection.selector.split(' > ').at(-1)
+}
+const targetId = computed(() => block.value?.tabId ?? targets.value.get(current.value))
 const page = computed(() => targetId.value
-  ? state.value.tabs.find(tab => tab.id === targetId.value && tab.profile === profile.value)
+  ? state.value.tabs.find(tab => tab.id === targetId.value)
   : active.value)
 const targetError = computed(() => {
   if (!targetId.value) return ''
   if (!page.value) return '目标标签已关闭'
   if (page.value.error || !/^https?:\/\//i.test(page.value.url)) return '目标网页不可用'
+  if (block.value && (page.value.url !== block.value.url || page.value.documentId !== block.value.documentId)) return '页面已变化，请重新选择区块'
+  if (block.value && page.value.loading) return '目标网页正在加载'
   return page.value.locked && !running.value ? '目标网页正忙' : ''
 })
 const chat = computed(() => list.value.find(c => c.id === current.value))
@@ -49,10 +57,15 @@ const taskTab = computed(() => {
   const id = running.value?.id
   return id ? state.value.tabs.find(t => t.activity?.runId === id) : undefined
 })
+const handoff = computed(() => {
+  const group = state.value.groups.find(g => g.ai && g.id === current.value)
+  if (!group?.handoffTabId || running.value) return
+  return state.value.tabs.find(t => t.id === group.handoffTabId && !t.locked)
+})
 const input = ref<InstanceType<typeof EditorCm>>()
 const flow = ref<HTMLElement>()
 const draft = ref('')
-const menu = ref<'workspace' | 'model' | ''>('')
+const menu = ref<'history' | 'workspace' | 'model' | ''>('')
 const skills = ref<{name: string; description: string}[]>([])
 const selectedSkills = ref<string[]>([])
 const shots = ref<ImageAttachment[]>([])
@@ -63,9 +76,22 @@ const modelContext = ref<number | null>(null)
 const modelOutput = ref<number | null>(null)
 const fileInput = ref<HTMLInputElement>()
 const uploading = ref(false)
-const recent = ref({ home: '', paths: [] as string[] })
-const fresh = ref(defaults())
+const recent = ref<Awaited<ReturnType<typeof api.recent>>>({ home: '', paths: [] })
+const newOptions = () => ({ ...defaults(), workspace: recent.value.selected ?? null })
+const fresh = ref(newOptions())
+let selectionVersion = 0
+const foldersReady = api.recent().then(folders => {
+  if (recent.value.selected !== undefined) return
+  recent.value = folders
+  fresh.value.workspace = folders.selected ?? null
+}).catch(error => toast(cleanError(error)))
 const options = computed(() => chat.value?.settings ?? fresh.value)
+const editHint = computed(() => {
+  if (!block.value) return ''
+  if (!tools.value) return '请选择支持文件工具的 OpenAI 兼容或 Anthropic 模型'
+  if (!options.value.workspace) return '请选择该项目的源码目录'
+  return ''
+})
 const expanded = ref(new Set<string>())
 const unread = ref(false)
 const positions = new Map<string, number>()
@@ -74,7 +100,6 @@ const time = (stamp: number) => stamp ? new Date(stamp).toLocaleTimeString([], {
 const shorten = (path: string) => recent.value.home && (path === recent.value.home || path.startsWith(recent.value.home + '/') || path.startsWith(recent.value.home + '\\'))
   ? '~' + path.slice(recent.value.home.length) : path
 const usage = computed(() => (chat.value?.turns.at(-1)?.tokens ?? 0) + draft.value.length)
-const privateMode = computed(() => !!profile.value?.startsWith('private_'))
 /** 未显式选目录时的默认工作目录：下载/日期/会话id。新会话还没有 id，先给目录样式。 */
 const defaultWorkspace = computed(() => shorten(`~/.chengzi-browser/downloads/${new Date().toISOString().slice(0, 10)}/${chat.value?.id ?? '<会话id>'}`))
 const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
@@ -91,12 +116,12 @@ function closeMenu(event: KeyboardEvent) {
   event.stopPropagation()
   menu.value = ''
 }
-function showTasks() {
-  schedules.value?.select('')
-  panel.value = 'tasks'
+function toggleHistory() {
+  menu.value = menu.value === 'history' ? '' : 'history'
+  if (!menu.value) focus()
 }
 function composeTask(task?: ScheduledTask) {
-  if ((draft.value || shots.value.length) && !window.confirm('聊天里还有未发送的内容，清空并开始新对话吗？')) return
+  if ((draft.value || shots.value.length || block.value) && !window.confirm('聊天里还有未发送的内容，清空并开始新对话吗？')) return
   panel.value = 'chat'
   newChat()
   draft.value = task ? `请修改定时任务「${task.title}」（ID ${task.id}），` : '请创建一个定时任务，'
@@ -104,10 +129,9 @@ function composeTask(task?: ScheduledTask) {
 async function refreshOptions() {
   const key = service.value
   try {
-    const [items, folders] = await Promise.all([api.skills(), api.recent()])
+    const items = await api.skills()
     if (key !== service.value) return
     skills.value = items
-    recent.value = folders
   } catch (error) { toast(cleanError(error)) }
 }
 const chatting = computed(() => panel.value === 'chat')
@@ -133,16 +157,17 @@ watch(options, (value, old) => {
   if (value === old && chat.value) persist(chat.value, true)
 }, { deep: true })
 async function workspace(path?: string | null) {
-  const p = profile.value
-  if (!p || running.value || !tools.value || readonly.value) return
+  if (running.value || !tools.value || readonly.value) return
   const target = options.value
   menu.value = ''
   if (chat.value && !window.confirm('切换工作目录后，之前对话里引用的相对路径会按新目录解析。继续吗？')) return
   try {
-    const selected = path === null ? null : await api.workspace(p, path)
+    const selected = await api.workspace(path)
     if (target !== options.value || running.value || (!selected && path !== null)) return
+    selectionVersion++
     target.workspace = selected
-    recent.value = await api.recent()
+    recent.value.selected = selected
+    if (selected) recent.value.paths = [selected, ...recent.value.paths.filter(item => item !== selected)].slice(0, 5)
   } catch (error) { toast(cleanError(error)) }
 }
 function drop(e: DragEvent) {
@@ -214,9 +239,11 @@ function onScroll() {
   if (pinned) unread.value = false
 }
 function newChat() {
+  selectionVersion++
   remember()
+  block.value = undefined
   targets.value.delete('')
-  fresh.value = defaults()
+  fresh.value = newOptions()
   selectedSkills.value = []
   shots.value = []
   unread.value = false
@@ -225,19 +252,23 @@ function newChat() {
   menu.value = ''
   if (panel.value === 'chat') focus()
 }
-function targetPage(id: string) {
+function targetPage(id: string, selection?: EditBlock) {
   if (running.value || readonly.value) {
     // 不打断原任务，保留用户刚输入的内容。
     remember()
     current.value = ''
-    fresh.value = defaults()
+    fresh.value = newOptions()
     unread.value = false
   }
-  targets.value.set(current.value, id)
-  menu.value = ''
+  block.value = selection
+  if (!selection) targets.value.set(current.value, id)
   launch()
 }
+function editBlock(selection: EditBlock) {
+  targetPage(selection.tabId, selection)
+}
 function launch(question = '') {
+  menu.value = ''
   panel.value = 'chat'
   if (question) {
     newChat()
@@ -251,18 +282,41 @@ function resume(id: string) {
   if (!selected) return
   openChat(selected)
 }
-defineExpose({ launch, resume, showTasks, targetPage })
-watch([profile, service], ([space], [previous]) => {
-  const unsent = space === previous ? draft.value : ''
-  const selected = space === previous ? targetId.value : undefined
+defineExpose({ launch, resume, targetPage, editBlock })
+watch(service, (_, previous) => {
+  if (!previous) {
+    if (!current.value) fresh.value = newOptions()
+    return
+  }
+  const unsent = draft.value
+  const selected = targets.value.get(current.value)
+  const selection = block.value
   newChat()
   if (selected) targets.value.set('', selected)
+  block.value = selection
   draft.value = unsent
-}, { immediate: true })
+})
+// 启动时模型、目录和历史异步载入。用户已开始新对话或指定目标时，不能抢走焦点。
+let firstOpen = true
+async function resumeLast() {
+  const version = selectionVersion
+  await Promise.all([conversationsReady, foldersReady])
+  if (!chatting.value || current.value || version !== selectionVersion || draft.value || shots.value.length ||
+      block.value || targetId.value || selectedSkills.value.length || menu.value) return
+  const ordinary = list.value.filter(c => c.turns.length && (!c.schedule || c.turns.length > 1))
+  const selected = ordinary.find(c => c.id === lastChat.value) ?? ordinary[0]
+  if (!selected) return
+  if (firstOpen && recent.value.selected !== undefined) selected.settings.workspace = recent.value.selected
+  firstOpen = false
+  openChat(selected)
+}
 watch(panel, (view, previous) => {
   menu.value = ''
   if (previous === 'chat') remember()
-  if (view === 'chat') restore()
+  if (view === 'chat') {
+    if (!previous && !current.value) void resumeLast()
+    restore()
+  }
   if (view) focus()
 })
 function scroll(force = true) {
@@ -273,12 +327,13 @@ function scroll(force = true) {
   nextTick(() => { if (flow.value) flow.value.scrollTop = flow.value.scrollHeight })
 }
 function openChat(c: Chat) {
-  if (c.id !== current.value && (draft.value || shots.value.length) && !window.confirm('切换对话会清空未发送的内容，继续吗？')) return
+  if (c.id !== current.value && (draft.value || shots.value.length || block.value) && !window.confirm('切换对话会清空未发送的内容，继续吗？')) return
   panel.value = 'chat'
+  menu.value = ''
   if (c.id === current.value) return focus()
   remember()
   current.value = c.id
-  menu.value = ''
+  block.value = undefined
   draft.value = ''
   selectedSkills.value = []
   shots.value = []
@@ -310,7 +365,7 @@ function clickLink(e: MouseEvent) {
   navigate(link.href, true, false)
 }
 function saveNote(text: string) {
-  notes.value.unshift({ text, time: Date.now(), profile: profile.value! })
+  notes.value.unshift({ text, time: Date.now() })
   toast('已保存到笔记')
 }
 const unsubscribe = api.onChat(event => {
@@ -320,7 +375,7 @@ const unsubscribe = api.onChat(event => {
   applyEvent(turn, event)
   if (event.type === 'end') {
     if (chats.value.includes(owner)) {
-      markCompleted('chat', owner.profile)
+      markCompleted('chat')
       if (chat.value === owner && panel.value !== 'chat' && pinned) positions.delete(owner.id)
     }
     pending.value.delete(event.id)
@@ -345,23 +400,35 @@ function collapse(turn: Turn, key: 'collapsed' | 'planCollapsed', value: boolean
 }
 
 async function send(value = draft.value, retry?: Turn) {
+  if (retry && (retry.editLabel || block.value)) {
+    if (!draft.value) draft.value = retry.prompt
+    focus()
+    return toast(block.value ? '请核对区块和修改要求后发送' : '请在编辑模式重新选择区块后发送')
+  }
   const text = value.trim()
+  const selection = block.value
+  if (selection && !text) return toast('请描述要修改的内容')
+  if (editHint.value) return toast(editHint.value)
   const images = (retry ? retry.images : shots.value)?.map(image => ({ ...image }))
   const hasImages = !!images?.length
   // 只发图片也允许；此时给模型一句默认指令。
   const prompt = text || (hasImages ? '请看图片。' : '')
-  if (!profile.value || !prompt || running.value || readonly.value) return
+  if (!prompt || running.value || readonly.value) return
   if (targetError.value) return toast(targetError.value + '，请重新选择或移除目标')
   const targetTabId = targetId.value
   if (!model.value) return toast('请先选择或配置模型')
   if (hasImages && !vision.value) return toast('当前模型不支持图片输入，请在模型设置中确认或更换模型')
   if (prompt.length > 12000) return toast('每条消息最多 12000 字符')
   if (!chat.value) {
+    const target = fresh.value
+    await foldersReady
+    if (chat.value || fresh.value !== target || block.value !== selection || targetId.value !== targetTabId) return
     const id = crypto.randomUUID()
-    chats.value.unshift({ id, profile: profile.value, service: service.value, name: model.value.model,
+    chats.value.unshift({ id, service: service.value, name: model.value.model,
       turns: [], settings: { ...fresh.value }, updated: Date.now() })
-    if (targetTabId) {
-      targets.value.set(id, targetTabId)
+    const pinnedTab = targets.value.get('')
+    if (pinnedTab) {
+      targets.value.set(id, pinnedTab)
       targets.value.delete('')
     }
     current.value = id
@@ -377,25 +444,27 @@ async function send(value = draft.value, retry?: Turn) {
   const thumbnails = images?.length
     ? await Promise.all(images.map(image => toThumbnail(image)))
     : images
-  c.turns.push({ id, prompt, text: '', steps: [], images: thumbnails,
+  if (selection !== block.value || c !== chat.value || running.value) return
+  c.turns.push({ id, prompt, text: '', steps: [], images: thumbnails, editLabel: selection && blockLabel(selection),
     skills: [...(retry?.skills ?? selectedSkills.value)], started: Date.now() })
   const turn = c.turns.at(-1)!
   inFlight.set(id, { turn, owner: c })
   persist(c, true)
   pending.value.add(id)
+  block.value = undefined
   draft.value = ''
   selectedSkills.value = []
   shots.value = []
   scroll()
   try {
-    await api.ask({ id, prompt, images, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
+    await api.ask({ id, prompt, editBlock: selection, images, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
       engine: engines[engine.value], ...c.settings, sessionId: c.id, targetTabId,
-      profile: c.profile, service: c.service, skills: [...turn.skills] })
+      service: c.service, skills: [...turn.skills] })
   } catch (error) {
     turn.error = cleanError(error)
     turn.duration = Date.now() - turn.started
     persist(c, true)
-    if (chats.value.includes(c)) markCompleted('chat', c.profile)
+    if (chats.value.includes(c)) markCompleted('chat')
     pending.value.delete(id)
     inFlight.delete(id)
   }
@@ -403,11 +472,30 @@ async function send(value = draft.value, retry?: Turn) {
 </script>
 
 <template>
-  <section ref="root" class="ai-panel" tabindex="-1" :aria-label="view === 'tasks' ? '定时任务' : '橙子 AI'"
-    :class="{ expanded: view === 'tasks' }" @keydown.esc="closeMenu">
-    <ChatHistory v-show="view === 'chat'" :key="'history-' + profile" :list="list" :current="current" :pending="pending"
-      @select="openChat" @create="newChat" @remove="remove" />
-    <div v-show="view === 'chat'" class="chat-view">
+  <aside ref="root" class="ai-panel" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
+    <header class="row">
+      <img :src="orange" width="25" alt="">
+      <nav class="row" aria-label="助手视图">
+        <button class="row" :aria-pressed="chatting" @click="launch()">
+          <MessageCircle />聊天<i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
+        </button>
+        <button class="row" :aria-pressed="panel === 'tasks'" @click="panel = 'tasks'">
+          <CalendarClock />定时任务<i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
+        </button>
+      </nav>
+      <span class="spacer" />
+      <template v-if="chatting">
+        <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
+        <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
+      </template>
+      <button class="ico" title="收起助手" @click="panel = ''"><PanelRightClose /></button>
+    </header>
+    <ChatHistory v-if="menu === 'history'" class="history-list" :list="list" :current="current" :pending="pending"
+      @select="openChat" @close="toggleHistory" @remove="remove" />
+    <div v-show="chatting" class="chat-view" :inert="menu === 'history'">
+    <UiButton v-if="chat" class="title" quaternary size="small" @click="toggleHistory">
+      <strong class="clip">{{ chat.turns[0]?.prompt }}</strong><ChevronDown />
+    </UiButton>
     <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
       <div v-if="!chat" class="intro">
         <img :src="orange" width="48" alt="">
@@ -418,6 +506,10 @@ async function send(value = draft.value, retry?: Turn) {
         </template>
         <template v-else-if="targetError">
           <p>{{ targetError }}，请重新选择或移除目标。</p>
+        </template>
+        <template v-else-if="block">
+          <p>已选中页面区块。核对源码目录后，告诉我想怎么改。</p>
+          <button v-if="tools && !options.workspace" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
         </template>
         <template v-else-if="page?.url && !page.error && !page.locked">
           <div v-if="!targetId" class="row page-context"><span class="clip">{{ page.title }}</span></div>
@@ -432,6 +524,7 @@ async function send(value = draft.value, retry?: Turn) {
         </template>
       </div>
       <article v-for="turn in chat?.turns" :key="turn.id">
+        <div v-if="turn.editLabel" class="meta clip">编辑区块 · {{ turn.editLabel }}</div>
         <div v-if="turn.images?.length" class="asked-shots">
           <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
         </div>
@@ -463,13 +556,13 @@ async function send(value = draft.value, retry?: Turn) {
         </div>
       </article>
     </div>
-    <BackgroundTasks v-if="chat" :key="chat.id" :profile="chat.profile" :session-id="chat.id" :visible="panel === 'chat'" />
+    <BackgroundTasks v-if="chat" :key="chat.id" :session-id="chat.id" :visible="panel === 'chat'" />
     <footer v-if="readonly"><p class="muted">模型服务已变更，原会话只读。</p><button class="primary" @click="newChat">开始新对话</button></footer>
     <footer v-else @dragover.prevent @drop.capture="drop">
       <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>
       <div v-if="menu === 'workspace'" class="composer-menu">
         <UiButton block @click="workspace()">选择工作目录…</UiButton>
-        <p class="muted">不选时每个会话自动使用 <code>下载/日期/会话id</code> 作为工作目录，下载的文件和转码产物都落在那里。选择后仅该会话生效</p>
+        <p class="muted">新对话和重启后沿用上次选择。移除后，每个新对话使用独立的 <code>下载/日期/会话id</code> 目录。</p>
         <UiButton v-for="path in recent.paths" :key="path" block quaternary size="small" :title="path"
           @click="workspace(path)"><span class="clip">{{ shorten(path) }}</span></UiButton>
         <UiButton v-if="options.workspace" size="small" @click="workspace(null)">移除工作目录</UiButton>
@@ -479,10 +572,24 @@ async function send(value = draft.value, retry?: Turn) {
         <span class="clip muted">{{ taskTab.title }}</span>
         <span class="row watch-link">查看操作<MousePointer2 /></span>
       </button>
+      <button v-else-if="handoff" class="row watch-task" :title="handoff.title" @click="act({ type: 'switch', id: handoff.id })">
+        <Globe2 /><span class="clip muted">{{ handoff.title }}</span>
+        <span class="row watch-link">接手页面<MousePointer2 /></span>
+      </button>
       <div class="composer" @paste.capture="paste">
-        <div v-if="targetId && taskTab?.id !== targetId" class="row target" :class="{ invalid: targetError }" :title="page?.url">
+        <div v-if="block" class="row target" :class="{ invalid: targetError }" :title="[block.selector, block.source, block.text].filter(Boolean).join('\n')">
+          <SquareDashedMousePointer /><span class="clip">{{ targetError || '编辑区块 · ' + blockLabel(block) + (block.text ? ' · ' + block.text : '') }}</span>
+          <button class="ico" title="移除编辑区块" @click="block = undefined; focus()"><X /></button>
+        </div>
+        <div v-else-if="targetId && taskTab?.id !== targetId" class="row target" :class="{ invalid: targetError }" :title="page?.url">
           <Globe2 /><span class="clip">{{ targetError || '操作网页 · ' + page?.title }}</span>
           <button v-if="!running" class="ico" title="移除指定网页" @click="targets.delete(current); focus()"><X /></button>
+        </div>
+        <div v-if="block && !targetError" class="edit-hint">
+          <button v-if="tools" class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+            <FolderOpen />{{ options.workspace ? '源码目录 · ' + shorten(options.workspace) : editHint }}<ChevronDown />
+          </button>
+          <span v-else>{{ editHint }}</span>
         </div>
         <div v-if="shots.length" class="row shots">
           <figure v-for="(image, index) in shots" :key="index">
@@ -491,7 +598,7 @@ async function send(value = draft.value, retry?: Turn) {
           </figure>
         </div>
         <div class="row attachments">
-          <UiButton v-if="tools" size="tiny" class="folder" quaternary :disabled="!!running"
+          <UiButton v-if="tools && !block" size="tiny" class="folder" quaternary :disabled="!!running"
             :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '默认目录' }}</span>
           </UiButton>
@@ -503,7 +610,7 @@ async function send(value = draft.value, retry?: Turn) {
           </UiButton>
           <input ref="fileInput" type="file" :accept="IMAGE_TYPES.join(',')" multiple hidden @change="pickedFiles" />
         </div>
-        <EditorCm :key="current + service + profile" ref="input" v-model="draft" :skills="model ? skills : []"
+        <EditorCm :key="current + service" ref="input" v-model="draft" :skills="model ? skills : []"
           @focus="menu = ''" @selected="selectedSkills = $event" @submit="send()" />
         <div class="row controls">
           <ModelPicker :open="menu === 'model'" :disabled="!!running"
@@ -515,24 +622,30 @@ async function send(value = draft.value, retry?: Turn) {
           <small v-if="tools && usage > options.contextWindow * .8" class="high" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
           <UiButton v-if="running" class="submit stop" title="停止" @click="api.stop(running.id)"><Square fill="currentColor" /></UiButton>
           <UiButton v-else class="submit" type="primary" title="发送"
-            :disabled="!model || !!targetError || (!draft.trim() && !shots.length) || uploading" @click="send()"><ArrowUp /></UiButton>
+            :disabled="!model || !!targetError || !!editHint || (!draft.trim() && (!!block || !shots.length)) || uploading" @click="send()"><ArrowUp /></UiButton>
         </div>
       </div>
-      <div v-if="privateMode" class="tip">隐私会话不会保存</div>
     </footer>
     </div>
-    <SchedulePanel v-if="profile && !privateMode" ref="schedules" :key="profile" :profile="profile"
-      :expanded="view === 'tasks'" @expand="panel = 'tasks'" @compose="composeTask" @result="resume" />
-    <aside v-else class="private muted">隐私空间不支持定时任务</aside>
-  </section>
+    <SchedulePanel v-show="panel === 'tasks'"
+      @compose="composeTask" @result="resume" />
+  </aside>
 </template>
 
 <style scoped>
-.ai-panel { display:grid; flex:1; min-width:0; outline:none; overflow:hidden; background:var(--canvas);
-  grid-template-columns:clamp(200px,19vw,300px) minmax(0,1fr) clamp(210px,20vw,310px); grid-template-rows:minmax(0,1fr) }
-.ai-panel.expanded { grid-template-columns:minmax(0,1fr) }
-.private { display:grid; place-items:center; text-align:center; background:var(--paper) }
-.chat-view { display:flex; flex-direction:column; min-width:0; min-height:0; container-type:inline-size }
+.ai-panel { height:100%; display:grid; grid-template: auto minmax(0,1fr) / minmax(0,1fr); min-width:0; outline:none; overflow:hidden;
+  background:var(--paper); border-left:1px solid var(--line); container-type:inline-size }
+header { flex:none; padding:9px 12px 9px 16px; border-bottom:1px solid var(--line); gap:3px }
+nav { margin-left:6px; gap:2px }
+nav button { position:relative; padding:7px 10px; gap:5px; font-size:13px; color:var(--secondary); border-radius:9px; white-space:nowrap }
+nav button:hover { background:var(--hover) }
+nav button[aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:600 }
+nav svg { width:15px; height:15px }
+@container (width < 370px) { nav button { padding:7px } header { padding-inline:9px } }
+.history-list { grid-area:2/1; z-index:2; background:var(--paper) }
+.chat-view { grid-area:2/1; display:flex; flex-direction:column; min-width:0; min-height:0 }
+.title { align-self:flex-start; max-width:calc(100% - 24px); margin:8px 12px 0; font-size:13px }
+.title svg { width:13px }
 .flow { flex:1; padding:22px clamp(16px,4cqw,36px); overflow:auto; user-select:text; overflow-wrap:anywhere }
 .intro { max-width:400px; margin:clamp(0px,calc(24vh - 145px),92px) auto 0; text-align:center }
 .suggest:hover { background:var(--soft) }
@@ -569,6 +682,10 @@ footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,3
 .target { width:fit-content; max-width:100%; margin-bottom:6px; padding:3px 5px 3px 9px; border-radius:8px;
   background:var(--tint); color:var(--accent); min-height:28px }
 .target.invalid { color:var(--danger) }
+.edit-hint { margin:4px 3px 7px; color:var(--secondary); overflow-wrap:anywhere }
+.edit-hint button { text-align:left; color:var(--solid) }
+.edit-hint svg { width:14px; height:14px }
+.edit-hint button:hover { text-decoration:underline }
 .target svg { width:14px; height:14px }
 .target .ico { width:22px; height:22px; color:inherit }
 .composer:focus-within,.composer:has([aria-expanded=true]) { border-color:var(--focus); box-shadow:0 0 0 3px var(--tint) }

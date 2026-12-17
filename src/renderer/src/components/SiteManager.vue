@@ -6,8 +6,8 @@ import {
 } from 'lucide-vue-next'
 import type { Site } from '../../../shared/types'
 import {
-  act, barFolder, bookmarkDialog, copy, currentProfile, folderOf, folders, history, myBookmarks,
-  myHistory, navigate, profile, profileName, state, toast
+  act, barFolder, bookmarkDialog, copy, folderOf, folders, history, myBookmarks,
+  myHistory, navigate, state, toast
 } from '@/stores/browser'
 import { dayGroups, timeOf } from '@/lib/dayGroups'
 import BookmarkMenu from './BookmarkMenu.vue'
@@ -23,7 +23,6 @@ const menu = ref<HTMLElement>()
 const target = ref<Site>()
 const modal = ref<HTMLDialogElement>()
 const operation = ref<'remove' | 'clear'>('remove')
-const allProfiles = ref(false)
 const error = ref('')
 const bookmarkMenu = ref<{
   target: { kind: 'site'; site: Site } | { kind: 'folder'; folder: string } | { kind: 'blank'; folder: string }
@@ -113,7 +112,6 @@ function show(action: typeof operation.value, site?: Site) {
   menu.value?.hidePopover()
   target.value = site
   operation.value = action
-  allProfiles.value = false
   error.value = ''
   nextTick(() => modal.value?.showModal())
 }
@@ -126,10 +124,8 @@ function addBookmark() {
 }
 async function confirm() {
   if (operation.value === 'clear') {
-    if (!profile.value) return
-    const id = allProfiles.value ? undefined : profile.value
-    if (!await act({ type: 'clear-history', profile: id })) { error.value = '清除失败，请重试'; return }
-    history.value = id ? history.value.filter(s => s.profile !== id) : []
+    if (!await act({ type: 'clear-history' })) { error.value = '清除失败，请重试'; return }
+    history.value = []
   } else {
     const removing = target.value ? new Set([target.value]) : selected.value
     history.value = history.value.filter(s => !removing.has(s))
@@ -146,7 +142,7 @@ async function confirm() {
       <button class="row" :class="{ selected: !closed }" @click="choose()"><History />浏览记录</button>
       <button class="row" :class="{ selected: closed }" @click="choose('', true)"><RotateCcw />最近关闭</button>
       <hr>
-      <button class="row" :disabled="currentProfile?.private || (!history.length && !state.closed?.length)" @click="show('clear')">
+      <button class="row" :disabled="(!history.length && !state.closed?.length)" @click="show('clear')">
         <Trash2 />清除历史记录
       </button>
     </nav>
@@ -173,7 +169,6 @@ async function confirm() {
             <button v-if="!isHistory" class="row primary" @click="addBookmark"><Plus />添加书签</button>
           </template>
         </div>
-        <p v-if="currentProfile?.private" class="muted">{{ isHistory ? '隐私空间不记录浏览历史。' : '隐私书签会在关闭窗口后清除。' }}</p>
         <div v-if="!(closed ? recentlyClosed.length : filtered.length)" class="empty">
           <Search v-if="keyword" /><History v-else-if="isHistory" /><BookMarked v-else />
           {{ keyword ? '没有匹配的记录' : closed ? '没有最近关闭的标签页' : isHistory ? '暂无浏览记录' : '这里还没有书签' }}
@@ -213,10 +208,7 @@ async function confirm() {
       <form class="stack" @submit.prevent="confirm">
         <template v-if="operation === 'clear'">
           <h2>清除历史记录？</h2>
-          <label>清除范围<select v-model="allProfiles" class="field">
-            <option :value="false">当前空间 · {{ profileName }}</option><option :value="true">所有空间</option>
-          </select></label>
-          <span>将清除{{ allProfiles ? '所有空间' : '当前空间' }}的浏览记录和最近关闭的标签页，无法撤销。</span>
+          <span>将清除浏览记录和最近关闭的标签页，无法撤销。</span>
         </template>
         <template v-else>
           <h2>删除 {{ target ? 1 : selected.size }} 条历史记录？</h2>

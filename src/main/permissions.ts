@@ -28,8 +28,7 @@ export class Policy {
 
   get settings() { return this.config }
 
-  // Only narrow the workspace boundary: an allow rule never overrides the
-  // filesystem checks or the app-level switches.
+  // Allow rules never override protected paths or the app-level switches.
   fileRule(root: string, file: string, write: boolean) {
     if (!this.config.files) return 'deny'
     const prefix = write ? 'Write(' : 'Read('

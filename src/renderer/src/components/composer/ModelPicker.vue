@@ -179,7 +179,7 @@ watch([maxOutput, outputCap], ([value, cap]) => {
 .trigger:hover,.trigger[aria-expanded=true] { color:var(--ink); background:var(--hover) }
 .trigger .mark { width:16px; height:16px }
 .arrow { width:14px; height:14px; color:var(--muted) }
-.picker { width:318px; font-size:14px; line-height:1.4 }
+.picker { width:300px; font-size:14px; line-height:1.4 }
 .models,.settings,.configure { padding:4px }
 .models { max-height:224px; overflow:auto; overscroll-behavior:contain }
 .settings,.configure { border-top:1px solid var(--line) }

@@ -85,7 +85,7 @@ git push origin v0.1.1
 
 地址栏可直接输入这些地址，只在应用界面内处理，不作为网站加载：
 
-`chengzi://newtab`、`chengzi://bookmarks`、`chengzi://history`、`chengzi://downloads`、`chengzi://settings`（含 `/appearance`、`/search`、`/profiles`、`/model`）、`chengzi://about`、`chengzi://design`。
+`chengzi://newtab`、`chengzi://bookmarks`、`chengzi://history`、`chengzi://downloads`、`chengzi://settings`（含 `/appearance`、`/search`、`/tabs`、`/model`）、`chengzi://about`、`chengzi://design`。
 
 这些页面的地址就是上面这些 `chengzi://` 开头的形式，由应用界面渲染，不是网页。Agent 侧用 `panel("downloads|history|bookmarks|settings")` 打开对应界面（例如 `panel("downloads")` 打开 `chengzi://downloads`），用 `downloads` 读取下载记录数据；`open` / `goto` 只接受 HTTP(S) 网址，遇到 `chengzi://` 会报错并给出正确地址和应改用的 `panel`。
 
@@ -95,5 +95,5 @@ git push origin v0.1.1
 
 - `agent-stack.md`、`tools-spec.md`、`codemode-spec.md`：Agent 栈、工具与代码模式
 - `agent-ui-spec.md`、`composer-spec.md`、`ui-components.md`：界面与输入框规范
-- `profile-partition.md`、`concurrency.md`：账号空间隔离与并发
+- `concurrency.md` 介绍会话、标签页组和并发
 - `manual-test-cases.md`：人工测试用例

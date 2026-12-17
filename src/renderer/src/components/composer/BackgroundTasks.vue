@@ -5,7 +5,7 @@ import type { BackgroundOutput, BackgroundTask } from '../../../../shared/types'
 import { api, cleanError, panel, toast } from '@/stores/browser'
 
 // Keyed by conversation in ChatPanel, including when viewing a read-only conversation.
-const props = defineProps<{ profile: string; sessionId: string; visible: boolean }>()
+const props = defineProps<{ sessionId: string; visible: boolean }>()
 const tasks = ref<BackgroundTask[]>([])
 const open = ref(false)
 const selected = ref('')
@@ -19,7 +19,7 @@ let revision = 0
 async function refresh() {
   const version = ++revision
   try {
-    const list = await api.backgroundTasks(props.profile, props.sessionId)
+    const list = await api.backgroundTasks(props.sessionId)
     if (version !== revision) return
     tasks.value = list
     if (!current.value) selected.value = ''
@@ -47,7 +47,7 @@ watch(() => panel.value && props.visible && open.value && current.value, (task, 
   if (!task) return
   async function read(id: string) {
     try {
-      const result = await api.backgroundOutput(props.profile, props.sessionId, id)
+      const result = await api.backgroundOutput(props.sessionId, id)
       if (stale) return
       log.value = result
       if (result.status === 'running') timer = window.setTimeout(() => read(id), 1000)
@@ -58,11 +58,11 @@ watch(() => panel.value && props.visible && open.value && current.value, (task, 
   void read(task.id)
 })
 async function change(task: BackgroundTask) {
-  const { profile, sessionId } = props
+  const { sessionId } = props
   pending.value.add(task.id)
   try {
-    if (task.status === 'running') await api.stopBackground(profile, sessionId, task.id)
-    else await api.dismissBackground(profile, sessionId, task.id)
+    if (task.status === 'running') await api.stopBackground(sessionId, task.id)
+    else await api.dismissBackground(sessionId, task.id)
   } catch (error) { toast(cleanError(error)) }
   finally { pending.value.delete(task.id) }
 }

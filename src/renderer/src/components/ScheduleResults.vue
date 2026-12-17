@@ -6,7 +6,7 @@ import { navigate } from '@/stores/browser'
 import { chats } from '@/stores/conversations'
 import AnswerBody from './AnswerBody.vue'
 
-const props = defineProps<{ profile: string; tasks: ScheduledTask[]; filter: string }>()
+const props = defineProps<{ tasks: ScheduledTask[]; filter: string }>()
 const emit = defineEmits<{ result: [id: string] }>()
 const expanded = ref('')
 const statuses = { running: '运行中', failed: '失败', done: '已完成' }
@@ -22,7 +22,7 @@ interface Result {
 const results = computed(() => {
   const rows: Result[] = []
   for (const chat of chats.value) {
-    if (chat.profile !== props.profile || !chat.schedule || (props.filter && chat.schedule.id !== props.filter)) continue
+    if (!chat.schedule || (props.filter && chat.schedule.id !== props.filter)) continue
     // A follow-up question in the same conversation isn't part of the scheduled run.
     const turn = chat.turns[0]
     if (!turn) continue
@@ -75,11 +75,11 @@ function openLink(e: MouseEvent) {
 
 <style scoped>
 h2 { margin:0; padding:22px 0 14px; font-size:16px }
-.empty { margin:14vh auto 0; text-align:center; font-size:14px }
+.empty { margin:28px auto; text-align:center; font-size:14px }
 article { border-bottom:1px solid var(--line) }
 .result { width:100%; text-align:left; padding:16px 0 }
 .result:disabled { opacity:1 }
-.result .row { gap:12px }
+.result .row { gap:7px }
 time { flex:none; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums }
 .status { font-size:12px; color:var(--accent); flex:none }
 .done { color:var(--ec-success) }

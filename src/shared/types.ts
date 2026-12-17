@@ -13,11 +13,21 @@ export interface AgentActivity extends Pick<TimelineStep, 'id' | 'title' | 'stat
   target?: AgentTarget
 }
 
+export interface TabGroup {
+  id: string
+  title: string
+  /** AI 组的 id 为会话 id，手动组使用独立 UUID。 */
+  ai?: boolean
+  taskId?: string
+  handoffTabId?: string
+}
+
 export interface Tab {
   id: string
+  documentId?: string
   url: string
   title: string
-  profile: string
+  groupId?: string
   page?: import('./browser-extra').ManagementPage
   zoom?: number
   favicon?: string
@@ -29,20 +39,18 @@ export interface Tab {
   locked?: boolean
   activity?: AgentActivity
   scheduled?: boolean
-  selected?: boolean
 }
 
 export interface BrowserState {
   tabs: Tab[]
+  groups: TabGroup[]
   closed?: Tab[]
   active: string
-  autoCloseAI: boolean
-  profiles: { id: string; name: string; private?: boolean; color?: string; tabCount?: number; hasPages?: boolean; taskId?: string }[]
   downloads?: import('./browser-extra').Download[]
 }
 export type BrowserAction =
   | import('./browser-extra').ExtraAction
-  | { type: 'open'; url?: string; profile?: string; after?: string }
+  | { type: 'open'; url?: string; after?: string }
   | { type: 'navigate'; url: string }
   | { type: 'switch' | 'close'; id: string }
   | { type: 'restore-tab'; id: string }
@@ -51,16 +59,17 @@ export type BrowserAction =
   | { type: 'duplicate'; id: string }
   | { type: 'mute'; id: string; muted: boolean }
   | { type: 'close-others' | 'close-right' | 'close-left'; id: string }
-  | { type: 'profile'; name: string }
-  | { type: 'switch-profile'; id: string }
-  | { type: 'auto-close-ai'; enabled: boolean }
+  | { type: 'group-tab'; id: string; groupId?: string }
+  | { type: 'ungroup-tab'; id: string }
+  | { type: 'close-group'; groupId: string }
+  | { type: 'clear-site-data'; confirmed: true }
   | { type: 'move'; id: string; index: number }
   | { type: 'find'; text: string; next?: boolean; backwards?: boolean }
   | { type: 'zoom'; delta: number }
 
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface Page { title: string; url: string; text: string; selection: string }
-export interface Site { title: string; url: string; time: number; profile: string; favicon?: string; folder?: string }
+export interface Site { title: string; url: string; time: number; favicon?: string; folder?: string }
 export type Shortcut = 'new' | 'close' | 'restore' | 'address' | 'find' | 'settings' | 'bookmark' |
   'bookmarks' | 'bookmarkBar' | 'downloads' | 'menu' |
   'history' | 'chat' | 'reload' | 'next' | 'previous' | 'back' | 'forward' | 'zoomIn' | 'zoomOut' | 'zoomReset'
@@ -90,7 +99,7 @@ export interface ChatRequest extends SessionOptions {
   id: string
   sessionId: string
   targetTabId?: string
-  profile: string
+  editBlock?: import('./local-edit').EditBlock
   service: string
   skills: string[]
   prompt: string
@@ -111,6 +120,7 @@ export interface TodoItem { text: string; status: 'pending' | 'in_progress' | 'c
 export interface Turn {
   id: string
   prompt: string
+  editLabel?: string
   text: string
   steps: TimelineStep[]
   /** 随提问附带的图片，按已压缩的 base64 保存在会话里用于回显。 */
@@ -126,7 +136,7 @@ export interface Turn {
   skills: string[]
 }
 export interface Chat {
-  id: string; profile: string; service: string; name: string; turns: Turn[]
+  id: string; service: string; name: string; turns: Turn[]
   settings: SessionOptions; updated: number
   schedule?: { id: string; title: string }
 }
@@ -159,7 +169,6 @@ export interface TaskSpec {
 }
 export interface ScheduledTask extends TaskSpec {
   id: string
-  profile: string
   enabled: boolean
   next: number | null
   last?: { started: number; status: 'running' | 'done' | 'failed'; error?: string; chatId?: string; runId?: string }
@@ -180,6 +189,7 @@ export interface Bridge {
   act(action: BrowserAction): Promise<void>
   bounds(rect: Rect | null): void
   preview(id: string): Promise<string>
+  pickBlock(id: string | null): Promise<import('./local-edit').EditBlock | null>
   taskPreview(id: string): Promise<{ image?: string; text?: string }>
   settings(): Promise<ModelConfig | null>
   providers(): Promise<ModelConfig[]>
@@ -191,17 +201,17 @@ export interface Bridge {
   catalog(modelId: string): Promise<{ contextWindow: number | null; maxOutput: number | null } | null>
   skills(): Promise<{ name: string; description: string }[]>
   levels(): Promise<string[]>
-  workspace(profile: string, path?: string): Promise<string | null>
+  workspace(path?: string | null): Promise<string | null>
   droppedDirectory(file: File): string
-  recent(): Promise<{ home: string; paths: string[] }>
-  schedules(profile: string): Promise<ScheduledTask[]>
-  changeSchedule(profile: string, change: TaskChange): Promise<void>
-  onSchedulesChanged(callback: (change: { profile: string; completed?: string }) => void): () => void
+  recent(): Promise<{ home: string; paths: string[]; selected?: string | null }>
+  schedules(): Promise<ScheduledTask[]>
+  changeSchedule(change: TaskChange): Promise<void>
+  onSchedulesChanged(callback: (change: { completed?: string }) => void): () => void
   onScheduledChat(callback: (chat: Chat) => void): () => void
-  backgroundTasks(profile: string, sessionId: string): Promise<BackgroundTask[]>
-  backgroundOutput(profile: string, sessionId: string, id: string): Promise<BackgroundOutput>
-  stopBackground(profile: string, sessionId: string, id: string): Promise<void>
-  dismissBackground(profile: string, sessionId: string, id: string): Promise<void>
+  backgroundTasks(sessionId: string): Promise<BackgroundTask[]>
+  backgroundOutput(sessionId: string, id: string): Promise<BackgroundOutput>
+  stopBackground(sessionId: string, id: string): Promise<void>
+  dismissBackground(sessionId: string, id: string): Promise<void>
   onBackgroundChanged(callback: (sessionId: string) => void): () => void
   sessions(): Promise<Chat[]>
   saveSession(chat: Chat): Promise<void>

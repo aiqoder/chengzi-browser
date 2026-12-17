@@ -9,7 +9,7 @@ import { net, type Session } from 'electron'
  *
  * 页面里的 `<a download>` 会被「无用户手势」策略拦掉，而 `webContents.downloadURL`
  * 又不带页面上下文（CDN 因缺 Referer 返回 403）。这里改用 `net.request`：
- * `useSessionCookies` 复用该账号空间的 Cookie，`referrer` 由主进程显式指定，
+ * `useSessionCookies` 复用该网页的 Cookie，`referrer` 由主进程显式指定，
  * 请求头因此和页面自己发起时一致，同时不依赖任何用户手势。
  *
  * 注意 `ses.fetch()` 不能替代：它把 Referer 当普通请求头时会触发 Chromium 的

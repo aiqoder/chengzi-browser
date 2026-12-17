@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto'
 import {
   constants, linkSync, lstatSync, realpathSync, renameSync, unlinkSync, type Stats
 } from 'node:fs'
-import { access, lstat, open, realpath } from 'node:fs/promises'
+import { access, lstat, mkdir, open, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { dependencyDir } from './shell-guard'
+import { protectedPath } from './system-paths'
 
 const maxBytes = 512 * 1024
 const noFollow = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
@@ -14,11 +15,14 @@ const sensitiveType = /\.(?:app|asar|pem|key|p8|p12|pfx|pkcs12|jks|kdbx?|keystor
 const credential = /(?:^|[\r\n,{])[ \t]*(?:export[ \t]+)?["']?(?:[\w-]*[_-])?(?:api[_-]?key|password|(?:access|refresh|auth)?[_-]?token|secret(?:[_-]?key)?)["']?[ \t]*[:=][ \t]*\S/i
 const reserved = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i
 const unsafeChars = /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u
-const systemPath = /^\/(?:dev|proc|sys|etc|boot|s?bin|usr|root|system|applications|library|(?:private\/)?var(?!\/folders\/)|private\/etc|windows|program files(?: \(x86\))?|programdata)(?:\/|$)/i
 
 function inside(root: string, file: string): boolean {
   const rel = relative(root, file)
   return !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+export function displayPath(root: string, file: string) {
+  return inside(root, file) ? relative(root, file).split(sep).join('/') : file
 }
 
 function checkName(name: string, allowHiddenDependency = false) {
@@ -30,13 +34,14 @@ function checkName(name: string, allowHiddenDependency = false) {
   }
 }
 
-function localPath(value: string) {
+export function localPath(value: string) {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096 ||
       unsafeChars.test(value) || /^[\\/]{2}/.test(value) ||
       (sep === '/' && value.includes('\\')) || value.split(/[\\/]/).includes('..') ||
       (sep === '\\' && /:/.test(value.replace(/^[a-z]:[\\/]/i, '')))) {
-    throw new Error('路径无效或超出工作目录')
+    throw new Error('路径无效，工作目录外的文件请使用本地绝对路径')
   }
+  if (/^~[\\/]/.test(value)) value = join(homedir(), value.slice(2))
   // macOS 的临时目录常以 /var 或 /tmp 开头；其他软链一律不接受。
   return process.platform === 'darwin' ? value.replace(/^\/(var|tmp)(?=\/|$)/, '/private/$1') : value
 }
@@ -96,23 +101,39 @@ export class WorkspaceFiles {
       try { return realpathSync.native(path) } catch { return localPath(resolve(path)) }
     })
     this.excluded.push(join(homedir(), 'Library'), join(homedir(), 'AppData'))
-    this.allowed = allowedPaths.map(path => {
-      try { return realpathSync.native(path) } catch { return localPath(resolve(path)) }
-    })
+    // 放行的目录不能用 realpath 展开，否则被替换成软链后会放行其目标。
+    this.allowed = allowedPaths.map(path => localPath(resolve(path)))
   }
 
-  private allow(file: string) {
+  private allow(file: string, removal = false) {
+    if (protectedPath(file)) throw new Error('不允许访问系统目录')
     const key = file.normalize().toLowerCase()
     const allowed = this.allowed.find(dir => inside(dir.normalize().toLowerCase(), key))
-    if (allowed) {
-      // 只看这棵子树内部的段名，祖先里的 `.chengzi-browser` 不该让路径作废
-      for (const part of relative(allowed, file).split(sep)) if (part) checkName(part)
-      return
+    if (!allowed && this.excluded.some(dir => inside(dir.normalize().toLowerCase(), key))) {
+      throw new Error('不允许访问应用目录')
     }
-    if (this.excluded.some(dir => inside(dir.normalize().toLowerCase(), key))) throw new Error('不允许访问应用目录')
-    const parts = file.slice(parse(file).root.length).split(sep)
-    if (systemPath.test('/' + parts.join('/'))) throw new Error('不允许访问系统目录')
-    for (const part of parts) checkName(part)
+    // 默认下载路径的祖先可能包含 .chengzi-browser。
+    const parts = relative(allowed ?? parse(file).root, file).split(sep)
+    for (const part of parts) if (part) checkName(part, removal && dependencyDir(part))
+  }
+
+  /** 自动建目录前先核对最近的已有祖先，防止通过软链在受保护目录中创建子目录。 */
+  async ensureDirectory(dir: string) {
+    this.allow(dir)
+    let ancestor = dir
+    while (true) {
+      try {
+        const stat = await lstat(ancestor)
+        if (!stat.isDirectory() || await realpath(ancestor) !== ancestor) throw new Error('不允许访问软链路径')
+        break
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || dirname(ancestor) === ancestor) throw error
+        ancestor = dirname(ancestor)
+      }
+    }
+    if (ancestor !== dir) await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (!(await this.inspect(dir)).isDirectory()) throw new Error('目录不可用')
+    return dir
   }
 
   async root(input: string | null) {
@@ -129,7 +150,6 @@ export class WorkspaceFiles {
 
   resolve(root: string, input: string) {
     const file = resolve(root, localPath(input))
-    if (!inside(root, file)) throw new Error('路径不在工作目录内')
     this.allow(file)
     return file
   }
@@ -137,28 +157,22 @@ export class WorkspaceFiles {
   /** 删除用的路径。依赖库目录名（含 .venv）可以出现，其他隐藏路径仍然拒绝。 */
   removalTarget(root: string, input: string) {
     const file = resolve(root, localPath(input))
-    if (file === root || !inside(root, file)) throw new Error('不能删除工作目录本身或工作目录以外的路径')
     const key = file.normalize().toLowerCase()
-    const allowed = this.allowed.find(dir => inside(dir.normalize().toLowerCase(), key))
-    const check = (part: string) => { if (part) checkName(part, dependencyDir(part)) }
-    if (allowed) {
-      for (const part of relative(allowed, file).split(sep)) check(part)
-      return file
+    if (inside(key, root.normalize().toLowerCase()) || key === homedir().normalize().toLowerCase()) {
+      throw new Error('不能删除工作目录本身、上级目录或用户主目录')
     }
-    if (this.excluded.some(dir => inside(dir.normalize().toLowerCase(), key))) throw new Error('不允许访问应用目录')
-    const parts = file.slice(parse(file).root.length).split(sep)
-    if (systemPath.test('/' + parts.join('/'))) throw new Error('不允许访问系统目录')
-    for (const part of parts) check(part)
+    if (this.excluded.some(dir => inside(key, dir.normalize().toLowerCase()))) throw new Error('不能删除应用目录或其上级目录')
+    this.allow(file, true)
     return file
   }
 
-  async inspect(file: string) {
-    this.allow(file)
+  async inspect(file: string, action: 'text' | 'remove' | 'media' = 'text') {
+    this.allow(file, action === 'remove')
     const stat = await lstat(file)
     if (stat.isSymbolicLink() || await realpath(file) !== file) throw new Error('不允许访问软链路径')
     if (!stat.isDirectory()) {
       if (!stat.isFile() || stat.nlink !== 1 || stat.mode & 0o7000) throw new Error('不允许访问特殊文件或硬链接')
-      if (stat.size > maxBytes) throw new Error('文件超过 512 KiB 上限')
+      if (action === 'text' && stat.size > maxBytes) throw new Error('文件超过 512 KiB 上限')
     }
     return stat
   }

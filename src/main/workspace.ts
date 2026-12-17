@@ -4,11 +4,12 @@ import { randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
 } from 'node:fs'
-import { lstat, mkdir, opendir, rm, unlink } from 'node:fs/promises'
+import { lstat, opendir, rm, unlink } from 'node:fs/promises'
 import { basename, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
-import { checkText, readText, WorkspaceFiles } from './workspace-files'
+import { checkText, displayPath, localPath, readText, WorkspaceFiles } from './workspace-files'
 import type { Policy } from './permissions'
-import { dependencyDir, dependencyHint, shellRemoves } from './shell-guard'
+import { checkShell, dependencyDir, dependencyHint } from './shell-guard'
+import { checkCommandPath } from './system-paths'
 
 interface Context {
   policy?: Policy
@@ -105,6 +106,7 @@ function appendAudit(directory: string, record: object) {
 
 export class Workspaces {
   readonly background = new BackgroundTasks()
+  readonly mediaFiles: WorkspaceFiles
   private readonly files: WorkspaceFiles
   private readonly directory: string
   private readonly history: string
@@ -114,10 +116,10 @@ export class Workspaces {
     this.history = join(directory, 'workspace-recent.json')
     const appPath = app?.getAppPath?.()
     // 默认会话目录在下载目录下，属于应用数据目录的例外，必须显式放行
-    this.files = new WorkspaceFiles(
-      appPath ? [directory, appPath] : [directory],
-      [join(directory, 'downloads')]
-    )
+    const excluded = appPath ? [directory, appPath] : [directory]
+    this.files = new WorkspaceFiles(excluded, [join(directory, 'downloads')])
+    this.mediaFiles = new WorkspaceFiles(excluded,
+      ['downloads', 'screenshots', 'screencasts', 'media'].map(name => join(directory, name)))
   }
 
   /**
@@ -128,12 +130,11 @@ export class Workspaces {
    */
   async session(sessionId: string): Promise<string> {
     if (!/^[\w-]{8,64}$/.test(sessionId)) throw new Error('会话标识无效')
-    const now = new Date()
-    const two = (value: number) => String(value).padStart(2, '0')
-    const dir = join(this.directory, 'downloads',
-      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, sessionId)
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    return dir
+    return this.files.ensureDirectory(this.defaultPath(sessionId))
+  }
+
+  async validate(path: string) {
+    return this.files.root(path)
   }
 
   /**
@@ -143,11 +144,11 @@ export class Workspaces {
   defaultPath(sessionId: string): string {
     const now = new Date()
     const two = (value: number) => String(value).padStart(2, '0')
-    return join(this.directory, 'downloads',
-      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, sessionId)
+    return localPath(join(this.directory, 'downloads',
+      `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`, sessionId))
   }
 
-  async choose(win: BrowserWindow, path?: string, ephemeral = false): Promise<string | null> {
+  async choose(win: BrowserWindow, path?: string | null, ephemeral = false): Promise<string | null> {
     if (path === undefined) {
       const result = await dialog.showOpenDialog(win, {
         properties: ephemeral ? ['openDirectory', 'dontAddToRecent'] : ['openDirectory']
@@ -155,25 +156,35 @@ export class Workspaces {
       if (result.canceled || !result.filePaths.length) return null
       path = result.filePaths[0]
     }
-    const root = await this.files.root(path)
+    const root = path === null ? null : await this.validate(path)
     if (!ephemeral) {
-      const recent = [root, ...this.recent().filter(item => item !== root)].slice(0, 5)
+      const { paths } = this.historyState()
+      const recent = root ? [root, ...paths.filter(item => item !== root)].slice(0, 5) : paths
       mkdirSync(this.directory, { recursive: true, mode: 0o700 })
       const temp = `${this.history}.${randomUUID()}.tmp`
-      writeFileSync(temp, JSON.stringify(recent), { flag: 'wx', mode: 0o600 })
+      writeFileSync(temp, JSON.stringify({ paths: recent, selected: root }), { flag: 'wx', mode: 0o600 })
       renameSync(temp, this.history)
     }
     return root
   }
 
-  recent(): string[] {
+  private historyState(): { paths: string[]; selected?: string | null } {
     try {
       const stat = lstatSync(this.history)
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024) return []
-      const list = JSON.parse(readFileSync(this.history, 'utf8'))
-      if (Array.isArray(list)) return list.filter(item => typeof item === 'string' && isAbsolute(item)).slice(0, 5)
-    } catch { /* 首次运行或历史文件损坏 */ }
-    return []
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128 * 1024) return { paths: [] }
+      const data = JSON.parse(readFileSync(this.history, 'utf8'))
+      // 旧版本只保存最近目录数组，第一项就是上次选择。
+      const list = Array.isArray(data) ? data : data.paths
+      if (!Array.isArray(list)) return { paths: [] }
+      const paths = list.filter((item): item is string => typeof item === 'string' && isAbsolute(item)).slice(0, 5)
+      const selected = Array.isArray(data) ? paths[0] : data.selected
+      return { paths, selected: paths.includes(selected) ? selected : null }
+    } catch { return { paths: [] } }
+  }
+
+  async recent() {
+    const { paths, selected } = this.historyState()
+    return { paths, selected: selected ? await this.validate(selected).catch(() => null) : selected }
   }
 
   async execute(name: string, args: unknown, ctx: Context): Promise<unknown> {
@@ -202,7 +213,7 @@ export class Workspaces {
       checkPermissions()
       return results
     }
-    if (file === root) throw new Error('请指定工作目录内的文件')
+    if (file === root) throw new Error('请指定文件路径')
     if (name === 'read') {
       checkPermissions()
       const { text } = await this.files.snapshot(file, 'read')
@@ -220,26 +231,30 @@ export class Workspaces {
     try {
       const root = await this.files.root(ctx.root)
       const file = this.files.removalTarget(root, input)
-      noted = relative(root, file).split(sep).join('/')
+      noted = displayPath(root, file)
       if (ctx.policy?.fileRule(root, file, true) === 'deny') throw new Error('文件访问被 Write 规则拒绝')
-      const stat = await lstat(file).catch(error => {
+      const stat = await this.files.inspect(file, 'remove').catch(error => {
+        if (!(error as NodeJS.ErrnoException).code) throw error
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('文件不存在')
         throw new Error('无法读取要删除的路径')
       })
-      if (stat.isSymbolicLink()) throw new Error('不允许删除软链')
-      const again = await lstat(file)
-      if (again.isSymbolicLink() || again.ino !== stat.ino || again.isDirectory() !== stat.isDirectory()) {
-        throw new Error('路径在删除前已改变，请重新确认后再试')
+      const checkTarget = async () => {
+        const again = await this.files.inspect(file, 'remove')
+        if (again.dev !== stat.dev || again.ino !== stat.ino || again.isDirectory() !== stat.isDirectory()) {
+          throw new Error('路径在删除前已改变，请重新确认后再试')
+        }
+        ctx.signal.throwIfAborted()
       }
       let kind: 'file' | 'directory'
       if (stat.isDirectory()) {
         if (!dependencyDir(basename(file)) && !await pythonVenv(file)) {
           throw new Error(`不能删除整个文件夹。只有依赖库目录可以整棵删除：${dependencyHint}。其他目录请改为删除其中的文件。`)
         }
+        await checkTarget()
         kind = 'directory'
         await rm(file, Object.assign({ recursive: true, force: false }, { signal: ctx.signal }))
       } else if (stat.isFile()) {
-        if (stat.nlink !== 1 || stat.mode & 0o7000) throw new Error('不允许删除特殊文件或硬链接')
+        await checkTarget()
         kind = 'file'
         await unlink(file)
       } else throw new Error('只能删除普通文件或依赖库目录')
@@ -250,17 +265,16 @@ export class Workspaces {
     }
   }
 
-  async shell(command: string, ctx: Context, backgroundProfile?: string) {
+  async shell(command: string, ctx: Context, background = false) {
     ctx.signal.throwIfAborted()
     if (typeof command !== 'string' || !command.trim()) throw new Error('请提供 command')
-    const refusal = shellRemoves(command)
-    if (refusal) throw new Error(refusal)
     let ok = false
     try {
       const root = await this.files.root(ctx.root)
       if (ctx.policy?.fileRule(root, root, true) === 'deny') throw new Error('文件访问被 Write 规则拒绝')
-      if (backgroundProfile !== undefined) {
-        const task = await this.background.start({ profile: backgroundProfile, sessionId: ctx.sessionId }, command, root, ctx.signal)
+      checkShell(command, word => checkCommandPath(word, root))
+      if (background) {
+        const task = await this.background.start({ sessionId: ctx.sessionId }, command, root, ctx.signal)
         ok = true
         return task
       }
@@ -272,12 +286,12 @@ export class Workspaces {
       ok = true
       return { ok, stdout: output.stdout, stderr: output.stderr, ...(output.truncated && { truncated: true }) }
     } finally {
-      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: backgroundProfile === undefined ? 'bash' : 'background', path: command.slice(0, 200), ok })
+      if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: background ? 'background' : 'bash', path: command.slice(0, 200), ok })
     }
   }
 
   private async write(name: 'write' | 'edit', args: Args, root: string, file: string, ctx: Context, checkPermissions: () => void) {
-    const path = relative(root, file)
+    const path = displayPath(root, file)
     let ok = false
     let bytes: number | undefined
     try {
@@ -337,7 +351,7 @@ export class Workspaces {
         }
         continue
       }
-      const path = relative(root, file).split(sep).join('/')
+      const path = displayPath(root, file)
       if (!matches(relative(start, file).split(sep).join('/') || basename(file))) continue
       if (name === 'find') {
         results.push(path)

@@ -4,12 +4,12 @@
  * 关闭相关动作改在主进程批量处理，这里只发动作。
  */
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { ArrowUpRight, Copy, Plus, RotateCw, Sparkles, Volume2, VolumeX, X } from 'lucide-vue-next'
+import { FolderPlus, FolderInput, FolderOutput, Copy, Plus, RotateCw, Sparkles, Volume2, VolumeX, X } from 'lucide-vue-next'
 import type { BrowserAction, Tab } from '../../../shared/types'
 import { act, state } from '@/stores/browser'
 
 const props = defineProps<{ tab: Tab; index: number; x: number; y: number }>()
-const emit = defineEmits<{ close: []; profiles: [id: string]; assist: [id: string] }>()
+const emit = defineEmits<{ close: []; assist: [id: string] }>()
 const el = ref<HTMLElement>()
 const total = computed(() => state.value.tabs.length)
 
@@ -17,10 +17,7 @@ function run(action: BrowserAction) {
   emit('close')
   void act(action)
 }
-function profiles() {
-  emit('close')
-  emit('profiles', props.tab.id)
-}
+const availableGroups = computed(() => state.value.groups.filter(g => !g.ai && g.id !== props.tab.groupId))
 function assist() {
   emit('close')
   emit('assist', props.tab.id)
@@ -52,21 +49,21 @@ onMounted(async () => {
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('blur', dismiss)
   window.addEventListener('resize', dismiss)
-  window.addEventListener('scroll', dismiss, true)
+  window.addEventListener('scroll', outside, true)
 })
 onUnmounted(() => {
   window.removeEventListener('pointerdown', outside, true)
   window.removeEventListener('keydown', onKey, true)
   window.removeEventListener('blur', dismiss)
   window.removeEventListener('resize', dismiss)
-  window.removeEventListener('scroll', dismiss, true)
+  window.removeEventListener('scroll', outside, true)
   el.value?.hidePopover()
 })
 </script>
 
 <template>
   <div ref="el" popover="manual" class="tab-menu" role="menu" aria-label="标签页操作">
-    <button class="row" role="menuitem" @click="run({ type: 'open', profile: tab.profile, after: tab.id })">
+    <button class="row" role="menuitem" @click="run({ type: 'open', after: tab.id })">
       <Plus />在右侧新增标签页
     </button>
     <button class="row" role="menuitem" :disabled="tab.locked || !!tab.error || !/^https?:\/\//i.test(tab.url)" @click="assist">
@@ -92,13 +89,22 @@ onUnmounted(() => {
       <X />关闭左侧标签页
     </button>
     <hr>
-    <button class="row" role="menuitem" @click="profiles"><ArrowUpRight />在另一空间打开…</button>
+    <button class="row" role="menuitem" :disabled="tab.locked" @click="run({ type: 'group-tab', id: tab.id })">
+      <FolderPlus />新建标签页组
+    </button>
+    <button v-for="group in availableGroups" :key="group.id" class="row" role="menuitem" :disabled="tab.locked"
+      @click="run({ type: 'group-tab', id: tab.id, groupId: group.id })">
+      <FolderInput /><span class="clip">加入「{{ group.title }}」</span>
+    </button>
+    <button v-if="tab.groupId" class="row" role="menuitem" :disabled="tab.locked" @click="run({ type: 'ungroup-tab', id: tab.id })">
+      <FolderOutput />移出标签页组
+    </button>
   </div>
 </template>
 
 <style scoped>
 .tab-menu {
-  position: fixed; inset: auto; margin: 0; width: 216px; padding: 6px;
+  max-height: calc(100vh - 16px); overflow-y: auto; position: fixed; inset: auto; margin: 0; width: 216px; padding: 6px;
   border: 1px solid var(--line); border-radius: 14px; background: var(--paper); color: var(--ink);
   box-shadow: 0 2px 6px #0002, 0 12px 32px #0002; font-size: 13px;
 }

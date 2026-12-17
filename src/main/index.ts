@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, type WebContents } from 'electron'
-import { mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
@@ -12,7 +12,7 @@ import { Browser } from './browser'
 import { Sessions } from './sessions'
 import { thinkingLevels } from './agent'
 import { contextWindowLimit, maxOutputLimit, supportsImages } from './model-catalog'
-import { partitionName } from './browser-profiles'
+import { webPartition } from './browser-store'
 import { createUpdater } from './updater'
 
 const directory = resolve(process.env.CHENGZI_HOME || join(homedir(), '.chengzi-browser'))
@@ -73,8 +73,8 @@ async function start() {
   shell.setWindowOpenHandler(() => ({ action: 'deny' }))
   shell.on('will-navigate', event => event.preventDefault())
   const browser = new Browser(win, directory, bind)
-  const schedules = new Schedules(directory, (profile, completed) => {
-    if (!shell.isDestroyed()) shell.send('schedulesChanged', { profile, completed })
+  const schedules = new Schedules(directory, completed => {
+    if (!shell.isDestroyed()) shell.send('schedulesChanged', { completed })
   }, runScheduled)
   const assistant = new Assistant(directory, schedules)
   const sessions = new Sessions(directory)
@@ -85,18 +85,13 @@ async function start() {
   background.changed = sessionId => {
     if (!shell.isDestroyed() && !closing) shell.send('backgroundChanged', sessionId)
   }
-  const profile = (id: string) => {
-    const item = browser.state().profiles.find(p => p.id === id)
-    if (!item) throw new Error('账号空间不存在')
-    return item
-  }
   async function runScheduled(task: ScheduledTask, runId: string): Promise<{ chatId: string; error?: string }> {
     const config = providers.settings()
     if (!config) throw new Error('请先配置模型服务')
     const { provider, endpoint, model, id } = config
     const turn: Turn = { id: runId, prompt: task.prompt, text: '', steps: [], started: Date.now(), skills: [] }
     const chat: Chat = {
-      id: randomUUID(), profile: task.profile, service: JSON.stringify([provider, endpoint, model, id]),
+      id: randomUUID(), service: JSON.stringify([provider, endpoint, model, id]),
       name: model, turns: [turn], updated: turn.started,
       schedule: { id: task.id, title: task.title },
       settings: { workspace: null, thinking: 'off', contextWindow: config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
@@ -104,11 +99,10 @@ async function start() {
     }
     try {
       await assistant.ask({
-        ...chat.settings, id: turn.id, sessionId: chat.id, profile: chat.profile, prompt: task.prompt,
+        ...chat.settings, id: turn.id, sessionId: chat.id, prompt: task.prompt,
         skills: [], service: chat.service, history: []
       }, browser, event => applyEvent(turn, event), task)
-      if (closing || resetting || !schedules.list(task.profile).some(item => item.id === task.id)) throw new Error('任务已取消')
-      profile(chat.profile)
+      if (closing || resetting || !schedules.list().some(item => item.id === task.id)) throw new Error('任务已取消')
       chat.updated = Date.now()
       sessions.save(chat)
     } catch (error) {
@@ -134,18 +128,11 @@ async function start() {
   handle('checkUpdate', updater.check)
   handle('state', () => browser.state())
   handle('preview', id => browser.preview(id))
+  handle('pickBlock', id => browser.pickBlock(id))
   handle('taskPreview', id => browser.taskPreview(id))
-  handle('act', async action => {
-    await browser.act(action)
-    if (action.type === 'delete-profile') {
-      assistant.stopProfile(action.id)
-      schedules.removeProfile(action.id)
-      for (const chat of sessions.list()) if (chat.profile === action.id) sessions.remove(chat.id)
-      await background.clear({ profile: action.id })
-    }
-  })
-  handle('schedules', id => schedules.list(profile(id).id))
-  handle('changeSchedule', (id, change) => { schedules.change(profile(id).id, change) })
+  handle('act', action => browser.act(action))
+  handle('schedules', () => schedules.list())
+  handle('changeSchedule', change => { schedules.change(change) })
   handle('settings', () => providers.settings())
   handle('providers', () => providers.list())
   handle('activateProvider', (id, model) => providers.activate(id, model))
@@ -158,7 +145,7 @@ async function start() {
   handle('resetData', async () => {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
-      message: '清除所有账号空间的浏览数据和应用设置？',
+      message: '清除全部浏览数据和应用设置？',
       detail: '将停止任务和下载，清除所有网站登录状态、已保存的登录账号、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
     })
     if (response !== 1 || closing || resetting) return
@@ -168,9 +155,15 @@ async function start() {
     assistant.stop()
     try {
       await Promise.all([background.clear(), browser.dispose()])
-      for (const p of browser.state().profiles) {
-        if (p.private) continue
-        const ses = session.fromPartition(partitionName(p.id))
+      // 全量重置也清除旧版遗留的持久分区。
+      const partitions = new Set([webPartition])
+      if (existsSync(join(directory, 'Partitions'))) {
+        for (const name of readdirSync(join(directory, 'Partitions'))) {
+          if (/^czprofile-p_[a-z0-9_]{1,64}$/.test(name)) partitions.add('persist:' + name)
+        }
+      }
+      for (const partition of partitions) {
+        const ses = session.fromPartition(partition)
         await ses.closeAllConnections()
         await ses.clearAuthCache()
         await ses.clearData()
@@ -199,16 +192,15 @@ async function start() {
     }
   })
   handle('skills', () => assistant.skills.list())
-  handle('recent', () => ({ home: homedir(), paths: workspaces.recent() }))
-  handle('workspace', (id, path) => workspaces.choose(win, path, !!profile(id).private))
-  const owner = (id: string, sessionId: string) => ({ profile: profile(id).id, sessionId })
-  handle('backgroundTasks', (id, sessionId) => background.list(owner(id, sessionId)))
-  handle('backgroundOutput', (id, sessionId, task) => background.read(owner(id, sessionId), task))
-  handle('stopBackground', async (id, sessionId, task) => { await background.stop(owner(id, sessionId), task) })
-  handle('dismissBackground', (id, sessionId, task) => background.dismiss(owner(id, sessionId), task))
+  handle('recent', async () => ({ home: homedir(), ...await workspaces.recent() }))
+  handle('workspace', path => workspaces.choose(win, path))
+  handle('backgroundTasks', sessionId => background.list({ sessionId }))
+  handle('backgroundOutput', (sessionId, task) => background.read({ sessionId }, task))
+  handle('stopBackground', async (sessionId, task) => { await background.stop({ sessionId }, task) })
+  handle('dismissBackground', (sessionId, task) => background.dismiss({ sessionId }, task))
   handle('sessions', () => sessions.list())
   handle('saveSession', chat => {
-    if (!profile(chat.profile).private) sessions.save(chat)
+    sessions.save(chat)
   })
   handle('deleteSession', async id => {
     sessions.remove(id)
@@ -246,10 +238,6 @@ async function start() {
   shell.on('did-start-navigation', event => {
     if (event.isMainFrame) {
       assistant.stop()
-      // Private conversations cannot be restored after a renderer reload.
-      for (const space of browser.state().profiles) {
-        if (space.private) void background.clear({ profile: space.id }).catch(() => console.warn('隐私任务未完全清理'))
-      }
       browser.bounds(null)
     }
   })

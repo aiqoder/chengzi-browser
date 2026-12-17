@@ -40,14 +40,14 @@ async function main() {
     results.opened = urls()
 
     // 在右侧新建标签页：插到指定标签之后，而不是末尾
-    await browser.act({ type: 'open', profile: tabs()[0].profile, after: idOf('/b') })
+    await browser.act({ type: 'open', after: idOf('/b') })
     results.inserted = urls()
 
     // 复制标签：紧挨着原标签插入一份同地址的新标签
     await browser.act({ type: 'duplicate', id: idOf('/b') })
     results.duplicated = urls()
 
-    // 站点静音：同源标签一起静音，只在当前空间生效
+    // 站点静音：同源标签一起静音
     await browser.act({ type: 'mute', id: idOf('/b'), muted: true })
     results.muted = tabs().filter(t => t.url.startsWith(base)).map(t => ({ path: t.url.slice(base.length), muted: !!t.muted }))
     await browser.act({ type: 'mute', id: idOf('/b'), muted: false })

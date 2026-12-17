@@ -32,8 +32,8 @@ const imageOutputs = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp'])
  *
  * 这里不再当作安全边界：ffmpeg 按内容嗅探容器，`.m4s`（DASH 分片）、
  * `.dash`、无扩展名文件只要内容是 mp4 就能读。以前按扩展名拦截，反而
- * 把 B 站这类站点的正常分片挡在门外。真正的边界在别处——路径限定在
- * 工作目录/下载目录内，且 `-protocol_whitelist file` 禁止任何网络协议。
+ * 把 B 站这类站点的正常分片挡在门外。路径由 WorkspaceFiles 校验，
+ * 同时通过 `-protocol_whitelist file` 禁止任何网络协议。
  * 保留这个集合只用于「提示可用格式」，不参与拒绝。
  */
 export const mediaInputs = new Set([

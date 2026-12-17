@@ -56,7 +56,7 @@ function save() {
       </div>
       <label>本地时间<input v-model="draft.time" class="field" type="time" required /></label>
     </template>
-    <small>{{ model ? '按本地时间运行，使用执行时选中的模型。' : '请先配置模型服务。' }}任务在独立空间运行，不继承登录状态。</small>
+    <small>{{ model ? '按本地时间运行，使用执行时选中的模型。' : '请先配置模型服务。' }}每次运行都不继承浏览器登录状态。</small>
     <div class="row">
       <span class="spacer" />
       <UiButton quaternary @click="emit('cancel')">取消</UiButton>
@@ -66,7 +66,7 @@ function save() {
 </template>
 
 <style scoped>
-form { max-width:580px; margin:0 auto; padding:16px 32px 24px; overflow-wrap:anywhere }
+form { max-width:580px; margin:0 auto; padding:16px 0 0; overflow-wrap:anywhere }
 textarea { resize:vertical; line-height:1.6 }
 .week { display:grid; grid-template-columns:repeat(7,1fr); gap:5px }
 .week label { position:relative; padding:8px 0; border-radius:8px; text-align:center; background:var(--soft) }

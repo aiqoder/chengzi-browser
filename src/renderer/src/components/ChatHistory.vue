@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { LoaderCircle, MessageSquarePlus, Search, Trash2, X } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { LoaderCircle, Search, Trash2, X } from 'lucide-vue-next'
 import type { Chat } from '../../../shared/types'
 
 const props = defineProps<{ list: Chat[]; current: string; pending: Set<string> }>()
-const emit = defineEmits<{ create: []; select: [chat: Chat]; remove: [chat: Chat] }>()
+const emit = defineEmits<{ close: []; select: [chat: Chat]; remove: [chat: Chat] }>()
 const query = ref('')
+const search = ref<HTMLInputElement>()
+onMounted(() => search.value?.focus())
 const matches = computed(() => {
   const term = query.value.trim().toLowerCase()
   if (!term) return props.list.filter(c => !c.schedule || c.turns.length > 1 || c.id === props.current)
@@ -26,18 +28,18 @@ function date(stamp: number) {
 </script>
 
 <template>
-  <aside aria-label="历史聊天">
+  <aside aria-label="历史对话">
     <header class="row">
-      <strong>历史聊天</strong><span class="spacer" />
-      <button class="ico" title="新对话" @click="emit('create')"><MessageSquarePlus /></button>
+      <strong>历史对话</strong><span class="spacer" />
+      <button class="ico" title="关闭历史对话" @click="emit('close')"><X /></button>
     </header>
     <label class="row search">
-      <Search /><input v-model="query" placeholder="搜索对话" aria-label="搜索历史对话"
+      <Search /><input ref="search" v-model="query" placeholder="搜索对话" aria-label="搜索历史对话"
         autocomplete="off" spellcheck="false" @keydown.esc="clearSearch">
       <button v-if="query" class="ico" title="清空搜索" @click="query = ''"><X /></button>
     </label>
     <div class="entries">
-      <p v-if="!matches.length" class="muted">{{ query.trim() ? '没有匹配的对话' : '暂无历史聊天' }}</p>
+      <p v-if="!matches.length" class="muted">{{ query.trim() ? '没有匹配的对话' : '暂无历史对话' }}</p>
       <div v-for="c in matches" :key="c.id" class="entry row" :class="{ selected: c.id === current }">
         <button class="clip" :title="c.turns[0]?.prompt" :aria-current="c.id === current" @click="emit('select', c)">
           {{ c.schedule?.title || c.turns[0]?.prompt || c.name }}
@@ -51,9 +53,8 @@ function date(stamp: number) {
 </template>
 
 <style scoped>
-aside { display:flex; flex-direction:column; min-width:0; background:var(--paper); border-right:1px solid var(--line) }
+aside { display:flex; flex-direction:column; min-height:0 }
 header { height:56px; flex:none; padding:0 12px 0 18px }
-header button { color:var(--accent) }
 .search { flex:none; margin:0 12px 12px; padding:0 9px; height:34px; border-radius:9px; background:var(--soft); color:var(--muted) }
 .search:focus-within { box-shadow:0 0 0 1px var(--focus) }
 .search input { flex:1; height:100%; color:var(--ink); font-size:13px }

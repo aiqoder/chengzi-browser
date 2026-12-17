@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useResizeObserver } from '@vueuse/core'
+import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
-  ArrowLeft, ArrowRight, CalendarClock, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, MessageCircle, Plus, RotateCw, Search, Settings, Shield, Star, TriangleAlert, VolumeX, X
+  ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
+  House, LoaderCircle, LockKeyhole, Plus, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
+import { isLocalProject } from '../../shared/local-edit'
 import type { Shortcut, Site } from '../../shared/types'
 import {
-  act, active, address as resolveAddress, api, bookmark, bookmarkDialog, currentProfile, dialog, downloads, engine, faviconOf, mac,
+  act, active, address as resolveAddress, api, bookmark, bookmarkDialog, cleanError, dialog, downloads, engine, faviconOf, mac,
   marked, mod, model, navigate, barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, myHistory,
-  notice, panel, popup, profile, profileName, record, chatBadge, taskBadge, markCompleted, showBookmarkBar, showHome, showProfiles, state, toast, togglePopup
+  notice, panel, popup, record, saved, chatBadge, taskBadge, markCompleted, showBookmarkBar, showHome, state, toast, togglePopup
 } from '@/stores/browser'
 import { useThemeStore } from '@/stores/themeStore'
 import LockedTab from '@/components/LockedTab.vue'
@@ -17,6 +18,7 @@ import ChatPanel from '@/components/ChatPanel.vue'
 import Home from '@/components/Home.vue'
 import Library from '@/components/Library.vue'
 import ToolbarPopup from '@/components/ToolbarPopup.vue'
+import TabGroupLabel from '@/components/TabGroupLabel.vue'
 import TabMenu from '@/components/TabMenu.vue'
 import BookmarkMenu from '@/components/BookmarkMenu.vue'
 import BookmarkDialogs from '@/components/BookmarkDialogs.vue'
@@ -32,15 +34,36 @@ const editing = ref(false)
 const locationText = computed(() => internalAddress.value || active.value?.url || '')
 const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, settings: Settings }
 const pinned = computed(() => myBookmarks.value.filter(s => folderOf(s) === barFolder))
-const managementTabs = computed(() => state.value.tabs.filter(tab => tab.page && tab.profile === profile.value))
+const managementTabs = computed(() => state.value.tabs.filter(tab => tab.page))
 const managers = ref<InstanceType<typeof Manager>[]>([])
 const viewport = ref<HTMLElement>()
 const tabs = ref<HTMLElement>()
 const assistant = ref<InstanceType<typeof ChatPanel>>()
+const picking = ref(false)
+async function togglePicker() {
+  const tab = active.value
+  if (!tab) return
+  try {
+    if (picking.value) {
+      await api.pickBlock(null)
+      return
+    }
+    picking.value = true
+    const block = await api.pickBlock(tab.id)
+    if (block && active.value?.id === block.tabId) assistant.value?.editBlock(block)
+  } catch (error) { toast(cleanError(error)) }
+  finally { picking.value = false }
+}
 const finder = ref<HTMLInputElement>()
 const finding = ref(false)
 const query = ref('')
 const matches = ref({ index: 0, count: 0 })
+const { width } = useWindowSize()
+const defaultWidth = 452
+const preferred = saved('panelWidth', defaultWidth)
+const clampWidth = (size: number) => Math.min(Math.max(size, 334), Math.floor(width.value * .49))
+const panelWidth = computed(() => clampWidth(preferred.value))
+const resizing = ref(false)
 const broken = ref<Record<string, string>>({})
 const downloading = computed(() => downloads.value.filter(d => ['paused', 'progressing'].includes(d.status)).length)
 const backdrop = ref('')
@@ -90,6 +113,17 @@ const suggestions = computed<OmniSuggestion[]>(() => {
   return items
 })
 const suggesting = computed(() => suggestions.value.length > 0)
+const collapsed = ref(new Set<string>())
+const groups = computed(() => new Map(state.value.groups.map(g => [g.id, g])))
+watch(groups, value => {
+  for (const id of collapsed.value) if (!value.has(id)) collapsed.value.delete(id)
+})
+watch(() => active.value?.id, () => {
+  if (active.value?.groupId) collapsed.value.delete(active.value.groupId)
+})
+function toggleGroup(id: string) {
+  if (!collapsed.value.delete(id)) collapsed.value.add(id)
+}
 let dragged = ''
 
 function showTabMenu(event: MouseEvent, id: string) {
@@ -108,14 +142,12 @@ function showBookmarkMenu(event: MouseEvent, site?: Site) {
     y: event.clientY
   }
 }
-function openProfiles(id?: string) {
-  tabMenu.value = null
-  showProfiles(id)
+function resize(event: PointerEvent) {
+  if (resizing.value) preferred.value = clampWidth(width.value - event.clientX)
 }
-
 function measure() {
   const rect = viewport.value?.getBoundingClientRect()
-  if (!rect || panel.value || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
+  if (!rect || dialog.value || bookmarkDialog.value || covered.value || !active.value?.url || active.value.error) {
     api.bounds(null)
     return
   }
@@ -129,10 +161,10 @@ watch([panel, dialog, bookmarkDialog, finding, active, covered, showBookmarkBar]
  * 遮住页面区域，所以先截一帧再撤下原生视图，从菜单和弹窗后面看仍然是同一张页面。
  */
 watch([() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value,
-  panel, () => active.value?.id, () => active.value?.url, () => active.value?.error, () => active.value?.locked], async ([open], _, cleanup) => {
+  () => active.value?.id, () => active.value?.url, () => active.value?.error, () => active.value?.locked], async ([open], _, cleanup) => {
   backdrop.value = ''
   const tab = active.value
-  if (!open || panel.value || !tab?.url || tab.error || tab.locked) {
+  if (!open || !tab?.url || tab.error || tab.locked) {
     covered.value = false
     return
   }
@@ -157,7 +189,6 @@ watch([url, editing], () => { suggestionIndex.value = -1 })
 watch([dialog, () => !!popup.value], ([d, p]) => {
   if (d || p) { tabMenu.value = null; bookmarkMenu.value = null }
 })
-watch(profile, () => { query.value = ''; notice.value = '' })
 watch(downloads, (next, previous) => {
   for (const d of next) {
     const prior = previous.find(item => item.id === d.id)
@@ -166,7 +197,7 @@ watch(downloads, (next, previous) => {
     if (d.status === 'interrupted') toast(`下载中断 · ${d.name}`)
   }
 })
-watch([() => state.value.active, panel, () => active.value?.locked], () => {
+watch([() => state.value.active, () => active.value?.locked], () => {
   finding.value = false
   editing.value = false
   url.value = locationText.value
@@ -208,7 +239,7 @@ function addressEscape() {
   address.value?.blur()
 }
 function focusAddress() {
-  if (panel.value || active.value?.locked) { void create(); return }
+  if (active.value?.locked) { void create(); return }
   dialog.value = ''
   popup.value = ''
   nextTick(() => { address.value?.focus(); address.value?.select() })
@@ -219,13 +250,7 @@ async function create() {
   if (await act({ type: 'open' })) nextTick(() => address.value?.focus())
 }
 function showFind(text?: string) {
-  if (panel.value && text === undefined) {
-    openAI('chat')
-    nextTick(() => document.querySelector<HTMLInputElement>('.ai-panel [aria-label="搜索历史对话"]')?.focus())
-    return
-  }
   if (active.value?.locked) return toast('AI 正在操作此页')
-  panel.value = ''
   dialog.value = ''
   popup.value = ''
   if (active.value?.page && text === undefined) return managers.value[0]?.focusSearch()
@@ -242,20 +267,14 @@ function closeFind() {
   finding.value = false
   void act({ type: 'find', text: '' })
 }
-const lastView = ref<'chat' | 'tasks'>('chat')
-watch(panel, view => { if (view) lastView.value = view })
-function openAI(kind = lastView.value) {
+function togglePanel() {
   popup.value = ''
-  dialog.value = ''
-  if (kind === 'chat') assistant.value?.launch()
-  else if (!panel.value && lastView.value === 'tasks') panel.value = 'tasks'
-  else if (panel.value !== 'tasks') assistant.value?.showTasks()
+  panel.value = panel.value ? '' : 'chat'
 }
 function shortcut(key: Shortcut) {
   const tab = active.value
   if (!tab) return
   if (dialog.value && key === 'close') { dialog.value = ''; return }
-  if (panel.value && ['close', 'reload', 'back', 'forward', 'bookmark', 'zoomIn', 'zoomOut', 'zoomReset'].includes(key)) return
   if (key === 'menu') return togglePopup('menu')
   if (key !== 'bookmark') popup.value = ''
   dialog.value = ''
@@ -270,15 +289,12 @@ function shortcut(key: Shortcut) {
     case 'history': return manage(key)
     case 'bookmarkBar': showBookmarkBar.value = !showBookmarkBar.value; return
     case 'bookmark': return bookmark()
-    case 'chat': return openAI('chat')
+    case 'chat': return togglePanel()
     case 'previous':
     case 'next': {
       const all = state.value.tabs
-      const count = all.length + 1
-      const index = panel.value ? 0 : all.indexOf(tab) + 1
-      const next = (index + (key === 'next' ? 1 : -1) + count) % count
-      if (!next) return openAI()
-      return void act({ type: 'switch', id: all[next - 1].id })
+      const next = (all.indexOf(tab) + (key === 'next' ? 1 : -1) + all.length) % all.length
+      return void act({ type: 'switch', id: all[next].id })
     }
     case 'zoomIn':
     case 'zoomOut':
@@ -287,8 +303,8 @@ function shortcut(key: Shortcut) {
   }
 }
 const cleanup = [
-  api.onSchedulesChanged(({ profile, completed }) => {
-    if (completed) markCompleted('tasks', profile)
+  api.onSchedulesChanged(({ completed }) => {
+    if (completed) markCompleted('tasks')
   }),
   api.onState(data => { state.value = data }),
   api.onVisit(record),
@@ -305,41 +321,39 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main>
+  <main :class="{ resizing }" @keydown.esc="picking && togglePicker()">
     <div class="tabstrip" :class="{ mac }">
-      <button class="tab ai-tab" :class="{ current: panel }" :aria-current="panel ? 'page' : undefined"
-        :title="`橙子 AI · 固定标签 ${keys.chat}`" @click="openAI()">
-        <img :src="orange" width="19" alt="">橙子 AI
-        <i v-if="chatBadge || taskBadge" class="badge" role="status" aria-label="有新结果" />
-      </button>
       <div ref="tabs" class="tabs" @wheel="e => { if (tabs) tabs.scrollLeft += e.deltaY }">
-        <div v-for="(tab, index) in state.tabs" :key="tab.id" class="tab" :class="{ current: !panel && tab.id === state.active, locked: tab.locked, working: !!tab.activity }"
-          :title="`${tab.locked ? 'AI 操作中 · 只读\n' : ''}「${profileName}」${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
-          @contextmenu.prevent="showTabMenu($event, tab.id)"
-          @dragstart="dragged = tab.id" @dragend="dragged = ''" @dragover.prevent
-          @drop.prevent="dragged && act({ type: 'move', id: dragged, index })"
-          @click.middle="!tab.locked && act({ type: 'close', id: tab.id })">
-          <button class="tabLabel" @click="act({ type: 'switch', id: tab.id })">
-            <LoaderCircle v-if="tab.loading" class="spin" />
-            <component v-else-if="tab.page" :is="pageIcons[tab.page]" />
-            <img v-else-if="!tab.url" :src="orange" alt="">
-            <Code v-else-if="tab.url.startsWith('view-source:')" />
-            <img v-else-if="tab.favicon && broken[tab.id] !== tab.favicon" :src="tab.favicon" alt=""
-              referrerpolicy="no-referrer" @error="broken[tab.id] = tab.favicon">
-            <Globe2 v-else />
-            <span class="clip">{{ tab.title }}</span>
-            <VolumeX v-if="tab.muted" class="silent" aria-label="已静音" />
-          </button>
-          <LockKeyhole v-if="tab.locked" class="lock" aria-label="AI 操作中，已锁定" />
-          <button v-else class="close ico" title="关闭标签页" @click="act({ type: 'close', id: tab.id })"><X /></button>
-        </div>
+        <template v-for="(tab, index) in state.tabs" :key="tab.id">
+          <TabGroupLabel v-if="tab.groupId && state.tabs[index - 1]?.groupId !== tab.groupId"
+            :group="groups.get(tab.groupId)!" :collapsed="collapsed.has(tab.groupId)" @toggle="toggleGroup" />
+          <div v-show="!tab.groupId || !collapsed.has(tab.groupId)" class="tab"
+            :class="{ grouped: tab.groupId, aiGroup: tab.groupId && groups.get(tab.groupId)?.ai, current: tab.id === state.active, locked: tab.locked, working: !!tab.activity }"
+            :title="`${tab.locked ? 'AI 操作中 · 只读\n' : ''}${tab.title}${tab.muted ? '（已静音）' : ''}\n${tab.url}\n右键查看标签操作`" draggable="true"
+            @contextmenu.prevent="showTabMenu($event, tab.id)"
+            @dragstart="dragged = tab.id" @dragend="dragged = ''" @dragover.prevent
+            @drop.prevent="dragged && act({ type: 'move', id: dragged, index })"
+            @click.middle="!tab.locked && act({ type: 'close', id: tab.id })">
+            <button class="tabLabel" @click="act({ type: 'switch', id: tab.id })">
+              <LoaderCircle v-if="tab.loading" class="spin" />
+              <component v-else-if="tab.page" :is="pageIcons[tab.page]" />
+              <img v-else-if="!tab.url" :src="orange" alt="">
+              <Code v-else-if="tab.url.startsWith('view-source:')" />
+              <img v-else-if="tab.favicon && broken[tab.id] !== tab.favicon" :src="tab.favicon" alt=""
+                referrerpolicy="no-referrer" @error="broken[tab.id] = tab.favicon">
+              <Globe2 v-else />
+              <span class="clip">{{ tab.title }}</span>
+              <VolumeX v-if="tab.muted" class="silent" aria-label="已静音" />
+            </button>
+            <LockKeyhole v-if="tab.locked" class="lock" aria-label="AI 操作中，已锁定" />
+            <button v-else class="close ico" title="关闭标签页" @click="act({ type: 'close', id: tab.id })"><X /></button>
+          </div>
+        </template>
       </div>
-      <button class="ico new" :title="`新建标签页 ${mod}T · 右键选择空间`" @click="create" @contextmenu.prevent="showProfiles()"><Plus /></button>
+      <button class="ico new" :title="`新建标签页 ${mod}T`" @click="create"><Plus /></button>
       <div class="tab-drag" />
     </div>
     <nav class="row toolbar">
-      <span v-if="panel" class="spacer" />
-      <template v-else>
       <button class="ico" title="后退" :disabled="active?.locked || !active?.back" @click="act({ type: 'back' })"><ArrowLeft /></button>
       <button class="ico" title="前进" :disabled="active?.locked || !active?.forward" @click="act({ type: 'forward' })"><ArrowRight /></button>
       <button class="ico" :disabled="active?.locked" :title="active?.loading ? '停止' : '刷新'" @click="act({ type: active?.loading ? 'stop' : 'reload' })">
@@ -359,6 +373,11 @@ onMounted(async () => {
             @input="suggestionsHidden = false"
             @keydown="addressKey" @keydown.esc="addressEscape"
             @blur="editing = false; suggestionsHidden = false; url = locationText">
+          <button v-if="active && isLocalProject(active.url) && !active.error && !active.locked" type="button"
+            class="row edit-mode" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker"
+            :title="picking ? '退出编辑模式 (Esc)' : '选择页面区块，让 AI 修改项目源码'">
+            <SquareDashedMousePointer />{{ picking ? '退出编辑' : '编辑模式' }}
+          </button>
           <button v-if="active?.url" type="button" data-popup="star" class="ico" :class="{ marked: !!marked }"
             :aria-expanded="popup === 'star'" :title="`${marked ? '编辑书签' : '添加书签'} ${mod}D`" @click="bookmark">
             <Star :fill="marked ? 'currentColor' : 'none'" />
@@ -378,23 +397,20 @@ onMounted(async () => {
           </button>
         </div>
       </div>
-      </template>
       <button class="ico" title="书签" data-popup="bookmarks" :aria-expanded="popup === 'bookmarks'" @click="togglePopup('bookmarks')"><BookMarked /></button>
       <button class="ico" title="历史记录" data-popup="history" :aria-expanded="popup === 'history'" @click="togglePopup('history')"><History /></button>
       <button class="ico downloads" title="下载管理" data-popup="downloads" :aria-expanded="popup === 'downloads'" @click="togglePopup('downloads')">
         <Download /><small v-if="downloading">{{ downloading }}</small>
       </button>
       <span class="rule" />
-      <button class="row profile" :title="`账号空间 · ${profileName}`" @click="showProfiles()">
-        <i :style="{ background: currentProfile?.color }" />
-        <Shield v-if="currentProfile?.private" />
-        <span class="clip">{{ currentProfile?.private ? '隐私 · ' : '' }}{{ profileName }}</span>
-        <ChevronDown />
+      <button class="row ai-toggle" :aria-expanded="!!panel" :title="`橙子 AI ${keys.chat}`" @click="togglePanel">
+        <img :src="orange" width="21" alt="">橙子 AI
+        <i v-if="chatBadge || taskBadge" class="badge" role="status" aria-label="有新结果" />
       </button>
       <button class="ico" title="菜单与设置" data-popup="menu" :aria-expanded="popup === 'menu'" @click="togglePopup('menu')"><EllipsisVertical /></button>
-      <div v-if="!panel && active?.loading" class="progress" />
+      <div v-if="active?.loading" class="progress" />
     </nav>
-    <nav v-if="!panel && showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
+    <nav v-if="showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
       @contextmenu.prevent="showBookmarkMenu($event)">
       <div class="row pinned">
         <button v-for="site in pinned" :key="site.url" class="row" :title="site.url"
@@ -414,18 +430,10 @@ onMounted(async () => {
       <button class="ico" title="关闭" @click="closeFind"><X /></button>
     </div>
     <div class="workspace">
-      <nav v-if="panel" class="ai-nav" aria-label="助手导航">
-        <button :aria-pressed="panel === 'chat'" @click="openAI('chat')">
-          <MessageCircle />聊天<i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
-        </button>
-        <button :aria-pressed="panel === 'tasks'" @click="openAI('tasks')">
-          <CalendarClock />定时任务<i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
-        </button>
-      </nav>
-      <section v-show="!panel" ref="viewport" class="viewport">
-        <LockedTab v-if="!panel && active?.locked" :key="active.id" :tab="active" @chat="openAI('chat')" />
+      <section ref="viewport" class="viewport">
+        <LockedTab v-if="active?.locked" :key="active.id" :tab="active" @chat="assistant?.launch()" />
         <div v-show="!active?.locked" class="pages" :inert="!!active?.locked">
-        <!-- Cache drafts and search only for tabs still open in this space. -->
+        <!-- Cache drafts and search only for tabs still open. -->
         <KeepAlive v-for="tab in managementTabs" :key="tab.id">
           <Manager v-if="active?.id === tab.id && tab.page" ref="managers" :page="tab.page" />
         </KeepAlive>
@@ -438,12 +446,17 @@ onMounted(async () => {
         </div>
         </div>
       </section>
-      <ChatPanel v-show="panel" ref="assistant" :view="panel || lastView" @find="showFind" />
+      <div :hidden="!panel" class="side" :style="{ width: panelWidth + 'px' }">
+        <ChatPanel ref="assistant" @find="showFind" />
+        <div class="handle" title="拖动调整宽度，双击恢复默认宽度"
+          @pointerdown="resizing = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
+          @lostpointercapture="resizing = false" @pointermove="resize" @dblclick="preferred = defaultWidth" />
+      </div>
     </div>
     <ToolbarPopup v-if="popup" :key="popup" :kind="popup" @create="create" @find="showFind()" />
     <TabMenu v-if="tabMenu && menuTab" :key="`${tabMenu.id}:${tabMenu.x}:${tabMenu.y}`"
       :tab="menuTab" :index="menuIndex" :x="tabMenu.x" :y="tabMenu.y"
-      @close="tabMenu = null" @profiles="openProfiles" @assist="assistant?.targetPage($event)" />
+      @close="tabMenu = null" @assist="assistant?.targetPage($event)" />
     <BookmarkMenu v-if="bookmarkMenu" :key="`${bookmarkMenu.target.kind}:${bookmarkMenu.x}:${bookmarkMenu.y}`"
       :target="bookmarkMenu.target" :x="bookmarkMenu.x" :y="bookmarkMenu.y" @close="bookmarkMenu = null" />
     <BookmarkDialogs />
@@ -456,17 +469,6 @@ onMounted(async () => {
 
 <style scoped>
 .pages { height:100% }
-.ai-tab { flex:none; height:100%; width:118px; min-width:118px; gap:8px; font-weight:600; margin-right:3px }
-.ai-tab:hover { color:var(--accent) }
-.ai-nav { flex:none; display:flex; flex-direction:column; justify-content:center; gap:10px;
-  padding:0 6px; background:var(--paper); border-right:1px solid var(--line) }
-.ai-nav button { position:relative; display:grid; place-items:center; align-content:center; gap:6px;
-  width:56px; height:62px; border-radius:12px; color:var(--secondary); font-size:12px }
-.ai-nav svg { width:21px; height:21px }
-.ai-nav .badge { position:absolute; right:10px; top:7px; box-shadow:0 0 0 2px var(--paper) }
-.ai-nav button:hover { background:var(--hover) }
-.ai-nav [aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:600 }
-.badge { display:block; flex:none; width:8px; height:8px; background:var(--danger); border-radius:50% }
 .lock { width:14px; height:14px; margin-inline:4px; color:var(--accent) }
 .locked .tabLabel { min-width:0 }
 .tab.working::after { content:''; position:absolute; bottom:0; left:6px; right:6px; height:2px; border-radius:2px;
@@ -478,6 +480,10 @@ onMounted(async () => {
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }
+.edit-mode { flex:none; gap:5px; padding:5px 9px; font-size:12px; color:var(--solid); border-radius:14px }
+.edit-mode svg { width:15px; height:15px }
+.edit-mode:hover { background:var(--tint) }
+.edit-mode[aria-pressed=true] { color:var(--ec-on-accent); background:var(--solid) }
 .suggestions { position:absolute; z-index:5; top:calc(100% + 6px); left:0; right:0; max-height:min(360px,60vh); overflow:auto;
   padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--paper);
   box-shadow:0 2px 6px #0002,0 12px 32px #0002; font-size:13px }
@@ -494,10 +500,6 @@ onMounted(async () => {
 .bookmark-bar button:hover { background:var(--hover) }
 .bookmark-bar svg { width:15px; height:15px; color:var(--secondary) }
 .pinned { flex:1; overflow:auto; scrollbar-width:none; gap:1px; padding-left:4px }
-.row.profile { width:auto; max-width:144px; border-radius:18px; padding:0 10px; gap:5px; font-size:13px }
-.row.profile:hover { background:var(--hover) }
-.profile svg { width:14px }
-.profile i { display:block; width:8px; height:8px; border-radius:50%; flex:none }
 .downloads { position:relative }
 .downloads small { position:absolute; right:0; top:0; font-size:10px; line-height:14px; min-width:14px; border-radius:9px; background:var(--solid); color:white }
 .silent { width:13px; height:13px; flex:none; color:var(--secondary); margin-left:2px }

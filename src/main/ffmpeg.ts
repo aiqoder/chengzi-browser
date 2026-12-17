@@ -1,7 +1,9 @@
-import { spawn } from 'node:child_process'
+import { checkCommandPath, guardedSpawn } from './system-paths'
 import { constants } from 'node:fs'
-import { access, lstat, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path'
+import { access, lstat, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, parse, resolve } from 'node:path'
+import { localPath, WorkspaceFiles } from './workspace-files'
+import type { Policy } from './permissions'
 import {
   buildArgs, extension, mediaContainers, mediaOutputs, parseProbe, playlists,
   type MediaCommand, type MediaSpec
@@ -72,7 +74,7 @@ interface Result { code: number; stderr: string; stdout: string }
 function execute(binary: string, args: string[], signal: AbortSignal, timeoutMs: number,
   onProgress?: (seconds: number) => void): Promise<Result> {
   return new Promise((done, reject) => {
-    const child = spawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: environment(), windowsHide: true })
+    const child = guardedSpawn(binary, args, { stdio: ['ignore', 'pipe', 'pipe'], env: environment(), windowsHide: true })
     let stderr = ''
     let stdout = ''
     let timedOut = false
@@ -117,60 +119,24 @@ function explain(stderr: string) {
   return (known ?? lines.at(-1) ?? '').replace(/^\[[^\]]*\]\s*/, '').slice(0, 400) || 'ffmpeg 执行失败'
 }
 
-const sensitive = /(?:^|[-_. ])(?:env|id_rsa|id_dsa|id_ed25519|authorized_keys|known_hosts|credentials?|secrets?|passwords?|passwd|shadow|tokens?|api[-_ ]?keys?|private[-_ ]?keys?|cookies?|login data|local state|wallet|keychain|kubeconfig|service[-_ ]?account)(?:$|[-_. ])/i
-
 export interface MediaContext {
-  /** 会话工作目录，没有时只能用应用数据目录 */
+  /** 会话工作目录，没有时默认使用媒体目录 */
   root: string | null
   signal: AbortSignal
 }
 
 export class Media {
-  private readonly directory: string
+  constructor(
+    private readonly directory: string,
+    private readonly files = new WorkspaceFiles([]),
+    private readonly policy?: Policy
+  ) {}
 
-  constructor(directory: string) {
-    this.directory = directory
-  }
-
-  /**
-   * 允许读写的根：工作目录 + 下载、截图、录屏、媒体目录。
-   * macOS 的临时目录常以 /var 开头，而 realpath 会得到 /private/var，
-   * 因此同时保留字面路径与真实路径两份别名：先用别名做字面校验，
-   * 创建目录后再用真实路径复核，避免软链把写入带出边界。
-   */
-  private async roots(root: string | null) {
-    const list = [root, ...['downloads', 'screenshots', 'screencasts', 'media'].map(name => join(this.directory, name))]
-    const literal: string[] = []
-    const real: string[] = []
-    for (const item of list) {
-      if (!item) continue
-      try {
-        await mkdir(item, { recursive: true, mode: 0o700 })
-        const actual = await realpath(item)
-        const info = await lstat(actual)
-        if (!info.isDirectory() || info.isSymbolicLink()) continue
-        literal.push(resolve(item), actual)
-        real.push(actual)
-      } catch { /* 目录不可用就不作为根 */ }
-    }
-    return { literal, real }
-  }
-
-  private inside(roots: string[], file: string) {
-    return roots.some(dir => file === dir || file.startsWith(dir + sep))
-  }
-
-  /** 字面路径与真实路径都放行才算在边界内（macOS 的 /var ↔ /private/var）。 */
-  private permit(roots: { literal: string[]; real: string[] }, file: string, real: string) {
-    const literal = this.inside(roots.literal, file) || this.inside(roots.literal, real)
-    return literal && this.inside(roots.real, real)
-  }
-
-  private guard(raw: string, label: string) {
-    if (raw.includes('\0') || /^[\\/]{2}/.test(raw) || raw.split(/[\\/]/).includes('..')) {
-      throw new Error(`${label}路径无效`)
-    }
-    if (sensitive.test(parse(raw).base)) throw new Error(`${label}文件名看起来是敏感文件，已拒绝`)
+  private path(root: string | null, raw: string, write: boolean) {
+    const base = localPath(root ?? join(this.directory, 'media'))
+    const file = this.files.resolve(base, raw)
+    if (this.policy?.fileRule(base, file, write) === 'deny') throw new Error('访问策略禁止使用此媒体路径')
+    return file
   }
 
   /**
@@ -192,27 +158,26 @@ export class Media {
     if (/^[a-z][\w+.-]*:\/\//i.test(raw) && !/^file:/i.test(raw)) {
       throw new Error(`${label}必须是本地文件，不能是网址；请先把媒体下载到本地`)
     }
-    this.guard(raw, label)
+    const path = localPath(raw)
     // 播放列表会访问网络，先挡掉；除此之外不按扩展名限制输入——
     // ffmpeg 按内容嗅探容器，`.m4s` 这类 DASH 分片其实是标准 mp4 片段。
     const declared = extension(raw)
     if (playlists.has(declared)) throw new Error(`${declared} 播放列表会访问网络，请先把视频下载到本地`)
-    const roots = await this.roots(root)
     let file: string | undefined
-    if (isAbsolute(raw)) {
-      file = resolve(raw)
+    if (isAbsolute(path)) {
+      file = path
     } else {
       for (const base of this.bases(root)) {
-        const candidate = resolve(base, raw)
+        const candidate = this.files.resolve(base, path)
         if (await lstat(candidate).then(() => true, () => false)) { file = candidate; break }
       }
       file ??= resolve(this.bases(root)[0], raw)
     }
-    let real: string
-    try { real = await realpath(file) } catch { throw new Error(`找不到${label}：${raw}`) }
-    if (!this.permit(roots, file, real)) throw new Error(`${label}只能位于工作目录或下载、截图、录屏目录内`)
-    const info = await lstat(real)
-    if (info.isSymbolicLink()) throw new Error(`${label}不能是软链接`)
+    const real = this.path(root, file, false)
+    const info = await this.files.inspect(real, 'media').catch(error => {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`找不到${label}：${raw}`)
+      throw error
+    })
     if (directory) {
       if (!info.isDirectory()) throw new Error(`${label}必须是目录`)
       return real
@@ -226,60 +191,31 @@ export class Media {
   }
 
   /**
-   * 输出同样限域；不覆盖输入，不写软链或目录。
+   * 输出遵循文件工具的路径保护，不覆盖输入，不写软链或目录。
    *
    * `any` 用于 `run`：允许写任何媒体容器扩展名（含 `.m4s` 这类中间分片），
    * 但仍然拒绝可执行/脚本后缀，避免把 ffmpeg 变成写任意文件的工具。
    */
   private async output(root: string | null, value: unknown, input?: string, any = false) {
     if (typeof value !== 'string' || !value.trim()) throw new Error('输出文件需要一个路径')
-    const raw = value.trim()
-    this.guard(raw, '输出')
-    const fallback = root ?? join(this.directory, 'media')
-    const file = resolve(isAbsolute(raw) ? raw : join(fallback, raw))
+    const file = this.path(root, value.trim(), true)
     const ext = extension(file)
     if (any ? !mediaContainers.has(ext) : !mediaOutputs.has(ext)) {
       throw new Error(`不支持的输出格式 ${ext || '（无扩展名）'}，可用 mp4、webm、mov、mp3、m4a、wav、flac、gif、png、jpg、webp`)
     }
-    const roots = await this.roots(root)
-    const parent = dirname(file)
-    if (!this.permit(roots, parent, await this.realOr(parent))) throw new Error('输出只能写在工作目录或下载、截图、录屏目录内')
-    await mkdir(parent, { recursive: true, mode: 0o700 })
-    const real = await realpath(parent)
-    if (!this.inside(roots.real, real)) throw new Error('输出目录不在允许范围内')
-    const target = join(real, parse(file).base)
-    if (input && target === input) throw new Error('输出文件不能与输入文件相同')
-    const info = await lstat(target).catch(() => null)
-    if (info && (info.isSymbolicLink() || !info.isFile())) throw new Error('输出路径已被目录或软链占用')
-    return target
-  }
-
-  /** 目录还不存在时，取最近的已存在祖先做真实路径判断。 */
-  private async realOr(file: string) {
-    let current = file
-    while (true) {
-      try { return await realpath(current) } catch {
-        const parent = dirname(current)
-        if (parent === current) return file
-        current = parent
-      }
-    }
+    if (input && file === input) throw new Error('输出文件不能与输入文件相同')
+    await this.files.ensureDirectory(dirname(file))
+    const info = await this.files.inspect(file, 'media').catch(error => {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      return null
+    })
+    if (info && !info.isFile()) throw new Error('输出路径已被目录占用')
+    return file
   }
 
   private async ensureDirectory(root: string | null, value: unknown, label: string) {
     if (typeof value !== 'string' || !value.trim()) throw new Error(`${label}需要一个目录路径`)
-    const raw = value.trim()
-    this.guard(raw, label)
-    const fallback = root ?? join(this.directory, 'media')
-    const dir = resolve(isAbsolute(raw) ? raw : join(fallback, raw))
-    const roots = await this.roots(root)
-    if (!this.permit(roots, dir, await this.realOr(dir))) {
-      throw new Error(`${label}只能位于工作目录或下载、截图、录屏目录内`)
-    }
-    await mkdir(dir, { recursive: true, mode: 0o700 })
-    const real = await realpath(dir)
-    if (!this.inside(roots.real, real)) throw new Error(`${label}不在允许范围内`)
-    return real
+    return this.files.ensureDirectory(this.path(root, value.trim(), true))
   }
 
   async binary(name: 'ffmpeg' | 'ffprobe') {
@@ -310,7 +246,7 @@ export class Media {
 
   /**
    * `run` 的路径校验：从原始参数里找出所有像文件路径的项，逐个解析并
-   * 限制在允许的根目录内。无法识别的选项保持原样，交给 ffmpeg 报错。
+   * 执行与普通媒体输入输出相同的路径检查。无法识别的选项保持原样，交给 ffmpeg 报错。
    *
    * 判据是「不像选项」且「不是纯数字/时长」——这样 `-c copy`、`-crf 23`
    * 这类会被跳过，而 `in.m4s`、`/tmp/a.mp4` 会被校验。
@@ -332,6 +268,10 @@ export class Media {
         continue
       }
       if (arg === '-i') { expectInput = true; continue }
+      if (arg.includes('/') || arg.includes('\\')) {
+        checkCommandPath(arg, root ?? join(this.directory, 'media'))
+        if (arg.split(/[\\/]/).includes('..')) throw new Error('媒体路径无效，请使用绝对路径')
+      }
       if (!looksLikeValue(arg)) continue
       // 末尾的参数是输出：按输出规则校验，允许父目录不存在
       const last = args.slice(index + 1).every(item => isOption(item))
@@ -340,15 +280,13 @@ export class Media {
         rewritten[index] = output
         continue
       }
-      // 中间的裸路径也要求存在且在域内，避免读取任意文件
-      if (await this.exists(root, arg)) rewritten[index] = await this.input(root, arg)
+      // 中间的绝对路径和已存在的文件同样按输入规则检查
+      if (isAbsolute(arg) || await this.exists(root, arg)) rewritten[index] = await this.input(root, arg)
     }
     return { args: rewritten, output }
   }
 
   private async exists(root: string | null, raw: string) {
-    const file = isAbsolute(raw) ? resolve(raw) : undefined
-    if (file) return lstat(file).then(() => true, () => false)
     for (const base of this.bases(root)) {
       if (await lstat(resolve(base, raw)).then(() => true, () => false)) return true
     }
@@ -382,6 +320,10 @@ export class Media {
       prepared.output = await this.output(ctx.root, spec.output)
     } else if (command === 'frames') {
       const dir = await this.ensureDirectory(ctx.root, spec.output, '帧输出目录')
+      // ffmpeg 自行展开模板并覆盖同名帧，先拒绝可能被跟随的链接。
+      for (const name of await readdir(dir)) {
+        if (/^frame-\d{4,}\.jpg$/i.test(name)) await this.files.inspect(join(dir, name), 'media')
+      }
       prepared.input = await this.input(ctx.root, spec.input)
       prepared.pattern = join(dir, 'frame-%04d.jpg')
       prepared.output = prepared.pattern
@@ -389,10 +331,8 @@ export class Media {
       prepared.output = await this.output(ctx.root, spec.output)
       const source = spec.pattern ?? spec.input
       if (typeof source === 'string' && source.includes('%')) {
-        const template = resolve(source)
-        const dir = await this.realOr(dirname(template))
-        const roots = await this.roots(ctx.root)
-        if (!this.inside(roots.real, dir)) throw new Error('帧序列必须位于工作目录或媒体目录内')
+        const template = this.path(ctx.root, source, false)
+        await this.input(ctx.root, dirname(template), '帧序列目录', true)
         prepared.pattern = template
       } else {
         const dir = await this.input(ctx.root, source, '帧序列目录', true)

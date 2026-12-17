@@ -1,11 +1,12 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { guardedSpawn } from './system-paths'
+import { execFile, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import type { BackgroundTask, ChatRequest } from '../shared/types'
 
-type Owner = Pick<ChatRequest, 'profile' | 'sessionId'>
+type Owner = Pick<ChatRequest, 'sessionId'>
 const windows = process.platform === 'win32'
 const system32 = join(process.env.SystemRoot || 'C:\\Windows', 'System32')
 export const shellName = windows ? 'cmd.exe' : existsSync('/bin/bash') ? 'bash' : 'sh'
@@ -25,7 +26,7 @@ function shellEnvironment() {
 function launch(command: string, cwd: string, capture: (stream: 'stdout' | 'stderr', text: string) => void) {
   const args = windows ? ['/d', '/s', '/c', '"' + command + '"']
     : shellName === 'bash' ? ['--noprofile', '--norc', '-c', command] : ['-c', command]
-  const child = spawn(executable, args, {
+  const child = guardedSpawn(executable, args, {
     cwd, env: shellEnvironment(), detached: !windows, windowsVerbatimArguments: windows,
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
   })
@@ -114,13 +115,13 @@ export class BackgroundTasks {
 
   list(owner: Owner) {
     return [...this.entries.values()]
-      .filter(entry => entry.owner.profile === owner.profile && entry.owner.sessionId === owner.sessionId)
+      .filter(entry => entry.owner.sessionId === owner.sessionId)
       .map(entry => ({ ...entry.task })).reverse()
   }
 
   private find(owner: Owner, id: string) {
     const entry = this.entries.get(id)
-    if (!entry || entry.owner.profile !== owner.profile || entry.owner.sessionId !== owner.sessionId) {
+    if (!entry || entry.owner.sessionId !== owner.sessionId) {
       throw new Error('当前对话没有该后台任务')
     }
     return entry
@@ -131,9 +132,9 @@ export class BackgroundTasks {
     return { ...task, output, truncated }
   }
 
-  async start({ profile, sessionId }: Owner, command: string, cwd: string, signal: AbortSignal) {
+  async start({ sessionId }: Owner, command: string, cwd: string, signal: AbortSignal) {
     signal.throwIfAborted()
-    const owner = { profile, sessionId }
+    const owner = { sessionId }
     if (this.list(owner).filter(t => t.status === 'running').length >= 4) throw new Error('每个对话最多同时运行 4 个后台任务')
     const id = randomUUID()
     const task: BackgroundTask = { id, command, cwd, started: Date.now(), status: 'running' }
@@ -187,8 +188,7 @@ export class BackgroundTasks {
 
   async clear(filter: Partial<Owner> = {}) {
     const matches = [...this.entries.values()].filter(({ owner }) =>
-      (filter.sessionId === undefined || filter.sessionId === owner.sessionId) &&
-      (filter.profile === undefined || filter.profile === owner.profile))
+      filter.sessionId === undefined || filter.sessionId === owner.sessionId)
     const results = await Promise.allSettled(matches.map(async ({ owner, task }) => {
       await this.stop(owner, task.id)
       this.entries.delete(task.id)

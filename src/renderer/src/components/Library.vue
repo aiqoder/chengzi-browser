@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { Copy, Pencil, Trash2, X } from 'lucide-vue-next'
-import { address, copy, copyTab, currentProfile, dialog, notes, notice, profile, toast } from '@/stores/browser'
+import { address, copy, dialog, notes, notice, toast } from '@/stores/browser'
 import { defaults, editIndex, links } from '@/stores/links'
-import ProfilesPanel from './ProfilesPanel.vue'
 
 const modal = ref<HTMLDialogElement>()
-const labels = { '': '', notes: '阅读笔记', profiles: '账号空间', links: '快捷网站' }
+const labels = { '': '', notes: '阅读笔记', links: '快捷网站' }
 const name = ref('')
 const url = ref('')
-const mine = computed(() => notes.value.filter(n => n.profile === profile.value))
 const time = (ms: number) => new Date(ms).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 onMounted(() => modal.value?.showModal())
 watch(editIndex, i => {
@@ -31,14 +29,12 @@ function saveLink() {
   <dialog ref="modal" @click.self="dialog = ''" @cancel.prevent="dialog = ''">
     <div class="body">
       <div class="row title">
-        <h2>{{ dialog === 'profiles' && copyTab ? '在另一空间打开' : labels[dialog] }}</h2><span class="spacer" />
+        <h2>{{ labels[dialog] }}</h2><span class="spacer" />
         <button class="ico" title="关闭" @click="dialog = ''"><X /></button>
       </div>
-      <ProfilesPanel v-if="dialog === 'profiles'" />
-      <template v-else-if="dialog === 'notes'">
-        <p v-if="currentProfile?.private" class="muted">隐私空间中的笔记会在关闭窗口后清除。</p>
-        <p v-if="!mine.length" class="empty">点击助手回答下的笔记图标，即可保存到这里。</p>
-        <div v-for="note in mine" :key="note.time" class="note">
+      <template v-if="dialog === 'notes'">
+        <p v-if="!notes.length" class="empty">点击助手回答下的笔记图标，即可保存到这里。</p>
+        <div v-for="note in notes" :key="note.time" class="note">
           <div class="row">
             <small>{{ time(note.time) }}</small><span class="spacer" />
             <button class="ico" title="复制" @click="copy(note.text)"><Copy /></button>
@@ -48,8 +44,7 @@ function saveLink() {
         </div>
       </template>
       <template v-else-if="dialog === 'links'">
-        <p v-if="currentProfile?.private" class="muted">快捷网站由所有空间共用。请在普通空间中编辑，以免保存隐私网址。</p>
-        <template v-else-if="editIndex === -2">
+        <template v-if="editIndex === -2">
           <button v-for="(link, i) in links" :key="link.url" class="row item" @click="editIndex = i">
             <span class="clip">{{ link.title }}</span><span class="spacer" /><small class="clip">{{ link.url }}</small><Pencil />
           </button>

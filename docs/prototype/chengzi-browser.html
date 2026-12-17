@@ -329,40 +329,12 @@
       .win-tab.is-active + .win-tab::before {
         opacity: 0;
       }
-      /* 标签上的账号空间角标（多账号登录时区分） */
-      .win-tab__space {
-        flex: 0 0 auto;
-        width: 14px;
-        height: 14px;
-        display: grid;
-        place-items: center;
-        border-radius: 4px;
-        font-size: 8px;
-        font-weight: 700;
-        line-height: 1;
-        color: #0a0a10;
-      }
-      .win-tab__space--work {
-        background: var(--teal);
-      }
-      .win-tab__space--personal {
-        background: var(--blue);
-      }
-      /* 当前账号空间胶囊 */
-      .win-space {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        font-size: 11px;
-      }
-      .win-space__dot {
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        flex: 0 0 auto;
-      }
-      .win-space__dot--work {
-        background: var(--teal);
+      .win-tab-group {
+        align-self: center;
+        color: var(--teal);
+        padding: 4px 8px;
+        white-space: nowrap;
+        font-size: 12px;
       }
       .win-tab__favicon {
         width: 15px;
@@ -3391,24 +3363,22 @@
               </div>
               <div class="win-tabs">
                 <div class="win-tab is-active">
-                  <span class="win-tab__space win-tab__space--work" title="账号空间：工作号">工</span>
                   <span class="win-tab__favicon"></span>
                   <span class="win-tab__label">本地大模型推荐 - Nova</span>
                   <span class="win-tab__close">✕</span>
                 </div>
+                <span class="win-tab-group">✦ 本地大模型推荐 · 2</span>
                 <div class="win-tab">
-                  <span class="win-tab__space win-tab__space--work" title="账号空间：工作号">工</span>
                   <span class="win-tab__favicon win-tab__favicon--alt"></span>
                   <span class="win-tab__label">ollama/ollama · GitHub</span>
                   <span class="win-tab__close">✕</span>
                 </div>
                 <div class="win-tab">
-                  <span class="win-tab__space win-tab__space--personal" title="账号空间：个人号">个</span>
                   <span class="win-tab__favicon win-tab__favicon--alt"></span>
                   <span class="win-tab__label">本地大模型推荐 - Nova</span>
                   <span class="win-tab__close">✕</span>
                 </div>
-                <button class="win-tab-new" title="新建标签页 (⌘T) · 长按选账号空间">＋</button>
+                <button class="win-tab-new" title="新建标签页 (⌘T)">＋</button>
               </div>
               <div class="win-chrome__drag"></div>
             </div>
@@ -3429,9 +3399,6 @@
                 <button class="win-addr__star" title="为此页添加书签">☆</button>
               </div>
               <div class="win-actions">
-                <button class="win-action win-space" title="当前账号空间：工作号（点击切换）">
-                  <span class="win-space__dot win-space__dot--work"></span>工作号 ▾
-                </button>
                 <button class="win-action" title="扩展程序">🧩</button>
                 <button class="win-action win-action--ai is-on" id="aiToggle">✦ AI</button>
                 <span class="win-avatar" title="本机配置文件 · 未登录">橙</span>
@@ -4524,17 +4491,10 @@
                     </div>
                   </div>
                   <div class="design-decision">
-                    <div class="design-decision__q">同一个网站要同时登两个账号，怎么做到</div>
+                    <div class="design-decision__q">AI 打开的页面如何管理</div>
                     <div class="design-decision__a">
-                      <b>先纠正一个错误认知：</b>Agent 会话只管标签绑定与命令归属，
-                      <b>不隔离 cookie</b>。同一 profile 下标签共用分区，
-                      所以会话 b 打开同一站点会看到会话 a 的登录态。<br />
-                      <b>方案：账号空间（profile）= Electron 的 <code>persist:</code> 分区。</b><br />
-                      <code>partition: `persist:czprofile-${'{'}profileId{'}'}`</code> —— 每个空间一套独立的
-                      cookie / localStorage / IndexedDB。标签条上用颜色角标区分（●工 / ●个）。<br />
-                      <b>登录态保持：</b><code>persist:</code> 本身就会落盘，但退出前必须补两句 ——
-                      <code>flushStorageData()</code>（DOMStorage）与 <code>cookies.flushStore()</code>（cookie），
-                      漏了后者会出现「localStorage 还在、cookie 没了」的半登录态。
+                      同一会话新开的页面放入同一标签页组。任务完成后自动关闭整组，需要登录或确认时留下整组供用户接手。
+                      普通网页共享登录状态，每次定时任务独立运行。
                     </div>
                   </div>
                   <div class="design-decision">

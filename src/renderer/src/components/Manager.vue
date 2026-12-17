@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { BookMarked, Download, History, Search, Settings, X } from 'lucide-vue-next'
 import { pageTitles, type ManagementPage } from '../../../shared/browser-extra'
-import { profileName, settingsSection } from '@/stores/browser'
+import { settingsSection } from '@/stores/browser'
 import SiteManager from './SiteManager.vue'
 import DownloadsPanel from './DownloadsPanel.vue'
 import SettingsPage from './SettingsPage.vue'
@@ -31,7 +31,6 @@ defineExpose({ focusSearch })
           :placeholder="`搜索${page === 'bookmarks' ? '书签' : pageTitles[page]}`" @keydown.esc="query = ''">
         <button v-if="query" class="ico" title="清空搜索" @click="query = ''; focusSearch()"><X /></button>
       </div>
-      <small class="clip">{{ profileName }}</small>
     </header>
     <SettingsPage v-if="page === 'settings'" :query="query" @clear="query = ''" />
     <DownloadsPanel v-else-if="page === 'downloads'" :query="query" />
@@ -45,7 +44,6 @@ defineExpose({ focusSearch })
 .manager > header { flex:none; height:72px; padding:0 26px; gap:24px; background:var(--paper); border-bottom:1px solid var(--line) }
 .manager h1 { gap:14px; font-size:19px; font-weight:550; width:calc(var(--rail-width) - 26px); margin:0 }
 .manager h1 svg { width:23px; height:23px; color:var(--accent) }
-.manager > header small { max-width:15%; margin-left:auto }
 .manager-search { flex:1; max-width:680px; height:44px; border-radius:24px; padding:0 8px 0 18px; gap:14px; background:var(--soft); color:var(--muted) }
 .manager-search:focus-within { box-shadow:0 0 0 2px var(--focus); background:var(--paper) }
 .manager-search input { flex:1; height:100%; color:var(--ink) }

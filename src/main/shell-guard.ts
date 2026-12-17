@@ -29,7 +29,12 @@ function baseName(word: string) {
   return (cut >= 0 ? word.slice(cut + 1) : word).toLowerCase().replace(/\.exe$/, '')
 }
 
-function scan(command: string, depth: number, windows: boolean): boolean {
+/** 与删除检查共用分词和嵌套命令解析。可执行文件本身允许位于 /bin 等系统目录。 */
+export function checkShell(command: string, checkPath: (word: string) => void) {
+  if (scan(command, 0, process.platform === 'win32', checkPath)) throw new Error(removalRefusal)
+}
+
+function scan(command: string, depth: number, windows: boolean, checkPath?: (word: string) => void): boolean {
   if (depth > 4) return true
   for (const words of commandWords(command, windows)) {
     if (words.some(word => removers.has(baseName(word)) || (windows && windowsRemovers.has(baseName(word))))) return true
@@ -39,9 +44,15 @@ function scan(command: string, depth: number, windows: boolean): boolean {
     const rest = words.slice(index + 1)
     if (bin === 'find' && rest.includes('-delete')) return true
     if (bin === 'git' && rest.includes('clean')) return true
+    if (checkPath) {
+      if (['sudo', 'su', 'doas', 'pkexec', 'runas'].includes(bin)) throw new Error('不允许执行提权命令')
+      for (const [i, word] of words.entries()) {
+        if (i !== index || word.includes('>')) checkPath(word)
+      }
+    }
     if (shells.has(bin)) {
       for (const arg of rest) {
-        if (!arg.startsWith('-') && scan(arg, depth + 1, windowsShells.has(bin))) return true
+        if (!arg.startsWith('-') && scan(arg, depth + 1, windowsShells.has(bin), checkPath)) return true
       }
     }
   }

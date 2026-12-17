@@ -3,11 +3,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import {
   ArrowRight, BookMarked, ChevronRight, Download, History, Info, Minus, NotebookPen,
-  Plus, Search, Settings, UserRound, X
+  Plus, Search, Settings, X
 } from 'lucide-vue-next'
 import {
-  act, active, barFolder, bookmarks, currentProfile, dialog, folderOf, folders, justAdded, keys,
-  manage, marked, mod, panel, popup, profileName, showProfiles, toast, type Popup
+  act, active, barFolder, bookmarks, dialog, folderOf, folders, justAdded, keys,
+  manage, marked, mod, popup, toast, type Popup
 } from '@/stores/browser'
 import DownloadsPanel from './DownloadsPanel.vue'
 import QuickSites from './QuickSites.vue'
@@ -115,7 +115,6 @@ onUnmounted(() => clearTimeout(hover))
       @scroll="openSub(undefined)">
       <template v-if="kind === 'menu'">
         <button class="row option" @click="emit('create')"><Plus />新建标签页<small>{{ mod }}T</small></button>
-        <button class="row option" @click="showProfiles()"><UserRound />账号空间<small class="clip">{{ profileName }}</small></button>
         <hr>
         <button class="row option" data-sub="history" :aria-expanded="sub === 'history'"
           @click="openSub('history', $event.currentTarget as HTMLElement, true)"><History />历史记录<ChevronRight /></button>
@@ -124,20 +123,19 @@ onUnmounted(() => clearTimeout(hover))
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
         <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>
         <hr>
-        <div v-if="!panel && !active?.locked" class="row zoom">
+        <div v-if="!active?.locked" class="row zoom">
           缩放<span class="spacer" />
           <button class="ico" title="缩小" :disabled="!active?.url || zoom <= 25" @click="act({ type: 'zoom', delta: -1 })"><Minus /></button>
           <button class="percent" title="重置缩放" :disabled="!active?.url" @click="act({ type: 'zoom', delta: 0 })">{{ zoom }}%</button>
           <button class="ico" title="放大" :disabled="!active?.url || zoom >= 500" @click="act({ type: 'zoom', delta: 1 })"><Plus /></button>
         </div>
-        <button v-if="panel === 'chat' || (!panel && !active?.locked)" class="row option" @click="emit('find')"><Search />查找<small>{{ mod }}F</small></button>
+        <button v-if="!active?.locked" class="row option" @click="emit('find')"><Search />查找<small>{{ mod }}F</small></button>
         <hr>
         <button class="row option" @click="manage('settings')"><Settings />设置<small>{{ mod }},</small></button>
         <button class="row option" @click="manage('settings', 'about')"><Info />关于橙子浏览器</button>
       </template>
       <form v-else-if="kind === 'star'" class="stack" @submit.prevent="save">
         <strong>{{ justAdded ? '已添加书签' : '编辑书签' }}</strong>
-        <small v-if="currentProfile?.private">隐私书签会在关闭窗口后清除。</small>
         <label>名称<input v-model="name" maxlength="512" class="field"></label>
         <label>文件夹<UiCombobox v-model="folder" :options="folders" :maxlength="64"
           placeholder="选择或输入新文件夹" aria-label="文件夹" /></label>

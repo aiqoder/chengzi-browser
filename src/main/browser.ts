@@ -3,20 +3,21 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
-import { defaultProfile, isPrivate, pageTitles, profileColors, type ManagementPage } from '../shared/browser-extra'
-import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, Page, Rect, Site, Tab, TimelineStep } from '../shared/types'
+import { pageTitles, type ManagementPage } from '../shared/browser-extra'
+import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
 import { Downloads } from './browser-downloads'
 import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
-import { partitionName, removePartition, saveProfiles, validColor, type Profile } from './browser-profiles'
-import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle } from './browser-store'
+import { pickBlock } from './block-picker'
+import { isLocalProject, type EditBlock } from '../shared/local-edit'
+import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle, webPartition } from './browser-store'
 
 interface Entry {
   tab: Tab
   view?: WebContentsView
   consoleCounts?: { warnings: number; errors: number }
   lastUsed: number
-  holds: number
+  partition: string
   agent?: string // 本轮新建、结束时可回收
   activity?: AgentActivity
   lockedBy?: string // 当前任务独占，接手保留与操作锁相互独立
@@ -33,8 +34,8 @@ interface Entry {
 // before any WebContents can start loading a remote document.
 const configured = new WeakSet<Session>()
 
-function partition(profile: string): Session {
-  const ses = session.fromPartition(partitionName(profile))
+function partition(name: string): Session {
+  const ses = session.fromPartition(name)
   if (!configured.has(ses)) {
     ses.setPermissionCheckHandler(() => false)
     ses.setPermissionRequestHandler((_wc, _permission, respond) => respond(false))
@@ -54,22 +55,21 @@ function site(url: string): string {
 
 export class Browser {
   private readonly file: string
-  private profiles: Profile[]
-  private readonly pendingDeletes: string[]
+  private readonly groups: Map<string, TabGroup>
+  private readonly deferredClose = new Set<string>()
+  private readonly runs = new Map<string, { group: TabGroup; partition: string; handoff?: string }>()
   private readonly entries: Entry[]
   private closed: { tab: Tab; index: number }[] = []
   private readonly sessions = new Map<string, { ses: Session; detach: () => void }>()
-  private readonly cleaning = new Map<string, Promise<void>>()
-  /** 按账号空间记录被静音的站点（origin），与标签的 muted 标记保持同步。 */
-  private readonly muted = new Map<string, Set<string>>()
+  private cleaning?: Promise<void>
+  private readonly muted = new Set<string>()
   private readonly downloads: Downloads
   private readonly accounts: LoginAccounts
   private readonly limit: number
-  private autoCloseAI: boolean
-  private readonly pendingSpaces = new Set<string>()
   private serial = 0
   private active: Entry
   private attached?: WebContentsView
+  private picker?: AbortController
   private get visible() { return this.active.lockedBy ? undefined : this.attached }
   private area: Rect | null = null
   private timer?: NodeJS.Timeout
@@ -83,14 +83,19 @@ export class Browser {
   ) {
     this.file = join(directory, 'tabs.json')
     this.accounts = new LoginAccounts(win, directory)
-    this.downloads = new Downloads(join(directory, 'downloads'), () => this.send('state', this.state()))
+    this.downloads = new Downloads(join(directory, 'downloads'), () => {
+      for (const id of this.deferredClose) {
+        if (this.entries.some(e => e.tab.groupId === id && this.isDownloading(e))) continue
+        this.deferredClose.delete(id)
+        this.closeWhere(e => e.tab.groupId === id, false)
+      }
+      this.releaseIdleSessions()
+      this.send('state', this.state())
+    })
     const saved = restoreTabs(this.file)
     const limit = Number(process.env.CHENGZI_MAX_TABS)
     this.limit = Number.isSafeInteger(limit) && limit > 0 ? limit : 16
-    this.autoCloseAI = saved.autoCloseAI
-    this.profiles = saved.profiles
-    this.pendingDeletes = saved.pending
-    saveProfiles(this.file, this.profiles, this.pendingDeletes)
+    this.groups = saved.groups
     if (saved.unclean) {
       this.win.once('ready-to-show', () => {
         void dialog.showMessageBox(this.win, { message: '上次浏览器未正常退出，如网站登录失效，请重新登录。' })
@@ -99,67 +104,38 @@ export class Browser {
     this.entries = saved.tabs.map(tab => this.entry(tab))
     for (const entry of this.entries) {
       const key = site(entry.tab.url)
-      if (key && entry.tab.muted) {
-        const set = this.muted.get(entry.tab.profile) ?? new Set<string>()
-        set.add(key)
-        this.muted.set(entry.tab.profile, set)
-      }
+      if (key && entry.tab.muted) this.muted.add(key)
     }
     this.active = this.entries.find(e => e.tab.id === saved.active)!
-    for (const profile of this.profiles) {
-      const tabs = this.tabsFor(profile.id)
-      while (tabs.length > this.limit) {
-        const candidate = tabs.find(e => e !== this.active && !e.tab.selected) ?? tabs.find(e => e !== this.active)!
-        tabs.splice(tabs.indexOf(candidate), 1)
-        this.remove(this.entries.indexOf(candidate))
-      }
-    }
+    // 升级时可能一次恢复多批标签，保留原有页面，新增标签时再执行容量限制。
     this.activate(this.active)
   }
 
-  private tabsFor(profile: string) {
-    return this.entries.filter(e => e.tab.profile === profile)
-  }
-
-  // 窗口只接收当前空间的标签。写盘时保存全部普通空间。
-  private save() {
+  private save(cleanShutdown = false) {
     saveTabs(this.file, {
-      profiles: this.profiles, active: this.active.tab.id, autoCloseAI: this.autoCloseAI,
-      tabs: this.entries.map(e => e.tab)
-    })
+      groups: [...this.groups.values()], active: this.active.tab.id,
+      tabs: this.entries.filter(e => !e.agent && e.partition === webPartition).map(e => e.tab)
+    }, cleanShutdown)
   }
 
   state(): BrowserState {
     return {
-      autoCloseAI: this.autoCloseAI,
-      tabs: this.tabsFor(this.active.tab.profile).map(e => ({
-        ...e.tab, locked: !!e.lockedBy, activity: e.activity,
+      groups: [...this.groups.values()].map(g => ({ ...g })),
+      tabs: this.entries.map(e => ({
+        ...e.tab, documentId: e.doc, locked: !!e.lockedBy, activity: e.activity,
         zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
           ? Math.round(e.view.webContents.getZoomFactor() * 100) : undefined
       })),
       active: this.active.tab.id,
-      closed: this.closed.filter(s => s.tab.profile === this.active.tab.profile && s.tab.url)
+      closed: this.closed.filter(s => s.tab.url)
         .reverse().slice(0, 5).map(s => ({ ...s.tab })),
-      profiles: this.profiles.filter(p => !this.pendingSpaces.has(p.id)).map(p => {
-        const tabs = this.tabsFor(p.id)
-        return { ...p, tabCount: tabs.length, hasPages: tabs.length > 1 || !!(tabs[0]?.tab.url || tabs[0]?.tab.page) }
-      }),
-      downloads: this.agentDownloads(this.active.tab.profile)
+      downloads: this.downloads.state()
     }
-  }
-
-  // 短期保护只阻止容量回收，AI 操作锁还阻止用户输入和标签操作。
-  protect(ids: string[]): () => void {
-    const held = this.entries.filter(entry => ids.includes(entry.tab.id))
-    for (const entry of held) {
-      entry.holds++
-      entry.lastUsed = this.serial++
-    }
-    return () => { for (const entry of held.splice(0)) entry.holds-- }
   }
 
   async act(action: BrowserAction): Promise<void> {
     if (this.disposed) return
+    if (this.cleaning) throw new Error('正在清理网站数据，请稍后重试')
     const entry = this.active
     const wc = entry.view?.webContents
     const target = 'id' in action && action.id ? this.entries.find(e => e.tab.id === action.id) : entry
@@ -169,64 +145,47 @@ export class Browser {
     if (['navigate', 'back', 'forward', 'reload', 'stop', 'find', 'zoom'].includes(action.type)) {
       entry.lastUsed = this.serial++
     }
-    if ('id' in action && ['switch', 'close', 'reload', 'duplicate', 'mute', 'close-others', 'close-right', 'close-left', 'move'].includes(action.type)
-      && action.id && !this.tabsFor(entry.tab.profile).some(e => e.tab.id === action.id)) {
-      throw new Error('该标签不在当前账号空间')
-    }
     switch (action.type) {
-      case 'auto-close-ai':
-        if (typeof action.enabled !== 'boolean') throw new Error('无效的自动关闭设置')
-        this.autoCloseAI = action.enabled
-        this.save()
-        this.publish()
-        break
-      case 'switch-profile':
-        this.switchProfile(action.id)
-        break
-      case 'profile':
-      case 'create-profile':
-      case 'edit-profile':
-        this.updateProfile(action)
-        break
-      case 'clear-profile':
-      case 'delete-profile': {
+      case 'clear-site-data':
         if (action.confirmed !== true) throw new Error('请先确认操作')
-        this.requireProfile(action.id)
-        if (this.tabsFor(action.id).some(e => e.lockedBy)) throw new Error('请先停止此空间的 AI 任务')
-        const task = this.cleanProfile(action.id, action.type === 'delete-profile')
-        this.cleaning.set(action.id, task)
-        try { await task } finally {
-          this.cleaning.delete(action.id)
-          if (!this.disposed && this.active.tab.profile === action.id) this.activate(this.active)
+        if (this.runs.size || this.downloads.busy()) throw new Error('请先结束 AI 任务和下载')
+        this.cleaning = this.clearSiteData()
+        try { await this.cleaning } finally {
+          this.cleaning = undefined
+          if (!this.disposed) this.activate(this.active)
         }
         break
-      }
+      case 'group-tab':
+      case 'ungroup-tab':
+        if (!target || target.lockedBy) throw new Error('标签已关闭或正在使用')
+        this.groupTab(target, action.type === 'group-tab' ? action.groupId ?? '' : undefined)
+        break
+      case 'close-group':
+        if (!this.groups.has(action.groupId)) throw new Error('标签页组已关闭')
+        if (this.entries.some(e => e.tab.groupId === action.groupId && e.lockedBy)) {
+          throw new Error('请先结束组内的 AI 任务')
+        }
+        this.closeWhere(e => e.tab.groupId === action.groupId)
+        break
       case 'clear-history':
-        this.closed = action.profile ? this.closed.filter(saved => saved.tab.profile !== action.profile) : []
+        this.closed = []
         this.publish()
         break
       case 'download':
         this.downloads.act(action)
         break
       case 'clear-downloads':
-        this.downloads.forget(entry.tab.profile)
+        this.downloads.forget()
         this.publish()
         break
       case 'manage': {
         const { page } = action
         if (typeof page !== 'string' || !Object.hasOwn(pageTitles, page)) throw new Error('未知的内部页面')
-        this.showPage(entry.tab.profile, page)
-        break
-      }
-      case 'copy-to-profile': {
-        const source = this.tabsFor(entry.tab.profile).find(e => e.tab.id === action.tab)
-        if (!source) throw new Error('来源标签已关闭')
-        const release = this.protect([action.tab])
-        try { this.open(source.tab.url, action.profile) } finally { release() }
+        this.showPage(page)
         break
       }
       case 'open':
-        this.open(action.url ?? '', action.profile ?? entry.tab.profile, false, action.after)
+        this.open(action.url ?? '', false, action.after)
         break
       case 'navigate': {
         const url = pageUrl(action.url)
@@ -236,7 +195,7 @@ export class Browser {
       }
       case 'switch': {
         const target = this.entries.find(e => e.tab.id === action.id)
-        if (target && target.tab.profile === entry.tab.profile) {
+        if (target) {
           this.activate(target)
         }
         break
@@ -249,25 +208,25 @@ export class Browser {
       case 'restore-tab':
       case 'restore': {
         const index = action.type === 'restore-tab' ?
-          this.closed.findIndex(s => s.tab.id === action.id && s.tab.profile === entry.tab.profile) : this.closed.findLastIndex(s => s.tab.profile === entry.tab.profile)
+          this.closed.findIndex(s => s.tab.id === action.id) : this.closed.length - 1
         const saved = this.closed[index]
         if (saved) {
-          this.requireProfile(saved.tab.profile)
-          this.evictionCandidate(saved.tab.profile)
+          this.evictionCandidate()
           this.closed.splice(index, 1)
-          const anchor = this.tabsFor(saved.tab.profile)[saved.index]
-          this.insert(saved.tab, anchor ? this.entries.indexOf(anchor) : this.entries.length)
+          this.insert(saved.tab, saved.index)
         }
         break
       }
       case 'move': {
-        const tabs = this.tabsFor(entry.tab.profile)
-        const from = tabs.find(t => t.tab.id === action.id)
-        const to = tabs[action.index]
-        if (!from || !to || from === to) return
-        const index = this.entries.indexOf(to)
-        this.entries.splice(this.entries.indexOf(from), 1)
-        this.entries.splice(index, 0, from)
+        const to = this.entries[action.index]
+        if (!target || !to || target === to) return
+        // 组内可排序，跨组拖动时整体移动，避免把手动页夹进 AI 组。
+        const together = target.tab.groupId && target.tab.groupId !== to.tab.groupId
+        const moving = together ? this.entries.filter(e => e.tab.groupId === target.tab.groupId) : [target]
+        const right = this.entries.indexOf(target) < action.index
+        for (const item of moving) this.entries.splice(this.entries.indexOf(item), 1)
+        const index = this.entries.indexOf(to) + Number(right)
+        this.entries.splice(target.tab.groupId === to.tab.groupId ? index : this.boundary(index, right), 0, ...moving)
         this.publish()
         break
       }
@@ -288,7 +247,7 @@ export class Browser {
       case 'duplicate': {
         const target = this.entries.find(e => e.tab.id === action.id)
         if (!target) throw new Error('标签已关闭')
-        this.insert(newTab(target.tab.profile, target.tab.url), this.entries.indexOf(target) + 1)
+        this.insert(newTab(target.tab.url), this.entries.indexOf(target) + 1, false, undefined, target.partition)
         break
       }
       case 'mute':
@@ -297,20 +256,20 @@ export class Browser {
       case 'close-others': {
         const target = this.entries.find(e => e.tab.id === action.id)
         if (!target) throw new Error('标签已关闭')
-        this.closeWhere(item => item !== target, target.tab.profile)
+        this.closeWhere(item => item !== target)
         if (this.entries.includes(target)) this.activate(target)
         break
       }
       case 'close-right': {
         const index = this.entries.findIndex(e => e.tab.id === action.id)
         if (index < 0) throw new Error('标签已关闭')
-        this.closeWhere((_, i) => i > index, this.entries[index].tab.profile)
+        this.closeWhere((_, i) => i > index)
         break
       }
       case 'close-left': {
         const index = this.entries.findIndex(e => e.tab.id === action.id)
         if (index < 0) throw new Error('标签已关闭')
-        this.closeWhere((_, i) => i < index, this.entries[index].tab.profile)
+        this.closeWhere((_, i) => i < index)
         break
       }
       case 'stop':
@@ -343,7 +302,7 @@ export class Browser {
     const { tab } = this.active
     if (!tab.url || tab.error) throw new Error('请先打开网页')
     if (isSource(tab.url)) return
-    this.open(`view-source:${tab.url}`, tab.profile)
+    this.open(`view-source:${tab.url}`)
   }
 
   /** 右键「打印」：调系统打印对话框；取消打印不算错误。 */
@@ -383,6 +342,25 @@ export class Browser {
     return `data:image/jpeg;base64,${preview.toJPEG(this.active.lockedBy ? 82 : 90).toString('base64')}`
   }
 
+  async pickBlock(id: string | null): Promise<EditBlock | null> {
+    this.picker?.abort()
+    if (id === null) return null
+    const { wc, ready, visible, active, url, doc } = this.agentTarget(id)
+    if (!wc || !active || !visible || !ready || !isLocalProject(url)) {
+      throw new Error('请在加载完成的 localhost 或 127.0.0.1 页面选择区块')
+    }
+    const controller = this.picker = new AbortController()
+    try {
+      const block = await pickBlock(wc, url, controller.signal)
+      if (controller.signal.aborted) return null
+      this.win.webContents.focus()
+      if (!block || this.active.doc !== doc || this.active.tab.url !== url || wc.getURL() !== url) return null
+      return { ...block, tabId: id, documentId: doc, url }
+    } finally {
+      if (this.picker === controller) this.picker = undefined
+    }
+  }
+
   async taskPreview(id: string) {
     const entry = this.active
     const { doc, lockedBy } = entry
@@ -419,10 +397,10 @@ export class Browser {
    * 文档身份用 `doc` 表示——跨文档导航（含刷新、进程崩溃后重建）才换，
    * 页面内的路由变化不换，因为 ref 是绑在文档上的，不是绑在 URL 上的。
    */
-  agentTarget(id: string, profile: string) {
+  agentTarget(id: string) {
     const entry = this.entries.find(item => item.tab.id === id)
-    if (this.disposed || !entry || entry.tab.profile !== profile || this.cleaning.has(profile)) {
-      throw new Error('目标标签已关闭或账号空间已切换，请在目标页面重新发起任务')
+    if (this.disposed || !entry || this.cleaning) {
+      throw new Error('目标标签已关闭，请在目标页面重新发起任务')
     }
     const { tab, doc, view, consoleCounts } = entry
     const wc = view?.webContents
@@ -448,23 +426,24 @@ export class Browser {
   }
 
   // 任务视图始终离屏。选中锁定标签时，渲染层只能得到只读预览。
-  lockAgentTab(run: string, id: string, profile: string) {
-    const entry = this.entries.find(e => e.tab.id === id && e.tab.profile === profile)
-    if (!entry || this.disposed || this.cleaning.has(profile)) throw new Error('任务标签不可用')
+  lockAgentTab(run: string, id: string) {
+    const entry = this.entries.find(e => e.tab.id === id)
+    if (!entry || !this.runs.has(run) || this.disposed || this.cleaning) throw new Error('任务标签不可用')
     if (entry.lockedBy === run) return
     if (entry.lockedBy) throw new Error('标签正在被其他会话使用，请稍后重试')
+    if (entry.tab.groupId) this.deferredClose.delete(entry.tab.groupId)
     entry.lockedBy = run
     if (!entry.view && entry.tab.url && !entry.tab.error) this.load(entry, entry.tab.url)
     else {
       if (entry.view) this.prepareTaskView(entry.view)
-      this.publish(entry)
+      this.publish()
     }
   }
 
   // 只广播真实工具步骤的展示字段，参数、表单值和执行结果不进入标签状态。
   agentStep(runId: string, id: string, { id: stepId, title, status, started }: TimelineStep, effect?: AgentActivity['effect']) {
     const entry = this.entries.find(e => e.tab.id === id && e.lockedBy === runId)
-    if (!entry || this.pendingSpaces.has(entry.tab.profile)) return
+    if (!entry) return
     if (status === 'running') {
       for (const other of this.entries) {
         if (other.activity?.runId === runId) delete other.activity
@@ -473,14 +452,14 @@ export class Browser {
     } else if (entry.activity?.id === stepId) {
       entry.activity.status = status
     } else return
-    if (entry.tab.profile === this.active.tab.profile) this.send('state', this.state())
+    this.send('state', this.state())
   }
 
   agentHighlight(runId: string, id: string, doc: string, target: AgentTarget) {
     const entry = this.entries.find(e => e.tab.id === id && e.lockedBy === runId)
     if (!entry?.activity || entry.doc !== doc || entry.activity.status !== 'running') return
     entry.activity.target = target
-    if (entry.tab.profile === this.active.tab.profile) this.send('state', this.state())
+    this.send('state', this.state())
   }
 
   agentResize(id: string, width: number, height: number) {
@@ -490,120 +469,93 @@ export class Browser {
     return { requested: { width, height }, content: entry.view.getBounds() }
   }
 
-  // 每次执行都有独立的内存分区。需要用户接手时才把它交给空间选择器。
-  createTaskProfile(task: { id: string; title: string }) {
-    const id = 'private_' + randomUUID().replaceAll('-', '')
-    const name = `AI · ${task.title.slice(0, 26)} · ${id.slice(-6)}`
-    this.pendingSpaces.add(id)
-    this.profiles.push({ id, name, private: true, taskId: task.id, color: profileColors[2],
-      createdAt: Date.now(), lastUsedAt: 0 })
-    return id
-  }
-
-  // 只回收本轮创建且未被接手的标签。保留已有页、用户接管页和其他会话正在用的页。
-  async finishAgentRun(run: string, profile: string, original?: string) {
-    if (this.disposed) return
-    const temporary = this.pendingSpaces.has(profile)
-    const busy = this.downloads.busy(profile)
-    const owned = this.entries.filter(e => e.agent === run && e.tab.profile === profile)
-    const locked = this.entries.filter(e => e.lockedBy === run && e.tab.profile === profile)
-    if (!temporary && !owned.length && !locked.length) return
-    for (const entry of locked) {
-      delete entry.lockedBy
-      delete entry.activity
-      const wc = entry.view?.webContents
-      if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
+  // run 只持有本轮操作锁，标签页组则跨轮次绑定到同一会话。
+  beginAgentRun(run: string, sessionId: string, title: string, taskId?: string) {
+    if (this.disposed || this.cleaning) throw new Error('浏览器暂不可用')
+    const group = this.groups.get(sessionId) ?? {
+      id: sessionId, title: title.replace(/\s+/g, ' ').trim().slice(0, 32), ai: true, taskId
     }
-    for (const entry of owned) {
-      if (!this.autoCloseAI || entry.holds || busy) {
-        delete entry.agent
-      } else {
-        this.remove(this.entries.indexOf(entry), false)
-      }
-    }
-    if (temporary) {
-      const tabs = this.tabsFor(profile)
-      if (this.autoCloseAI && !tabs.length && !busy) {
-        this.profiles = this.profiles.filter(p => p.id !== profile)
-        this.pendingSpaces.delete(profile)
-        const session = this.sessions.get(profile)
-        this.sessions.delete(profile)
-        this.downloads.forget(profile)
-        if (session) {
-          session.detach()
-          await session.ses.closeAllConnections()
-          await session.ses.clearData()
-        }
-        return
-      }
-      this.pendingSpaces.delete(profile)
-    }
-    if (!this.entries.includes(this.active)) {
-      const previous = this.entries.find(e => e.tab.id === original && e.tab.profile === profile)
-      if (previous) this.activate(previous)
-      else this.switchProfile(profile)
-    } else this.publish()
+    if (!group.ai) throw new Error('会话标识冲突')
+    const retained = this.entries.find(e => e.tab.groupId === sessionId)
+    const partition = taskId ? 'task-' + run : retained?.partition ?? webPartition
+    this.runs.set(run, { group, partition })
   }
 
   keepAgentTab(run: string, id: string) {
-    const entry = this.entries.find(e => e.tab.id === id && e.agent === run)
-    if (entry) delete entry.agent
+    const task = this.runs.get(run)
+    if (!task || task.handoff) return
+    const members = this.entries.filter(e => e.tab.groupId === task.group.id && e.lockedBy === run)
+    task.handoff = members.find(e => e.tab.id === id)?.tab.id ?? members.at(-1)?.tab.id
   }
 
-  openAgentTab(url: string, profile: string, scheduled: boolean, run: string) {
-    if (!httpUrl(url) || this.disposed || this.tabsFor(profile).length >= this.limit) {
-      throw new Error('无法新开任务标签，请检查地址、账号空间和标签数量')
+  async finishAgentRun(run: string, original?: string) {
+    const task = this.runs.get(run)
+    this.runs.delete(run)
+    if (!task || this.disposed) return
+    const { group, handoff } = task
+    const members = this.entries.filter(e => e.tab.groupId === group.id)
+    const touched = members.some(e => e.lockedBy === run)
+    // 未继续操作上次交接的页面时，不因无关的追问而关闭它。
+    const pending = members.find(e => e.tab.id === group.handoffTabId && e.lockedBy !== run)
+    for (const entry of this.entries) {
+      if (entry.lockedBy !== run) continue
+      delete entry.lockedBy
+      delete entry.activity
+      delete entry.agent
+      const wc = entry.view?.webContents
+      if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
     }
-    if (!this.profiles.some(item => item.id === profile) || this.cleaning.has(profile)) {
-      throw new Error('账号空间已切换，请在当前页面重新发起任务')
+    if (touched) {
+      group.handoffTabId = handoff ?? pending?.tab.id
+      if (!group.handoffTabId && !members.some(e => e.lockedBy)) {
+        if (members.some(e => this.isDownloading(e))) this.deferredClose.add(group.id)
+        else {
+          this.closeWhere(e => e.tab.groupId === group.id, false, original)
+          return
+        }
+      }
     }
-    const tab = newTab(profile, url)
-    if (scheduled) tab.scheduled = true
+    if (this.active.tab.scheduled && !this.active.lockedBy) this.activate(this.active)
+    else this.publish()
+  }
+
+  openAgentTab(url: string, run: string) {
+    const target = httpUrl(url)
+    if (!target) throw new Error('无效的网页地址')
+    const tab = newTab(target)
     this.insert(tab, this.entries.length, true, run)
     return tab.id
   }
 
-  /** Only tabs of the Agent's own profile space are visible to it. */
-  agentTabs(profile: string) {
-    return this.entries
-      .filter(entry => entry.tab.profile === profile)
-      .map(entry => ({ id: entry.tab.id, title: entry.tab.title, url: entry.tab.url }))
+  agentTabs(run: string) {
+    const partition = this.runs.get(run)?.partition
+    return this.entries.filter(e => e.partition === partition)
+      .map(e => ({ id: e.tab.id, title: e.tab.title, url: e.tab.url }))
   }
 
-  /**
-   * 应用内页面（书签、历史、下载记录、设置）只在应用界面里渲染，地址是
-   * chengzi://downloads 这类形式，不是网页，Agent 想「打开下载页」时必须走这里。
-   */
-  agentOpenPage(profile: string, page: ManagementPage, run: string) {
-    if (this.disposed || this.cleaning.has(profile)) {
-      throw new Error('账号空间已切换，请在当前页面重新发起任务')
-    }
-    if (!this.profiles.some(item => item.id === profile)) {
-      throw new Error('账号空间不存在，请在当前页面重新发起任务')
-    }
-    return this.showPage(profile, page, run)
+  agentOpenPage(page: ManagementPage, run: string) {
+    return this.showPage(page, run)
   }
 
-  /** 下载记录页是 chengzi://downloads，不是网页，Agent 直接读数据即可。 */
-  agentDownloads(profile: string) {
-    return this.downloads.state().filter(item => item.profile === profile)
+  agentDownloads(run: string) {
+    const task = this.runs.get(run)
+    return task ? this.downloads.state(this.sessionFor(task.partition)) : []
   }
 
-  /** 该账号空间的 Electron 会话，主进程侧下载要用它复用 Cookie。 */
-  agentSession(profile: string) {
-    this.requireProfile(profile)
-    return this.sessionFor(profile)
+  agentSession(id: string) {
+    const entry = this.entries.find(e => e.tab.id === id)
+    if (!entry) throw new Error('任务标签已关闭')
+    return this.sessionFor(entry.partition)
   }
 
-  private showPage(profile: string, page: ManagementPage, run?: string) {
-    const existing = this.entries.find(e => e.tab.profile === profile && e.tab.page === page)
+  private showPage(page: ManagementPage, run?: string) {
+    const existing = this.entries.find(e => e.tab.page === page && !e.lockedBy)
     if (existing) {
-      if (run) this.lockAgentTab(run, existing.tab.id, profile)
+      if (run) this.lockAgentTab(run, existing.tab.id)
       else this.activate(existing)
       return existing.tab.id
     }
-    const tab = { ...newTab(profile), page, title: pageTitles[page] }
-    if (run && this.tabsFor(profile).length >= this.limit) throw new Error('标签已达上限')
+    const tab = { ...newTab(), page, title: pageTitles[page] }
     this.insert(tab, this.entries.length, !!run, run)
     return tab.id
   }
@@ -611,8 +563,10 @@ export class Browser {
   agentCloseTab(id: string, run: string) {
     const index = this.entries.findIndex(item => item.tab.id === id)
     if (index < 0) throw new Error('标签已关闭')
-    if (this.entries[index].lockedBy !== run || this.entries[index].agent !== run) throw new Error('只能关闭本次任务创建的临时标签')
-    this.close(index)
+    if (this.runs.get(run)?.handoff === id || this.entries[index].lockedBy !== run || this.entries[index].agent !== run) {
+      throw new Error('只能关闭本次任务创建且无需接手的临时标签')
+    }
+    this.closeWhere(e => e.tab.id === id, false)
   }
 
   agentNavigate(id: string, action: 'url' | 'back' | 'forward' | 'reload', url?: string) {
@@ -695,10 +649,10 @@ export class Browser {
     return page
   }
 
-  /** 把标签的静音状态对齐到所在空间的站点静音表；切到别的站点会恢复有声。 */
+  /** 把标签的静音状态对齐到站点静音表；切到别的站点会恢复有声。 */
   private applyMute(entry: Entry): void {
     const key = site(entry.tab.url)
-    const muted = !!key && this.muted.get(entry.tab.profile)?.has(key) === true
+    const muted = !!key && this.muted.has(key)
     entry.tab.muted = muted
     if (entry.view && !entry.view.webContents.isDestroyed()) entry.view.webContents.setAudioMuted(!!entry.tab.scheduled || muted)
   }
@@ -708,122 +662,92 @@ export class Browser {
     if (!target) throw new Error('标签已关闭')
     const key = site(target.tab.url)
     if (!key) throw new Error('请先打开网页')
-    const set = this.muted.get(target.tab.profile) ?? new Set<string>()
-    if (muted) set.add(key)
-    else set.delete(key)
-    if (set.size) this.muted.set(target.tab.profile, set)
-    else this.muted.delete(target.tab.profile)
+    if (muted) this.muted.add(key)
+    else this.muted.delete(key)
     for (const entry of this.entries) {
-      if (entry.tab.profile === target.tab.profile && site(entry.tab.url) === key) this.applyMute(entry)
+      if (site(entry.tab.url) === key) this.applyMute(entry)
     }
     this.publish()
   }
 
-  private closeWhere(match: (entry: Entry, index: number) => boolean, profile: string): void {
-    const doomed = new Set(this.entries.filter((entry, index) => entry.tab.profile === profile && !entry.lockedBy && match(entry, index)))
-    if (!doomed.size) return
+  private isDownloading(entry: Entry) {
+    const wc = entry.view?.webContents
+    return !!wc && !wc.isDestroyed() && this.downloads.downloading(wc.id)
+  }
+
+  private closeWhere(match: (entry: Entry, index: number) => boolean, remember = true, original?: string): void {
+    const doomed = this.entries.filter((e, i) => !e.lockedBy && match(e, i))
+    if (!doomed.length) return
     const activeIndex = this.entries.indexOf(this.active)
-    const activeGone = doomed.has(this.active)
-    for (let index = this.entries.length - 1; index >= 0; index--) {
-      if (doomed.has(this.entries[index])) this.remove(index)
-    }
-    if (activeGone) this.selectNeighbor(profile, activeIndex)
+    for (const entry of doomed.reverse()) this.remove(this.entries.indexOf(entry), remember)
+    if (!this.entries.includes(this.active)) this.selectNeighbor(activeIndex, original)
     else this.publish()
   }
 
-  private selectNeighbor(profile: string, index: number) {
-    const next = this.entries.slice(index).find(e => e.tab.profile === profile) ??
-      this.entries.findLast(e => e.tab.profile === profile)
+  private selectNeighbor(index: number, original?: string) {
+    const next = this.entries.find(e => e.tab.id === original) ?? this.entries[index] ?? this.entries.at(-1)
     if (next) this.activate(next)
-    else this.open('', profile)
+    else this.open('')
   }
 
-  private switchProfile(id: string) {
-    this.requireProfile(id)
-    if (this.pendingSpaces.has(id)) throw new Error('定时任务正在运行')
-    const tabs = this.tabsFor(id)
-    const selected = tabs.find(e => e.tab.selected) ?? tabs.at(-1)
-    if (selected) {
-      this.activate(selected)
-    } else this.open('', id)
+  // 普通新标签、复制、恢复和拖动都不能打断一个连续的标签页组。
+  private boundary(index: number, right = true) {
+    const group = this.entries[index]?.tab.groupId
+    if (!group || this.entries[index - 1]?.tab.groupId !== group) return index
+    return right ? this.entries.findLastIndex(e => e.tab.groupId === group) + 1
+      : this.entries.findIndex(e => e.tab.groupId === group)
   }
 
-  private requireProfile(id: string) {
-    const profile = this.profiles.find(p => p.id === id)
-    if (!profile) throw new Error('账号空间不存在')
-    if (this.cleaning.has(id)) throw new Error('正在清理账号空间，请稍后重试')
-    return profile
-  }
-
-  private updateProfile(action: Extract<BrowserAction, { type: 'profile' | 'create-profile' | 'edit-profile' }>) {
-    const current = action.type === 'edit-profile' ? this.requireProfile(action.id) : undefined
-    const name = typeof action.name === 'string' ? action.name.trim() : ''
-    const color = action.type === 'profile' ? profileColors[this.profiles.length % profileColors.length] : action.color
-    if (!name || name.length > 40) throw new Error('空间名称应为 1 到 40 个字符')
-    if (!validColor(color)) throw new Error('空间颜色无效')
-    if (this.profiles.some(p => p !== current && p.name === name)) throw new Error('空间名称已存在')
-    const ephemeral = action.type === 'create-profile' && action.private === true
-    const now = Date.now()
-    const profile = current ? { ...current, name, color } : {
-      id: `${ephemeral ? 'private' : 'p'}_${randomUUID().replaceAll('-', '')}`,
-      private: ephemeral, name, color, createdAt: now, lastUsedAt: now
+  private groupTab(entry: Entry, id?: string) {
+    if (entry.tab.groupId === id) return
+    let group = id ? this.groups.get(id) : undefined
+    if (id && (!group || group.ai)) throw new Error('请选择手动创建的标签页组')
+    if (id === '') {
+      group = { id: randomUUID(), title: entry.tab.title.slice(0, 32) }
+      this.groups.set(group.id, group)
     }
-    const next = current ? this.profiles.map(p => p === current ? profile : p) : [...this.profiles, profile]
-    if (!profile.private) saveProfiles(this.file, next, this.pendingDeletes)
-    this.profiles = next
-    if (current) this.publish()
-    else this.open('', profile.id)
+    const index = this.entries.indexOf(entry)
+    this.entries.splice(index, 1)
+    entry.tab.groupId = group?.id
+    const last = id ? this.entries.findLastIndex(e => e.tab.groupId === id) : -1
+    this.entries.splice(last < 0 ? this.boundary(index) : last + 1, 0, entry)
+    this.publish()
   }
 
   private sessionFor(id: string): Session {
     const existing = this.sessions.get(id)
     if (existing) return existing.ses
     const ses = partition(id)
-    const detach = this.downloads.attach(ses, id, () => !this.disposed && !this.cleaning.has(id))
+    const detach = this.downloads.attach(ses, () => !this.disposed && !this.cleaning)
     this.sessions.set(id, { ses, detach })
     return ses
   }
 
-  private async cleanProfile(id: string, deleting: boolean) {
-    if (deleting && id === defaultProfile) throw new Error('默认空间不可删除')
-    const entries = this.entries.filter(e => e.tab.profile === id)
-    if (deleting && (entries.length > 1 || entries[0]?.tab.url || entries[0]?.tab.page)) {
-      throw new Error('请先关闭该空间的标签')
+  private releaseIdleSessions() {
+    for (const [name, { ses, detach }] of this.sessions) {
+      if (name === webPartition || this.entries.some(e => e.partition === name) || this.downloads.busy(ses)) continue
+      if ([...this.runs.values()].some(r => r.partition === name)) continue
+      this.sessions.delete(name)
+      detach()
+      void ses.closeAllConnections().then(() => ses.clearData()).catch(() => console.warn('未能清理定时任务网站数据'))
     }
-    if (this.downloads.busy(id)) throw new Error('请先完成或取消该空间的下载')
-    if (deleting && entries.length) {
-      if (entries[0] === this.active) this.switchProfile(defaultProfile)
-      this.remove(this.entries.indexOf(entries[0]))
-    }
-    const ses = this.sessionFor(id)
-    // Tear down documents first: a live tab can otherwise write storage back on unload.
-    for (const entry of entries) {
+  }
+
+  private async clearSiteData() {
+    this.sessionFor(webPartition)
+    for (const entry of this.entries) {
       this.destroy(entry)
       Object.assign(entry.tab, { back: false, forward: false, loading: false, error: undefined })
     }
-    if (entries.length) this.publish()
-    if (!isPrivate(id)) this.accounts.clear(id)
-    await ses.closeAllConnections()
-    await ses.clearStorageData()
-    await ses.clearCache()
-    await ses.clearAuthCache()
-    await ses.clearData()
-    if (!deleting) return
-
-    const next = this.profiles.filter(p => p.id !== id)
-    if (!isPrivate(id)) {
-      saveProfiles(this.file, next, [...this.pendingDeletes, id])
-      this.pendingDeletes.push(id)
-    }
-    this.profiles = next
-    this.closed = this.closed.filter(saved => saved.tab.profile !== id)
-    this.downloads.forget(id)
-    this.muted.delete(id)
-    this.sessions.get(id)?.detach()
-    this.sessions.delete(id)
-    this.save()
     this.publish()
-    if (!isPrivate(id)) removePartition(this.file, id)
+    this.accounts.clear()
+    for (const { ses } of this.sessions.values()) {
+      await ses.closeAllConnections()
+      await ses.clearStorageData()
+      await ses.clearCache()
+      await ses.clearAuthCache()
+      await ses.clearData()
+    }
   }
 
   dispose(): Promise<void> {
@@ -835,11 +759,11 @@ export class Browser {
     clearTimeout(this.timer)
     this.downloads.dispose()
     for (const entry of this.entries) this.destroy(entry)
-    await Promise.allSettled(this.cleaning.values())
+    await this.cleaning?.catch(() => {})
     this.save()
     const results = await Promise.allSettled([...this.sessions].map(async ([id, { ses, detach }]) => {
       detach()
-      if (isPrivate(id)) {
+      if (id !== webPartition) {
         await ses.clearData()
         return
       }
@@ -848,8 +772,8 @@ export class Browser {
     }))
     this.sessions.clear()
     const clean = results.every(r => r.status === 'fulfilled')
-    if (!clean) console.warn('部分账号空间未能完成退出清理')
-    saveProfiles(this.file, this.profiles, this.pendingDeletes, clean)
+    if (!clean) console.warn('未能完成网站数据清理')
+    this.save(clean)
   }
 
   private send(channel: 'state' | 'visit' | 'found', value: BrowserState | Site | { index: number; count: number }): void {
@@ -858,8 +782,16 @@ export class Browser {
     }
   }
 
-  private publish(changed?: Entry): void {
-    if (this.disposed || (changed && this.pendingSpaces.has(changed.tab.profile))) return
+  private publish(): void {
+    if (this.disposed) return
+    for (const [id, group] of this.groups) {
+      const members = this.entries.filter(e => e.tab.groupId === id)
+      if (group.handoffTabId && !members.some(e => e.tab.id === group.handoffTabId)) delete group.handoffTabId
+      if (members.length) continue
+      this.groups.delete(id)
+      this.deferredClose.delete(id)
+    }
+    this.releaseIdleSessions()
     this.layout()
     this.send('state', this.state())
     if (!this.timer) {
@@ -878,6 +810,7 @@ export class Browser {
     if (this.attached && this.attached !== next) this.detach(this.attached)
     if (!next || !this.area) return
     if (this.active.lockedBy) {
+      this.picker?.abort()
       // 分离的视图没有合成帧。让 Chromium 在窗口左侧之外渲染，保持任务原有视口。
       const { width, height } = next.getBounds()
       next.setBounds({ x: -width - 1, y: 0, width, height })
@@ -891,6 +824,7 @@ export class Browser {
   }
 
   private detach(view: WebContentsView): void {
+    this.picker?.abort()
     this.attached = undefined
     if (!this.win.isDestroyed()) {
       const focused = !view.webContents.isDestroyed() && view.webContents.isFocused()
@@ -917,68 +851,78 @@ export class Browser {
       this.send('found', { index: 0, count: 0 })
     }
     // 保留的后台页面在用户真正打开前仍保持静音，也不接收主窗口快捷键。
-    if (entry.tab.scheduled) {
+    if (entry.tab.scheduled && !entry.lockedBy) {
       delete entry.tab.scheduled
       if (entry.view) this.bindShortcuts(entry.view.webContents)
       this.applyMute(entry)
     }
-    for (const other of this.tabsFor(entry.tab.profile)) delete other.tab.selected
-    entry.tab.selected = true
     this.active = entry
     entry.lastUsed = this.serial++
-    const profile = this.profiles.find(p => p.id === entry.tab.profile)!
-    profile.lastUsedAt = Date.now()
-    if (!entry.view && entry.tab.url && !entry.tab.error && !this.cleaning.has(profile.id)) this.load(entry, entry.tab.url)
+    if (!entry.view && entry.tab.url && !entry.tab.error && !this.cleaning) this.load(entry, entry.tab.url)
     else this.publish()
   }
 
-  private open(raw: string, profile: string, background = false, after?: string): void {
-    this.requireProfile(profile)
+  private open(raw: string, background = false, after?: string, partition = webPartition): void {
     const url = raw === '' ? '' : pageUrl(raw)
     if (url === undefined) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
-    const existing = url && this.entries.find(e => e.tab.url === url && e.tab.profile === profile && !e.lockedBy)
+    const existing = url && this.entries.find(e => e.tab.url === url && e.partition === partition && !e.lockedBy)
     if (existing) {
       if (!background) this.activate(existing)
       return
     }
     // 「在右侧新增标签页」把新标签插到指定标签之后；否则追加到末尾。
-    const at = after ? this.entries.findIndex(e => e.tab.profile === profile && e.tab.id === after) : -1
-    this.insert(newTab(profile, url), at >= 0 ? at + 1 : this.entries.length, background)
+    const at = after ? this.entries.findIndex(e => e.tab.id === after) : -1
+    this.insert(newTab(url), at >= 0 ? at + 1 : this.entries.length, background, undefined, partition)
   }
 
-  private evictionCandidate(profile: string): Entry | undefined {
-    const tabs = this.tabsFor(profile)
+  private evictionCandidate(): Entry | undefined {
+    const tabs = this.entries
     if (tabs.length < this.limit) return
-    const candidates = tabs.filter(e => !e.holds && !e.lockedBy)
+    const candidates = tabs.filter(e => !e.lockedBy && !this.isDownloading(e))
     if (!candidates.length) throw new Error(`标签已达上限（${this.limit}）且都在使用，请等待任务结束或手动关闭标签`)
     return candidates.reduce((a, b) => a.lastUsed < b.lastUsed ? a : b)
   }
 
-  private entry(tab: Tab): Entry {
-    return { tab, lastUsed: this.serial++, doc: randomUUID(), holds: 0 }
+  private entry(tab: Tab, partition = webPartition): Entry {
+    return { tab, lastUsed: this.serial++, doc: randomUUID(), partition }
   }
 
-  private insert(tab: Tab, index: number, background = false, run?: string): void {
-    const oldest = this.evictionCandidate(tab.profile)
-    if (oldest) this.remove(this.entries.indexOf(oldest))
-    const entry = this.entry(tab)
+  private insert(tab: Tab, index: number, background = false, run?: string, partition = webPartition): void {
+    if (run) {
+      const task = this.runs.get(run)
+      if (!task || this.disposed || this.cleaning) throw new Error('任务已结束')
+      if (this.entries.length >= this.limit) throw new Error('标签已达上限，请先关闭部分标签')
+      partition = task.partition
+      if (partition !== webPartition) tab.scheduled = true
+      tab.groupId = task.group.id
+      this.groups.set(task.group.id, task.group)
+      this.deferredClose.delete(task.group.id)
+      const last = this.entries.findLastIndex(e => e.tab.groupId === tab.groupId)
+      if (last >= 0) index = last + 1
+    } else {
+      const oldest = this.evictionCandidate()
+      if (oldest) {
+        const at = this.entries.indexOf(oldest)
+        this.remove(at)
+        if (at < index) index--
+      }
+      index = this.boundary(index)
+    }
+    const entry = this.entry(tab, partition)
     entry.agent = run
     entry.lockedBy = run
     this.entries.splice(index, 0, entry)
     if (!background) this.activate(entry)
     else if (tab.url) this.load(entry, tab.url)
-    else this.publish(entry)
+    else this.publish()
   }
 
   private remove(index: number, remember = true): Entry {
     const [entry] = this.entries.splice(index, 1)
-    const { profile, url, title, favicon, page } = entry.tab
-    if (remember && !entry.tab.scheduled && !isPrivate(profile)) {
-      const position = this.entries.slice(0, index).filter(e => e.tab.profile === profile).length
-      this.closed.push({ index: position, tab: { ...newTab(profile, url), title, favicon, page } })
-      if (this.closed.filter(s => s.tab.profile === profile).length > 25) {
-        this.closed.splice(this.closed.findIndex(s => s.tab.profile === profile), 1)
-      }
+    const { url, title, favicon, page } = entry.tab
+    if (remember && entry.partition === webPartition) {
+      this.closed.push({ index, tab: { ...newTab(url), title, favicon, page } })
+      if (this.closed.length > 25) this.closed.shift()
     }
     this.destroy(entry)
     return entry
@@ -986,13 +930,12 @@ export class Browser {
 
   private close(index: number): void {
     const entry = this.remove(index)
-    if (this.active === entry) this.selectNeighbor(entry.tab.profile, index)
+    if (this.active === entry) this.selectNeighbor(index)
     else this.publish()
   }
 
   private load(entry: Entry, url: string): void {
     const { tab } = entry
-    this.requireProfile(tab.profile)
     if (entry.view?.webContents.isCrashed()) this.destroy(entry)
     if (!entry.view) entry.view = this.createView(entry)
     const wc = entry.view.webContents
@@ -1009,7 +952,7 @@ export class Browser {
     this.applyMute(entry)
     // 主动 load 一定是新文档（即使 URL 相同，例如刷新）
     entry.doc = randomUUID()
-    this.publish(entry)
+    this.publish()
     void wc.loadURL(url).catch(error => {
       // did-fail-load normally provides a better error. Superseded loads and
       // downloads reject with ERR_ABORTED and must not replace the new page.
@@ -1024,13 +967,13 @@ export class Browser {
     entry.pending = false
     entry.tab.error = message
     entry.tab.loading = false
-    this.publish(entry)
+    this.publish()
   }
 
   private createView(entry: Entry): WebContentsView {
     const { tab } = entry
-    const ses = this.sessionFor(tab.profile)
-    const accounts = !isPrivate(tab.profile) && !tab.scheduled
+    const ses = this.sessionFor(entry.partition)
+    const accounts = entry.partition === webPartition && !tab.scheduled
     const view = new WebContentsView({
       webPreferences: {
         preload: accounts ? join(__dirname, '../preload/accounts.cjs') : undefined,
@@ -1044,9 +987,9 @@ export class Browser {
     const wc = view.webContents
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
-    if (accounts) this.accounts.bind(view, tab.profile, () =>
+    if (accounts) this.accounts.bind(view, () =>
       live() && entry === this.active && this.visible === view && !entry.pending && !tab.error &&
-      !this.cleaning.has(tab.profile) ? entry.doc : undefined)
+      !this.cleaning ? entry.doc : undefined)
     entry.consoleCounts = { warnings: 0, errors: 0 }
     wc.on('console-message', details => {
       if (!live() || !entry.consoleCounts || details.frame !== wc.mainFrame) return
@@ -1075,16 +1018,10 @@ export class Browser {
       if (httpUrl(url)) {
         setImmediate(() => {
           if (!live() || run !== entry.lockedBy) return
-          // 定时网页的新窗口链接留在任务标签内，不切换用户的前台页面。
-          if (tab.scheduled) {
-            this.load(entry, url)
-            return
-          }
-          // A site opening popups must never evict the user's tabs.
-          if (this.tabsFor(tab.profile).length < this.limit) {
-            if (run) this.openAgentTab(url, tab.profile, false, run)
-            else this.open(url, tab.profile, disposition === 'background-tab' || tab.profile !== this.active.tab.profile)
-          }
+          // 页面弹窗沿用操作来源，后台任务不会抢焦点或淘汰用户标签。
+          if (this.entries.length >= this.limit) return
+          if (run) this.openAgentTab(url, run)
+          else this.open(url, disposition === 'background-tab', undefined, entry.partition)
         })
       }
       return { action: 'deny' }
@@ -1094,14 +1031,15 @@ export class Browser {
       tab.forward = wc.navigationHistory.canGoForward()
     }
     const visit = () => {
-      if (!isPrivate(tab.profile) && !tab.error && tab.url && !isSource(tab.url) && tab.url === wc.getURL()) {
+      if (entry.partition === webPartition && !tab.error && tab.url && !isSource(tab.url) && tab.url === wc.getURL()) {
         this.send('visit', {
-          title: tab.title, url: tab.url, time: Date.now(), profile: tab.profile, favicon: tab.favicon
+          title: tab.title, url: tab.url, time: Date.now(), favicon: tab.favicon
         })
       }
     }
     const commit = (raw: string, sameDocument: boolean) => {
       if (!live()) return
+      if (entry === this.active) this.picker?.abort()
       // 源代码页的 did-navigate 回报的是内层 http 地址，真实地址以 getURL 为准
       const url = pageUrl(wc.getURL()) ?? httpUrl(raw)
       // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
@@ -1122,11 +1060,12 @@ export class Browser {
         this.applyMute(entry)
       }
       history()
-      this.publish(entry)
+      this.publish()
       if (sameDocument) visit()
     }
     wc.on('did-start-navigation', event => {
       if (!live() || !event.isMainFrame) return
+      if (entry === this.active) this.picker?.abort()
       if (event.isSameDocument || !pageUrl(event.url)) return
       // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
       entry.doc = randomUUID()
@@ -1135,7 +1074,7 @@ export class Browser {
       tab.loading = true
       if (tab.error) entry.pending = true
       tab.error = undefined
-      this.publish(entry)
+      this.publish()
     })
     wc.on('did-navigate', (_event, url) => commit(url, false))
     wc.on('did-navigate-in-page', (_event, url, main) => {
@@ -1160,7 +1099,7 @@ export class Browser {
         } else tab.error = '网页未加载，请重试'
       }
       history()
-      this.publish(entry)
+      this.publish()
     })
     wc.on('did-fail-load', (_event, code, description, raw, main) => {
       if (!live() || !main || code === -3) return
@@ -1173,13 +1112,13 @@ export class Browser {
     wc.on('page-title-updated', (_event, title) => {
       if (!live() || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
       tab.title = title.trim().slice(0, 512) || urlTitle(tab.url)
-      this.publish(entry)
+      this.publish()
     })
     wc.on('page-favicon-updated', (_event, urls) => {
       // The shell's <img> uses a persistent session, never request private favicons there.
-      if (!live() || isPrivate(tab.profile) || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
+      if (!live() || entry.partition !== webPartition || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
       tab.favicon = urls.map(httpUrl).find(Boolean)
-      this.publish(entry)
+      this.publish()
       // 图标常在 did-finish-load 之后才到，补发一次访问记录把 favicon 写进历史。
       if (tab.favicon) visit()
     })
@@ -1202,7 +1141,7 @@ export class Browser {
       const items: MenuItemConstructorOptions[] = []
       const link = httpUrl(params.linkURL)
       if (link) items.push({ label: '在新标签页中打开链接', click: () => {
-        if (live()) void this.act({ type: 'open', url: link, profile: tab.profile }).catch(error =>
+        if (live()) void this.act({ type: 'open', url: link }).catch(error =>
           dialog.showMessageBox(this.win, { message: error.message }))
       } })
       if (params.isEditable) items.push({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut })

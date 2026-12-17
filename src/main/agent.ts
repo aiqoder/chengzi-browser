@@ -176,32 +176,32 @@ function scheduleTool(schedule: NonNullable<AgentOptions['schedule']>): AgentToo
 
 const browserArgs = obj({ action: str(), target: opt(str()), value: opt(str()) })
 const readArgs = obj({
-  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  file_path: str({ minLength: 1, maxLength: 4096, description: '相对工作目录的路径或本地绝对路径' }),
   offset: opt(int({ minimum: 1, description: '起始行号，从 1 开始' })),
   limit: opt(int({ minimum: 1, description: '返回行数，最多 2000' }))
 })
 const findArgs = obj({
   pattern: str({ minLength: 1, maxLength: 160, description: '文件名通配符，如 *.md 或 **/*.ts' }),
-  path: opt(str({ maxLength: 4096, description: '起始目录，默认工作目录' })),
+  path: opt(str({ maxLength: 4096, description: '起始目录，可用绝对路径，默认工作目录' })),
   limit: opt(int({ minimum: 1, description: '最多 100 条' }))
 })
 const grepArgs = obj({
   pattern: str({ minLength: 1, maxLength: 512, description: '要搜索的文本' }),
-  path: opt(str({ maxLength: 4096, description: '起始目录，默认工作目录' })),
+  path: opt(str({ maxLength: 4096, description: '起始目录，可用绝对路径，默认工作目录' })),
   glob: opt(str({ maxLength: 160, description: '文件名通配符，如 *.md' })),
   limit: opt(int({ minimum: 1, description: '最多 100 条' }))
 })
 const writeArgs = obj({
-  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  file_path: str({ minLength: 1, maxLength: 4096, description: '相对工作目录的路径或本地绝对路径' }),
   content: str({ description: '写入的全文' })
 })
 const editArgs = obj({
-  file_path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  file_path: str({ minLength: 1, maxLength: 4096, description: '相对工作目录的路径或本地绝对路径' }),
   oldText: str({ minLength: 1, description: '文件中恰好出现一次的原文' }),
   newText: str({ description: '替换后的文本' })
 })
 const rmArgs = obj({
-  path: str({ minLength: 1, maxLength: 4096, description: '工作目录内的相对路径' }),
+  path: str({ minLength: 1, maxLength: 4096, description: '相对工作目录的路径或本地绝对路径' }),
   timeoutMs: opt(int({ minimum: 1, maximum: 600_000, description: '超时毫秒，默认 45 秒，上限 600000' }))
 })
 const bashArgs = obj({
@@ -213,7 +213,7 @@ const backgroundArgs = obj({
   action: oneOf(['list', 'output', 'stop']),
   id: opt(str({ minLength: 1, maxLength: 64, description: 'output 和 stop 使用本对话中的后台任务 id' }))
 })
-const rmHelp = `删除工作目录内的一个路径。文件可以直接删。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
+const rmHelp = `删除指定的本地路径。文件可以直接删。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
 const bashHelp = `在工作目录执行 ${shellName} 命令。常驻服务用 run_in_background=true，通过 background 查看和停止，每个对话最多同时运行 4 个。删除文件或目录不要用本工具，也不要写 rm、rmdir、unlink、find -delete、find -exec rm 或 git clean；那些情况改用 rm 工具。前台 timeoutMs 默认 45 秒，上限 600000。`
 const ffmpegArgs = obj({
   command: oneOf([...mediaCommands], { description: 'probe、convert、clip、audio、gif、frame、frames、compose、concat、merge、image、run' }),
@@ -229,7 +229,7 @@ const ffmpegArgs = obj({
 const ffmpegHelp = `用内置 ffmpeg/ffprobe 处理本地音视频和图片，不联网。与 browser 的 media（识别网页音视频）不是一回事。
 probe 填 input。convert、clip、audio、gif、frame、image 填 input 与 output。frames 的 output 是目录。compose 用 input（帧目录）或 pattern（含 % 的文件名模板）。concat 填 output 与 inputs。merge 填 input（视频）、audio、output。run 的 args 是 ffmpeg 参数数组，不含 ffmpeg 本身。
 options 可含 start、duration、size、fps、quality、bitrate 等。大文件用 timeoutMs，上限 600000。
-输入只认本地文件，不能传网址或 .m3u8/.mpd。路径限工作目录与下载、截图、录屏、媒体目录；相对路径按工作目录找。`
+输入只认本地文件，不能传网址或 .m3u8/.mpd。可用本地绝对路径，相对路径优先按工作目录找。`
 
 function browserTool(browser: BrowserAgent, host: Host, fallback: AbortSignal, parent?: string): AgentTool<typeof browserArgs> {
   return {
@@ -343,12 +343,12 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     }
   }
   const files = [
-    hostTool('read', '读取文件', '读取工作目录内的文本。file_path 用相对路径。offset 为起始行号（从 1 开始），limit 为行数（最多 2000）。', readArgs),
-    hostTool('find', '查找文件', '按文件名通配符查找。pattern 如 *.md 或 **/*.ts。path 为起始目录，默认工作目录。limit 最多 100。', findArgs),
+    hostTool('read', '读取文件', '读取本地文本。file_path 可用相对路径或绝对路径。offset 为起始行号（从 1 开始），limit 为行数（最多 2000）。', readArgs),
+    hostTool('find', '查找文件', '按文件名通配符查找。pattern 如 *.md 或 **/*.ts。path 为起始目录，可用绝对路径，默认工作目录。limit 最多 100。', findArgs),
     hostTool('grep', '搜索内容', '在文本中搜索子串。pattern 为关键词。path 默认工作目录。glob 如 *.md。limit 最多 100。', grepArgs),
     ...(!parent ? [
-      hostTool('write', '写入文件', '写入或覆盖工作目录内的文本文件。file_path 用相对路径。', writeArgs),
-      hostTool('edit', '编辑文件', '把文件中恰好出现一次的 oldText 替换为 newText。file_path 用相对路径。', editArgs),
+      hostTool('write', '写入文件', '写入或覆盖本地文本文件。file_path 可用相对路径或绝对路径。', writeArgs),
+      hostTool('edit', '编辑文件', '把文件中恰好出现一次的 oldText 替换为 newText。file_path 可用相对路径或绝对路径。', editArgs),
       hostTool('rm', '删除', rmHelp, rmArgs),
       hostTool('bash', '执行命令', bashHelp, bashArgs),
       hostTool('background', '后台任务', 'list 列出本对话的后台任务。output 按 id 读取状态和最近输出。stop 按 id 停止进程树。', backgroundArgs),
@@ -438,6 +438,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
       // Retry only an explicit rejection of tool declarations, before any output or action.
       if (withTools && !sentText && !rounds && (status === 400 || status === 422) &&
           /(?:tools?.{0,60}(?:unsupported|not supported|not allowed)|(?:unsupported|not support|unknown).{0,60}tools?)/i.test(agent.state.errorMessage ?? '')) {
+        if (!parent && request.editBlock) throw new AgentLimitError('当前模型不支持工具调用，请切换模型后重新选择区块')
         return executeAgent(options, provider, parent, [])
       }
       if (status >= 400) throw new AgentLimitError(`模型请求失败（HTTP ${status}）· ${options.config.endpoint}`)

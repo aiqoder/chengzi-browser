@@ -3,14 +3,14 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useIntervalFn, useResizeObserver } from '@vueuse/core'
 import { ArrowUp, ChevronDown, Globe2, Pencil, Plus, Search, Sparkles } from 'lucide-vue-next'
 import { siBilibili, siGithub, siNotion, siYoutube, siZhihu, siWikipedia, siDouban, siBaidu } from 'simple-icons'
-import { act, engine, engines, manage, model, navigate, profile, saved, state } from '@/stores/browser'
+import { act, engine, engines, manage, model, navigate, saved, state } from '@/stores/browser'
 import { chats } from '@/stores/conversations'
 import UiButton from './ui/UiButton.vue'
 import orchard from '@/assets/orchard.svg'
 import { links, editLink } from '@/stores/links'
 
 const emit = defineEmits<{ ask: [text: string]; resume: [id: string] }>()
-const recent = computed(() => chats.value.filter(c => c.profile === profile.value && c.turns.length && (!c.schedule || c.turns.length > 1))
+const recent = computed(() => chats.value.filter(c => c.turns.length && (!c.schedule || c.turns.length > 1))
   .sort((a, b) => b.updated - a.updated).slice(0, 3))
 const now = ref(new Date())
 useIntervalFn(() => { now.value = new Date() }, 30000)
@@ -125,7 +125,7 @@ onMounted(fit)
             <UiButton block quaternary size="small" title="模型设置" @click="manage('settings', 'model')">
               <span class="clip">{{ model?.model ?? '配置模型' }}</span>
             </UiButton>
-            <small>{{ state.tabs.length }} 个标签 · {{ state.profiles.length }} 个空间</small>
+            <small>{{ state.tabs.length }} 个标签 · {{ state.groups.length }} 个标签页组</small>
           </section>
           <section v-if="recent.length">
             <strong>继续对话</strong>

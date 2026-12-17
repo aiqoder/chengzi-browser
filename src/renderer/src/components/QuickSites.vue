@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { BookMarked, Check, Globe2, History, RotateCcw, Star } from 'lucide-vue-next'
 import {
-  act, active, bookmark, currentProfile, keys, manage, marked, mod, myBookmarks, myHistory,
+  act, active, bookmark, keys, manage, marked, mod, myBookmarks, myHistory,
   navigate, popup, showBookmarkBar, state
 } from '@/stores/browser'
 
@@ -40,6 +40,6 @@ function restore(id: string) {
     <Globe2 /><span class="clip">{{ site.title }}</span>
   </button>
   <div v-if="!sites.length" class="caption">
-    {{ kind === 'bookmarks' ? '还没有书签' : currentProfile?.private ? '隐私空间不记录浏览历史' : '还没有浏览记录' }}
+    {{ kind === 'bookmarks' ? '还没有书签' : '还没有浏览记录' }}
   </div>
 </template>

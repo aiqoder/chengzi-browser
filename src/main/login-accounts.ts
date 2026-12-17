@@ -1,12 +1,12 @@
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { dialog, Menu, type BrowserWindow, type IpcMainEvent, type WebContentsView } from 'electron'
-import { atomicWrite, persistentId } from './browser-profiles'
+import { atomicWrite } from './browser-store'
 import { storage } from './secure-storage'
 
 type Account = { origin: string; name: string }
 const perSiteLimit = 10
-const profileLimit = 500
+const accountLimit = 500
 
 function validName(name: unknown): name is string {
   return typeof name === 'string' && name.length > 0 && name.length <= 254 &&
@@ -35,13 +35,12 @@ function write(file: string, records: Account[]) {
 export class LoginAccounts {
   constructor(private win: BrowserWindow, private directory: string) {}
 
-  private file(profile: string) {
-    if (!persistentId.test(profile)) throw new Error('无效的账号空间')
-    return join(this.directory, `login-accounts-${profile}.json`)
+  private file() {
+    return join(this.directory, 'login-accounts-p_default.json')
   }
 
-  clear(profile: string) {
-    const file = this.file(profile)
+  clear() {
+    const file = this.file()
     rmSync(file, { force: true })
     rmSync(`${file}.tmp`, { force: true })
   }
@@ -52,10 +51,10 @@ export class LoginAccounts {
     })
   }
 
-  bind(view: WebContentsView, profile: string, currentDoc: () => string | undefined) {
-    const file = this.file(profile)
+  bind(view: WebContentsView, currentDoc: () => string | undefined) {
+    const file = this.file()
     const wc = view.webContents
-    // 站点和空间只由主进程决定。网页拿不到账号列表，只有用户选中的一项会回填。
+    // 站点只由主进程决定。网页拿不到账号列表，只有用户选中的一项会回填。
     const source = (event: IpcMainEvent) => {
       if (!currentDoc() || event.senderFrame !== wc.mainFrame || !wc.isFocused()) return
       const url = URL.parse(wc.getURL())
@@ -73,11 +72,11 @@ export class LoginAccounts {
         if (records.find(a => a.origin === origin)?.name === name) return
         if (!records.some(matches)) {
           const { response } = await dialog.showMessageBox(this.win, {
-            message: '在此空间记住登录账号？',
+            message: '记住此网站的登录账号？',
             detail: `${origin}\n${name}\n\n仅在本机加密保存账号，不保存密码或验证码。`,
             buttons: ['记住账号', '暂不保存'], defaultId: 0, cancelId: 1
           })
-          // 登录通常会跳转，仍归入提交时的站点。空间清理或标签关闭后不再写入。
+          // 登录通常会跳转，仍归入提交时的站点。清除网站数据或标签关闭后不再写入。
           if (response !== 0 || wc.isDestroyed() || !currentDoc()) return
           records = read(file)
         }
@@ -87,7 +86,7 @@ export class LoginAccounts {
           if (matches(account)) continue
           if (account.origin === origin && ++siteCount > perSiteLimit) continue
           recent.push(account)
-          if (recent.length === profileLimit) break
+          if (recent.length === accountLimit) break
         }
         write(file, recent)
       } catch { this.failed() } finally { prompting = false }

@@ -16,7 +16,7 @@ function fixture() {
     request: {
       id: 'r', sessionId: 's', thinking: 'medium', contextWindow: 32000,
       history: [{ role: 'assistant', content: '上轮回答' }], prompt: '本轮问题',
-      profile: 'default', service: '', skills: [], workspace: null
+      service: '', skills: [], workspace: null
     },
     content: '当前网页和问题', system: '只按用户指令操作', signal: controller.signal,
     send: event => events.push(event),

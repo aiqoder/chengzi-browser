@@ -26,7 +26,7 @@ function size(bytes: number) {
     <div class="column">
       <div v-if="!compact" class="row bar">
         <template v-if="confirming">
-          清除此空间所有已结束的下载记录？文件将保留。<span class="spacer" />
+          清除所有已结束的下载记录？文件将保留。<span class="spacer" />
           <button class="plain" @click="confirming = false">取消</button>
           <button class="primary" @click="act({ type: 'clear-downloads' }); confirming = false">确认清除</button>
         </template>
@@ -35,7 +35,7 @@ function size(bytes: number) {
           <button class="row plain" :disabled="!hasFinished" @click="confirming = true"><Trash2 />清除已结束的记录</button>
         </template>
       </div>
-      <div v-if="!filtered.length" class="empty"><DownloadIcon />{{ query ? '未找到相关下载' : '此空间还没有下载记录' }}</div>
+      <div v-if="!filtered.length" class="empty"><DownloadIcon />{{ query ? '未找到相关下载' : '还没有下载记录' }}</div>
       <section v-for="group in groups" :key="group.title">
         <h2 v-if="group.title">{{ group.title }}</h2>
         <div v-for="item in group.rows" :key="item.id" class="row transfer card">

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
-import type { ChatEvent, Page, Tab, TimelineStep } from '../shared/types'
+import type { ChatEvent, Page, TimelineStep } from '../shared/types'
 import type { Browser } from './browser'
 import type { Policy } from './permissions'
 import { runPageCommand, type PageAction } from './agent-page'
@@ -59,7 +59,7 @@ export const commands = {
   newTab: { title: '新标签', args: '网址' },
   switchTab: { title: '切换标签', args: '标签序号' },
   closeTab: { title: '关闭标签', args: '[标签序号]' },
-  handoff: { title: '保留页面供用户接手', args: '接手原因' },
+  handoff: { title: '保留标签页组供用户接手', args: '接手原因' },
   trail: { title: '访问足迹', args: '' },
   // 调试
   network: { title: '网络请求列表', args: '[网址关键词], [类型], [数量]' },
@@ -191,8 +191,8 @@ export const browserHelp = `调用本工具操作当前标签，不要写脚本�
 观察：snapshot（页面结构树，带 ref）/ elements（控件列表）/ find（按文本找）/ query（CSS 选择器）/ get（title|url|text|html|selection|ref）/ state（控件状态与选项）/ inspect / styles（计算样式与命中规则）/ box（坐标）/ screenshot（视口、整页或元素截图）/ resize（宽, 高）/ audit（无障碍、SEO、最佳实践、agent 可操作性审计）。
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
 导航：open（新标签打开 http(s) 网址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
-交给用户：当用户要求打开或保留页面供其使用，或还需用户登录、验证、确认、提交或继续操作时，离开该标签或结束前调用 handoff，target 写接手原因。中间查询页无需保留。定时任务会保留接手页所在的空间，用户可从定时任务列表进入。
-应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回本空间的下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
+交给用户：当用户要求打开或保留页面供其使用，或还需用户登录、验证、确认、提交或继续操作时，离开该标签或结束前调用 handoff，target 写接手原因。需要接手时会保留本会话的整个标签页组，否则任务结束后整组自动关闭。仅供查询的中间页无需调用 handoff。
+应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
 媒体：media（识别页面音视频）/ download（target 写网址或 ref，不给则自动找页面里的媒体；value 为并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再把地址作为 download 的 target；音视频两个分片下载完成后调用 ffmpeg，command 填 merge，合成一个 mp4。
@@ -202,7 +202,7 @@ ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在�
 
 /** One serial browser lane per turn. */
 export function createBrowserAgent(
-  browser: Browser, tab: Pick<Tab, 'profile'> & { id?: string }, policy: Policy, id: string,
+  browser: Browser, tab: { id?: string }, policy: Policy, id: string,
   signal: AbortSignal, send: (event: ChatEvent) => void,
   /** 本会话的默认工作目录（downloads/yyyy-mm-dd/会话id），由调用方按会话创建 */
   workspace: string
@@ -212,7 +212,7 @@ export function createBrowserAgent(
   let tabId = tab.id ?? ''
   let cdp: CdpSession | undefined
   let cdpWc: Electron.WebContents | undefined
-  const target = () => browser.agentTarget(tabId, tab.profile)
+  const target = () => browser.agentTarget(tabId)
   let bound: ReturnType<typeof target>
   /**
    * 页面侧认定的文档身份（`performance.timeOrigin`）。null 表示这份文档还没
@@ -232,7 +232,7 @@ export function createBrowserAgent(
   let lastTrace: ReturnType<typeof analyzeTrace> | null = null
 
   function select(next: string, step: TimelineStep) {
-    browser.lockAgentTab(id, next, tab.profile)
+    browser.lockAgentTab(id, next)
     dropCdp()
     tabId = next
     browser.agentStep(id, tabId, step)
@@ -264,7 +264,7 @@ export function createBrowserAgent(
   }
   /**
    * 任务绑定的是「哪个标签的哪一份文档」，不是窗口此刻激活了哪个标签：
-   * 用户切走标签、切到别的账号空间，都不该让任务失效，agent 继续操作它自己那个标签。
+   * 用户切走标签时，agent 继续操作任务绑定的标签。
    * 文档被换掉（导航、刷新）本身也不是错误——agent 常常是自己点出来的跳转。
    * 真正的约束只有一条：ref 只在产生它的那份文档里有效。所以换页时自动跟上
    * 新文档（后续命令因此仍可用），只让「还在用旧 ref」的那条命令失败，并在
@@ -433,19 +433,19 @@ export function createBrowserAgent(
       const url = httpUrl(arg)
       if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
       if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      select(browser.openAgentTab(url, tab.profile, background, id), step)
+      select(browser.openAgentTab(url, id), step)
       await settle(abort)
-      return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(tab.profile).findIndex(item => item.id === tabId) }
+      return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(id).findIndex(item => item.id === tabId) }
     }
 
     // ---- 标签类：不需要当前页面已加载 ----
     if (name === 'tabs') {
-      return browser.agentTabs(tab.profile).map((item, index) => ({
+      return browser.agentTabs(id).map((item, index) => ({
         index, title: item.title, url: item.url, active: item.id === tabId, id: item.id
       }))
     }
     if (name === 'downloads') {
-      const list = browser.agentDownloads(tab.profile)
+      const list = browser.agentDownloads(id)
       return list.slice(0, 50).map(item => ({
         name: item.name, host: item.host, status: item.status,
         received: item.received, total: item.total, time: item.time
@@ -455,21 +455,21 @@ export function createBrowserAgent(
       const wanted = pageOf(arg)
       if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings，或 chengzi://downloads 这类应用内页面地址')
       if (!policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      select(browser.agentOpenPage(tab.profile, wanted, id), step)
+      select(browser.agentOpenPage(wanted, id), step)
       return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }
     }
     if (name === 'switchTab') {
       const index = Number(arg)
       if (!Number.isSafeInteger(index) || index < 0) throw new Error('请提供标签序号，先用 tabs 查看')
-      const list = browser.agentTabs(tab.profile)
+      const list = browser.agentTabs(id)
       const picked = list[index]
       if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
       select(picked.id, step)
       await settle(abort)
-      return { switched: true, url: bound.url, title: browser.agentTabs(tab.profile)[index]?.title }
+      return { switched: true, url: bound.url, title: browser.agentTabs(id)[index]?.title }
     }
     if (name === 'closeTab') {
-      const list = browser.agentTabs(tab.profile)
+      const list = browser.agentTabs(id)
       const index = arg === '' ? list.findIndex(item => item.id === tabId) : Number(arg)
       const picked = list[index]
       if (!picked) throw new Error(`没有序号为 ${index} 的标签`)
@@ -480,11 +480,11 @@ export function createBrowserAgent(
         tabId = ''
         lastPage = undefined
       }
-      return { closed: true, remaining: browser.agentTabs(tab.profile).length }
+      return { closed: true, remaining: browser.agentTabs(id).length }
     }
 
     if (!tabId) throw new Error('请先用 open 打开网址')
-    browser.lockAgentTab(id, tabId, tab.profile)
+    browser.lockAgentTab(id, tabId)
     const effect = name === 'click' || name === 'dblclick' ? 'click'
       : ['snapshot', 'elements', 'find', 'query', 'get', 'audit'].includes(name) ? 'scan' : undefined
     browser.agentStep(id, tabId, step, effect)
@@ -613,7 +613,7 @@ export function createBrowserAgent(
         const connections = Number(value) >= 1 && Number(value) <= 8 ? Number(value) : 4
         const started = Date.now()
         let progress = 0
-        const saved = await fetchToFile(browser.agentSession(tab.profile), {
+        const saved = await fetchToFile(browser.agentSession(tabId), {
           url, referer, directory: workspace, connections,
           signal: AbortSignal.any([abort, AbortSignal.timeout(limit)]),
           name: decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] ?? '') || undefined,
@@ -1110,8 +1110,8 @@ export function createBrowserAgent(
       try {
         dropCdp()
       } finally {
-        if (keepCurrent && tabId) browser.keepAgentTab(id, tabId)
-        await browser.finishAgentRun(id, tab.profile, tab.id)
+        if (keepCurrent) browser.keepAgentTab(id, tabId)
+        await browser.finishAgentRun(id, tab.id)
       }
     }
   }

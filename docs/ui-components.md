@@ -169,7 +169,7 @@ every-code 的主题是 `github-dark` / `github-light` 两套。**所有自定�
 | 侧栏折叠 | `UiButton`（`quaternary`） |
 | 会话列表项 | `UiMenu` 或自定义 + `UiAvatar` |
 | 设置 / 权限规则面板 | `UiDialog` + `UiSwitch` + `UiTextarea` |
-| 危险操作确认（清数据、删空间） | `UiDialog` + `feedback` |
+| 危险操作确认（清除网站数据） | `UiDialog` + `feedback` |
 | 图标 | `components/icons/*`（110 个，优先用现成的） |
 
 ---

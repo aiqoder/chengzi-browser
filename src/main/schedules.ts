@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import type { ScheduledTask, TaskSpec } from '../shared/types'
-import { atomicWrite, persistentId } from './browser-profiles'
+import { atomicWrite } from './browser-store'
 
-export const scheduleHelp = `管理本账号空间的定时任务。action 为 list、create、update、pause 或 resume。编辑前先 list 查 id，update 只传要改的字段。create 必填 title、prompt 和 frequency。prompt 是每次独立执行的具体指令，写全网址和必要上下文，不引用当前页或对话。按用户本地时间：once 需 date (YYYY-MM-DD) 和 time (HH:mm)，daily 需 time，weekly 需 time 和 days (周一到周日为 1 到 7，工作日为 [1,2,3,4,5])，interval 需 minutes (正整数)。`
+export const scheduleHelp = `管理定时任务。action 为 list、create、update、pause 或 resume。编辑前先 list 查 id，update 只传要改的字段。create 必填 title、prompt 和 frequency。prompt 是每次独立执行的具体指令，写全网址和必要上下文，不引用当前页或对话。按用户本地时间：once 需 date (YYYY-MM-DD) 和 time (HH:mm)，daily 需 time，weekly 需 time 和 days (周一到周日为 1 到 7，工作日为 [1,2,3,4,5])，interval 需 minutes (正整数)。`
 const fields = z.object({
   title: z.string().trim().min(1).max(100),
   prompt: z.string().trim().min(1).max(12000),
@@ -21,7 +21,7 @@ export const scheduleInput = fields.partial().extend({
 })
 const change = scheduleInput.extend({ action: z.enum(['create', 'update', 'pause', 'resume', 'delete']) })
 const record = fields.extend({
-  id: z.string().uuid(), profile: z.string().regex(persistentId),
+  id: z.string().uuid(),
   enabled: z.boolean(), next: z.number().int().nullable(),
   last: z.object({
     started: z.number().int(), status: z.enum(['running', 'done', 'failed']),
@@ -72,7 +72,7 @@ export class Schedules {
   private unavailable = false
   private busy = false
 
-  constructor(directory: string, private changed: (profile: string, completed?: string) => void,
+  constructor(directory: string, private changed: (completed?: string) => void,
     private run: (task: ScheduledTask, runId: string) => Promise<RunResult>) {
     this.file = join(directory, 'schedules.json')
     try {
@@ -102,31 +102,26 @@ export class Schedules {
     this.timer = undefined
   }
 
-  list(profile: string) {
+  list() {
     if (this.unavailable) throw new Error('定时任务文件无法读取，原文件已保留')
-    if (!persistentId.test(profile)) throw new Error('隐私空间不支持定时任务')
-    return this.tasks.filter(t => t.profile === profile)
+    return this.tasks.slice()
   }
 
-  private commit(profile: string, tasks: ScheduledTask[], completed?: string) {
+  private commit(tasks: ScheduledTask[], completed?: string) {
     atomicWrite(this.file, tasks)
     this.tasks = tasks
-    this.changed(profile, completed)
+    this.changed(completed)
   }
 
-  removeProfile(profile: string) {
-    if (this.tasks.some(t => t.profile === profile)) this.commit(profile, this.tasks.filter(t => t.profile !== profile))
-  }
-
-  change(profile: string, input: unknown): ScheduledTask | undefined {
-    const tasks = this.list(profile)
+  change(input: unknown): ScheduledTask | undefined {
+    const tasks = this.list()
     const parsed = change.safeParse(input)
     if (!parsed.success) throw new Error('时间、周期或任务参数无效，请检查格式')
     const { action, id, ...patch } = parsed.data
     const old = action === 'create' ? undefined : tasks.find(t => t.id === id)
     if (action !== 'create' && !old) throw new Error('未找到定时任务，请刷新列表')
     if (action === 'delete') {
-      this.commit(profile, this.tasks.filter(t => t !== old))
+      this.commit(this.tasks.filter(t => t !== old))
       return
     }
     const spec = normalize(action === 'update' ? { ...old, ...patch } : old ?? patch)
@@ -144,8 +139,8 @@ export class Schedules {
       if (candidate <= now) throw new Error('请选择未来的执行时间')
       if (enabled) next = candidate
     }
-    const task = { ...spec, id: old?.id ?? randomUUID(), profile, enabled, next, last: old?.last }
-    this.commit(profile, old ? this.tasks.map(t => t === old ? task : t) : [...this.tasks, task])
+    const task = { ...spec, id: old?.id ?? randomUUID(), enabled, next, last: old?.last }
+    this.commit(old ? this.tasks.map(t => t === old ? task : t) : [...this.tasks, task])
     return task
   }
 
@@ -160,7 +155,7 @@ export class Schedules {
     const runId = randomUUID()
     const claimed: ScheduledTask = { ...due, enabled, next: enabled ? nextRun(due, now) : null,
       last: { started: now, status: 'running', runId } }
-    this.commit(due.profile, this.tasks.map(t => t === due ? claimed : t))
+    this.commit(this.tasks.map(t => t === due ? claimed : t))
     this.busy = true
     try {
       let result: Partial<RunResult>
@@ -174,7 +169,7 @@ export class Schedules {
       if (updated.next && updated.next <= Date.now() && updated.frequency !== 'once') {
         updated.next = nextRun(updated, Date.now())
       }
-      this.commit(due.profile, this.tasks.map(t => t === current ? updated : t), current.id)
+      this.commit(this.tasks.map(t => t === current ? updated : t), current.id)
     } finally { this.busy = false }
   }
 }

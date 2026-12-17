@@ -1,18 +1,15 @@
 import { computed, ref, watch } from 'vue'
-import { internalPages, isPrivate, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
+import { internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
 import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../shared/types'
 
 export const api = window.chengzi
 export const mac = api.platform === 'darwin'
 export const mod = mac ? '⌘' : 'Ctrl+'
-export const state = ref<BrowserState>({ tabs: [], profiles: [], active: '', autoCloseAI: true })
+export const state = ref<BrowserState>({ tabs: [], groups: [], active: '' })
 export const active = computed(() => state.value.tabs.find(tab => tab.id === state.value.active))
-export const profile = computed(() => active.value?.profile)
-export const currentProfile = computed(() => state.value.profiles.find(p => p.id === profile.value))
-export const profileName = computed(() => currentProfile.value?.name || '默认')
-export const downloads = computed(() => state.value.downloads?.filter(d => d.profile === profile.value) ?? [])
+export const downloads = computed(() => state.value.downloads ?? [])
 export const model = ref<ModelConfig | null>(null)
-export type Dialog = 'profiles' | 'notes' | 'links' | ''
+export type Dialog = 'notes' | 'links' | ''
 export const dialog = ref<Dialog>('')
 export type Popup = 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads'
 export const popup = ref<Popup | ''>('')
@@ -35,7 +32,6 @@ export const settingsSection = ref<SettingsSection>('appearance')
 export function manage(page: ManagementPage, section: SettingsSection = 'appearance') {
   dialog.value = ''
   popup.value = ''
-  panel.value = ''
   if (page === 'settings') settingsSection.value = section
   void act({ type: 'manage', page })
 }
@@ -44,28 +40,14 @@ export const internalAddress = computed(() => {
   if (page) return internalPages[page === 'settings' ? settingsSection.value : page]
   return active.value && !active.value.url ? internalPages.newtab : ''
 })
-export const copyTab = ref('')
-export function showProfiles(tab = '') {
-  copyTab.value = tab
-  dialog.value = 'profiles'
-}
-watch(dialog, value => { if (value !== 'profiles') copyTab.value = '' })
-// 固定页签独立于网页列表，保留上次选中的网页作为提问上下文。
 export const panel = ref<'' | 'chat' | 'tasks'>('')
-const unseen = { chat: ref(new Set<string>()), tasks: ref(new Set<string>()) }
-export const chatBadge = computed(() => !!profile.value && unseen.chat.value.has(profile.value))
-export const taskBadge = computed(() => !!profile.value && unseen.tasks.value.has(profile.value))
-export function markCompleted(kind: 'chat' | 'tasks', space: string) {
-  if (space !== profile.value || panel.value !== kind) unseen[kind].value.add(space)
+export const chatBadge = ref(false)
+export const taskBadge = ref(false)
+const unseen = { chat: chatBadge, tasks: taskBadge }
+export function markCompleted(kind: 'chat' | 'tasks') {
+  if (panel.value !== kind) unseen[kind].value = true
 }
-watch([panel, profile], ([kind, space]) => {
-  if (kind && space) unseen[kind].value.delete(space)
-})
-watch(state, ({ profiles }) => {
-  for (const set of Object.values(unseen)) {
-    for (const id of set.value) if (!profiles.some(p => p.id === id)) set.value.delete(id)
-  }
-})
+watch(panel, kind => { if (kind) unseen[kind].value = false })
 export const notice = ref('')
 let timer: number
 export function toast(text: string) {
@@ -108,31 +90,29 @@ export const engines = {
 export const engine = saved<keyof typeof engines>('engine', 'Bing')
 export const showBookmarkBar = saved('showBookmarkBar', false)
 export const showHome = saved('showHome', true)
-// Filter at serialization time, not just on insert: private notes may be edited
-// in memory, and the next normal bookmark must never flush those private rows.
-function profileData<T extends { profile: string }>(key: string) {
-  const rows = saved<T[]>(key, [], 0, all => all.filter(row => typeof row?.profile === 'string' && !isPrivate(row.profile)))
+// 兼容旧版持久记录，不导入临时浏览数据。
+function records<T extends object>(key: string) {
+  const rows = saved<T[]>(key, [])
   if (!Array.isArray(rows.value)) rows.value = []
-  watch(() => state.value.profiles.map(p => p.id).join(','), ids => {
-    if (!ids) return
-    const live = new Set(ids.split(','))
-    const kept = rows.value.filter(row => live.has(row?.profile))
-    if (kept.length !== rows.value.length) rows.value = kept
-  }, { immediate: true })
+  else if (rows.value.some(row => !row || typeof row !== 'object' || 'profile' in row)) {
+    rows.value = rows.value.filter(row => row && typeof row === 'object' &&
+      (!('profile' in row) || /^p_[a-z0-9_]+$/.test(String(row.profile))))
+    for (const row of rows.value) if ('profile' in row) delete row.profile
+  }
   return rows
 }
-export const history = profileData<Site>('visits')
-export const bookmarks = profileData<Site>('bookmarks')
-export const bookmarkFolders = profileData<{ name: string; profile: string }>('bookmark-folders')
-export const notes = profileData<{ text: string; time: number; profile: string }>('notes')
-export const myBookmarks = computed(() => bookmarks.value.filter(s => s.profile === profile.value))
-export const myHistory = computed(() => history.value.filter(s => s.profile === profile.value))
+export const history = records<Site>('visits')
+export const bookmarks = records<Site>('bookmarks')
+export const bookmarkFolders = records<{ name: string }>('bookmark-folders')
+export const notes = records<{ text: string; time: number }>('notes')
+export const myBookmarks = bookmarks
+export const myHistory = history
 export const barFolder = '书签栏'
 export const otherFolder = '其他书签'
 export const folderOf = (site: Site) => site.folder || barFolder
 export const folders = computed(() => [...new Set([
   barFolder, otherFolder,
-  ...bookmarkFolders.value.filter(f => f.profile === profile.value).map(f => f.name),
+  ...bookmarkFolders.value.map(f => f.name),
   ...myBookmarks.value.map(folderOf)
 ])])
 export const fixedFolders = new Set([barFolder, otherFolder])
@@ -162,14 +142,14 @@ export function clipBookmarks(rows: Site[], cut = false, folder?: string) {
 
 function snapshotSite(site: Site) {
   return {
-    title: site.title, url: site.url, time: site.time, profile: site.profile,
+    title: site.title, url: site.url, time: site.time,
     ...(site.favicon ? { favicon: site.favicon } : {})
   }
 }
 
 function dropFolderEntry(name: string) {
   if (fixedFolders.has(name)) return
-  bookmarkFolders.value = bookmarkFolders.value.filter(f => !(f.profile === profile.value && f.name === name))
+  bookmarkFolders.value = bookmarkFolders.value.filter(f => f.name !== name)
 }
 
 function uniqueFolderName(base: string) {
@@ -184,8 +164,7 @@ function uniqueFolderName(base: string) {
 
 export function pasteBookmarks(target: string) {
   const clip = bookmarkClip.value
-  const owner = profile.value
-  if (!clip || !owner) return false
+  if (!clip) return false
   const folder = target || barFolder
   if (clip.folder) {
     if (clip.cut) {
@@ -199,8 +178,8 @@ export function pasteBookmarks(target: string) {
       return true
     }
     const name = uniqueFolderName(clip.folder)
-    const rows = clip.rows.map(row => ({ ...snapshotSite(row), profile: owner, time: Date.now(), folder: name }))
-    if (!fixedFolders.has(name)) bookmarkFolders.value.push({ name, profile: owner })
+    const rows = clip.rows.map(row => ({ ...snapshotSite(row), time: Date.now(), folder: name }))
+    if (!fixedFolders.has(name)) bookmarkFolders.value.push({ name })
     bookmarks.value = [...rows, ...bookmarks.value]
     toast(`已粘贴到「${name}」`)
     return true
@@ -209,7 +188,7 @@ export function pasteBookmarks(target: string) {
     const removing = new Set(clip.rows)
     bookmarks.value = bookmarks.value.filter(row => !removing.has(row))
   }
-  const rows = clip.rows.map(row => ({ ...snapshotSite(row), profile: owner, time: Date.now(), folder }))
+  const rows = clip.rows.map(row => ({ ...snapshotSite(row), time: Date.now(), folder }))
   bookmarks.value = [...rows, ...bookmarks.value]
   if (clip.cut) bookmarkClip.value = null
   toast(clip.cut ? '已移动书签' : '已粘贴书签')
@@ -223,40 +202,35 @@ export function removeBookmarks(rows: Site[]) {
 
 export function createFolder(name: string): string | undefined {
   const clean = name.trim()
-  if (!profile.value) return '请先打开一个标签页'
   if (!clean) return '请输入文件夹名称'
   if (clean.length > 64) return '文件夹名称不能超过 64 个字符'
   if (folders.value.includes(clean)) return '同名文件夹已存在'
-  bookmarkFolders.value.push({ name: clean, profile: profile.value })
+  bookmarkFolders.value.push({ name: clean })
   return undefined
 }
 
 export function renameFolder(from: string, to: string): string | undefined {
   const clean = to.trim()
-  if (!profile.value) return '请先打开一个标签页'
   if (fixedFolders.has(from)) return '内置文件夹不能重命名'
   if (!clean) return '请输入文件夹名称'
   if (clean === from) return undefined
   if (clean.length > 64) return '文件夹名称不能超过 64 个字符'
   if (folders.value.includes(clean)) return '同名文件夹已存在'
   for (const row of myBookmarks.value) if (folderOf(row) === from) row.folder = clean
-  const entry = bookmarkFolders.value.find(f => f.profile === profile.value && f.name === from)
+  const entry = bookmarkFolders.value.find(f => f.name === from)
   if (entry) entry.name = clean
   return undefined
 }
 
 export function deleteFolder(name: string) {
-  if (!profile.value || fixedFolders.has(name)) return
+  if (fixedFolders.has(name)) return
   removeBookmarks(myBookmarks.value.filter(row => folderOf(row) === name))
   dropFolderEntry(name)
 }
 
 export async function act(action: BrowserAction) {
-  try {
-    await api.act(action)
-    if (['switch', 'open', 'restore', 'restore-tab', 'duplicate', 'copy-to-profile', 'switch-profile', 'create-profile'].includes(action.type)) panel.value = ''
-    return true
-  } catch (error) { toast(cleanError(error)); return false }
+  try { await api.act(action); return true }
+  catch (error) { toast(cleanError(error)); return false }
 }
 
 export function cleanError(error: unknown) {
@@ -292,7 +266,7 @@ export function navigate(value: string, fresh = false, allowSearch = true) {
   if (!url) { toast('不支持的地址，请使用 HTTP 或 HTTPS'); return }
   dialog.value = ''
   popup.value = ''
-  void act({ type: fresh || panel.value || active.value?.locked ? 'open' : 'navigate', url })
+  void act({ type: fresh || active.value?.locked ? 'open' : 'navigate', url })
 }
 
 export function bookmark() {
@@ -300,7 +274,7 @@ export function bookmark() {
   if (!tab?.url) return manage('bookmarks')
   justAdded.value = !marked.value
   if (!marked.value) {
-    bookmarks.value.unshift({ title: tab.title, url: tab.url, profile: tab.profile, time: Date.now(), folder: barFolder,
+    bookmarks.value.unshift({ title: tab.title, url: tab.url, time: Date.now(), folder: barFolder,
       ...(tab.favicon ? { favicon: tab.favicon } : {}) })
   }
   togglePopup('star')
@@ -313,13 +287,12 @@ export function faviconOf(site: Pick<Site, 'url' | 'favicon'>) {
 }
 
 export function record(site: Site) {
-  const { title, url, profile, time, favicon } = site
-  if (isPrivate(profile)) return
+  const { title, url, time, favicon } = site
   const today = new Date(time).setHours(0, 0, 0, 0)
-  const previous = history.value.find(s => s.url === url && s.profile === profile)
+  const previous = history.value.find(s => s.url === url)
   const icon = favicon || previous?.favicon
-  history.value = [{ title, url, profile, time, ...(icon ? { favicon: icon } : {}) }, ...history.value.filter(s =>
-    s.url !== url || profile !== s.profile || s.time < today)].slice(0, 500)
+  history.value = [{ title, url, time, ...(icon ? { favicon: icon } : {}) }, ...history.value.filter(s =>
+    s.url !== url || s.time < today)].slice(0, 500)
 }
 
 export async function copy(text: string) {

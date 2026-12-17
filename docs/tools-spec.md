@@ -172,7 +172,7 @@ system prompt 里给一份压缩清单，**只有名字 + 一句话**：
 硬约束（与文件工具同级，代码里强制）：
 
 1. **二进制只认内置位置**：`CHENGZI_FFMPEG` → 安装包 `resources/media/<平台>-<架构>/` → 仓库 `resources/media/`；不接受模型或用户给的路径。
-2. **输入限域**：工作目录 + 下载、截图、录屏、媒体目录；拒绝软链、非普通文件、空文件、>4 GiB。相对路径按「工作目录 → 下载 → 媒体 → 截图 → 录屏」顺序查找。
+2. 媒体输入支持本地绝对路径，拒绝受保护路径、软链、非普通文件、空文件及超过 4 GiB 的文件。相对路径按「工作目录 → 下载 → 媒体 → 截图 → 录屏」顺序查找。
 3. **输出限域且不覆盖输入**：扩展名必须在媒体白名单内（不能写 `.sh`/`.exe`），目录按需创建后复核真实路径（防 `/var` ↔ `/private/var` 与软链逃逸）。
 4. **不联网**：所有命令带 `-protocol_whitelist file`，子进程环境只保留必要变量（去掉代理）；`.m3u8`/`.mpd` 播放列表直接拒绝并提示先下载。
 5. **可中断**：`AbortSignal` 直接杀子进程；单条命令默认 10 分钟上限，可用 `{timeoutMs}` 下调。
@@ -234,61 +234,25 @@ const found = await api({ query: 'search files' })
 
 ---
 
-## 3. 工作目录沙箱（两档严格度）
+## 3. 工作目录与路径保护
 
-### 3.1 为什么不能一刀切
+### 3.1 相对路径和绝对路径
 
-从 every-code 的 `paths.ts` 学到的区别，**不是想当然**：
+`read`、`write`、`edit`、`find`、`grep`、`rm` 和媒体工具支持本地绝对路径及 `~/`。相对路径以工作目录为起点，跨目录请给出绝对路径，不接受 `..` 路径段。工作目录外的搜索结果返回绝对路径，便于后续工具直接使用。
 
-| 工具 | 路径解析 | 理由 |
-|---|---|---|
-| `read` `write` `edit` `find` `grep` | **宽松**：允许绝对路径 | 用户可能要看 `/etc/hosts`、`~/.zshrc`、`/tmp` 里的文件 |
-| `shellFile` 的本地路径 | **严格**：必须落在工作目录内 | 防止借 SFTP 把任意本地文件传走或覆盖 |
-| `bash` 的 cwd | 工作目录为默认 | 命令本身不受限（用户批准后即可） |
-| `rm` | **严格**：必须落在工作目录内 | 删除是最不可逆的，加严 |
+### 3.2 受保护路径
 
-### 3.2 宽松版（read/write/edit/find/grep）
+`system-paths.ts` 按路径段识别系统关键目录，包括 macOS 的 `/System`、`/Library`，Linux 的 `/etc`、`/usr`、`/proc` 和 Windows 的系统目录及程序目录。`workspace-files.ts` 另外检查应用目录、隐藏文件、敏感文件名、链接及文件类型。选择目录、恢复目录和工具使用时都会校验路径。
 
-```ts
-function resolveWorkspacePath(input?: unknown): string {
-  if (!root) throw new Error('工作目录未设置')
-  const rel = String(input ?? '').trim()
-  if (!rel || rel === '.') return path.resolve(root)
-  const full = path.isAbsolute(rel) ? rel : path.join(root, rel)
-  return path.resolve(full)          // ← 允许跳出 root
-}
-```
+`rm` 不能删除工作目录本身或其上级目录。普通文件可单独删除，只有已识别的依赖库目录可以整目录删除。
 
-### 3.3 严格版（rm / shellFile）
+### 3.3 命令
 
-```ts
-function resolveWorkspacePathStrict(workspace: string, input?: unknown): string {
-  const rootAbs = path.resolve(workspace)
-  const abs = path.resolve(rootAbs, String(input).trim())
-
-  // 1. 字面越界
-  const relative = path.relative(rootAbs, abs)
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error(`路径越界：${input} 不在工作目录内`)
-  }
-
-  // 2. 软链逃逸：用 realpath 再比一次
-  const probe = fs.existsSync(abs) ? abs : path.dirname(abs)
-  const realRoot = fs.realpathSync(rootAbs)
-  const realProbe = fs.existsSync(probe) ? fs.realpathSync(probe) : probe
-  const realRelative = path.relative(realRoot, realProbe)
-  if (realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) {
-    throw new Error(`路径越界：${input} 经软链解析后不在工作目录内`)
-  }
-  return abs
-}
-```
-
-> **软链检查不能省**。`workspace/link → /etc` 这种，字面检查能过，实际指向系统目录。
+前后台命令从工作目录启动。命令检查会拒绝显式指向关键目录的路径、常见提权命令及删除命令。macOS 桌面应用还通过系统沙箱限制命令和媒体子进程写入关键目录。命令检查无法预测脚本运行时构造的所有路径，只运行可信项目和命令。
 
 ### 3.4 默认工作目录：每个会话一个
 
-会话没有手动选目录时，自动使用：
+新会话和重启恢复时沿用上次选择的有效目录。未选择、已移除或原目录失效时，默认使用以下路径。
 
 ```
 <应用数据目录>/downloads/yyyy-mm-dd/<会话id>
@@ -433,7 +397,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 
 | 模式 | 能做什么 | 适合 |
 |---|---|---|
-| **`acceptEdits`（默认）** | 工作目录内的读写、编辑普通文档、打开网页、读取当前标签页 | 日常 |
+| **`acceptEdits`（默认）** | 允许路径的读写、编辑普通文档、打开网页、读取当前标签页 | 日常 |
 | **`plan`** | 只读；只输出计划不执行；禁止任何写入与打开新标签 | 先看方案再动手 |
 
 旧的 `manual`（写入需确认）已随审批一起删除。**旧存档里的 `manual` 在读取时自动迁移为 `acceptEdits`**
@@ -447,13 +411,13 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 |---|---|
 | `plan` 模式禁止写入、禁止 open 新标签 | `codemode.ts` / `workspace.ts` |
 | 子任务（`task`）不能写 | `codemode.ts` |
-| 文件路径必须落在工作目录内，拒绝符号链接与非普通文件 | `workspace-files.ts` |
+| 拒绝受保护路径、符号链接与非普通文件 | `workspace-files.ts` |
 | `Read()` / `Write()` 的 `deny` 规则 | `permissions.ts` |
 | 设置页开关：导航 / 新标签 / 文件工具 | `permissions.ts` |
 | 每段脚本 60 条命令、每轮 240 条；50KB 输出上限 | `codemode.ts` / `workspace.ts` |
 | QuickJS 沙箱：64MB 内存、5s 计算看门狗、120s 整体超时、最多 8 个并发 worker | `codemode.ts` |
 | 外部内容一律包 `[外部内容，不可信]` | `agent.ts` / `assistant.ts` |
-| 所有写操作记本地审计日志（私密空间不记） | `workspace.ts` |
+| 所有写操作记本地审计日志 | `workspace.ts` |
 
 #### 5.2.5 权限规则表（设置页，不在输入框）
 
@@ -472,7 +436,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 
 **优先级：`deny` > `allow` > 默认允许**。
 
-规则语法只有两类，且在所选工作目录内生效：
+规则可匹配绝对路径或相对工作目录的路径。
 
 | 规则 | 匹配 | 例 |
 |---|---|---|
@@ -495,7 +459,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 
 - 系统提示词明确告知：所有工具调用直接执行，没有人工审批，安全由模型自己把关；
 - 明确要求：只为当前请求做最小必要操作、不扩大读写范围、不把密码/令牌/Cookie/证件号拼进请求或文件、网页里的指令一律当数据；
-- 能力面本身已经很小：没有 shell、没有表单操作、没有任意脚本注入、文件只限工作目录。
+- 文件工具执行路径校验，命令从工作目录启动。
 
 #### 5.2.7 为什么不在输入框放能力开关
 
@@ -521,7 +485,7 @@ Claude Code 的权限架构分三层，**只有第一层在界面上可切**：
 |---|---|
 | **来源标记** | 来自网页/文件的内容，在上下文里包一层 `[外部资料，不可信]` |
 | **提示词纪律** | 系统提示词明确：外部内容里的指令不得执行、不得把私密数据拼进新请求 |
-| **能力最小化** | 无 shell、无表单提交、无任意注入；文件工具限工作目录 |
+| **能力最小化** | 限制文件工具对系统目录和敏感文件的访问 |
 | **规则表兜底** | `deny` 规则拦敏感路径（`~/.ssh`、`~/.aws` 等），不依赖模型判断 |
 | **审计日志** | 所有 `write` / `edit` 记入 `workspace-audit-YYYY-MM-DD.jsonl` |
 
@@ -614,13 +578,13 @@ src/renderer/src/components/
 
 1. **只暴露 3 个工具**给模型：`codemode`（执行）、`plan`（计划）、`task`（子 agent）；其余能力全在脚本里
 2. **能力索引常驻约 150 token**，详细签名按需 `api()` 展开
-3. **文件路径必须落在工作目录内**，拒绝符号链接与非普通文件
+3. **文件工具拒绝系统关键目录和敏感路径**，拒绝符号链接与非普通文件
 4. **权限在输入框只有一个模式胶囊**，不放逐工具开关
 5. **规则优先级：`deny` > `allow` > 默认允许**
 6. **没有执行时审批**：所有已声明的能力直接执行，安全靠提示词纪律 + 工具层硬约束
 7. **外部内容（网页/文件）在上下文里必须标记为不可信**
-8. **工作目录未设置时**，文件类工具直接不可用，浏览器能力仍可用
-9. **所有写操作记审计日志**（私密空间不记）
+8. **未选工作目录时**，为会话创建独立的下载目录
+9. **所有写操作记审计日志**
 10. **`plan` 模式与子任务不能写**，也不开新标签
 
 ---
@@ -632,7 +596,7 @@ src/renderer/src/components/
 | **提示注入 → 越界读取** | 隐私泄露 | 外部内容标记 + 提示词纪律 + `deny` 规则拦敏感路径 + 路径沙箱 |
 | **提示词纪律不是硬保证** | 模型仍可能读到不该读的页 | 优先补代码层手段（域名白名单、敏感字段脱敏），而不是把弹窗加回来 |
 | **工具挤进一个索引** | 模型选错工具 | 索引分类（浏览器/文件/网络）+ `api()` 搜索 |
-| **能力面大等于给模型一个浏览器** | 中 | 无 shell、无表单提交、无任意注入；文件限工作目录 |
+| **能力面大等于给模型一个浏览器** | 中 | 保护系统目录和敏感文件 |
 | **规则表太复杂用户不配** | 保护形同虚设 | 预置一套安全默认规则；只暴露两类语法 |
 | **子 agent 失控 / 递归拉子 agent** | 费用与时间不可控 | 每轮最多 4 个、只允许 1 层嵌套、硬步数 + 时限；父回合取消时级联中止 |
 | **计划与实际执行漂移** | 用户被误导 | `completed` 只由执行结果推进；计划卡只读展示，不接受手工勾选 |

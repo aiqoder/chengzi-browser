@@ -5,7 +5,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   address, barFolder, bookmarkDialog, bookmarks, createFolder, deleteFolder, folderOf, folders,
-  myBookmarks, profile, removeBookmarks, renameFolder, toast
+  myBookmarks, removeBookmarks, renameFolder, toast
 } from '@/stores/browser'
 import UiCombobox from './ui/UiCombobox.vue'
 
@@ -48,7 +48,6 @@ function close() {
   bookmarkDialog.value = null
 }
 function saveBookmark() {
-  if (!profile.value) return
   const url = address(draft.value.url, false)
   if (!url) { error.value = '请输入有效的 HTTP 或 HTTPS 网址'; return }
   const site = state.value?.kind === 'edit' ? state.value.site : undefined
@@ -62,7 +61,7 @@ function saveBookmark() {
     folder: draft.value.folder.trim() || barFolder
   }
   if (site) Object.assign(site, data)
-  else bookmarks.value.unshift({ ...data, profile: profile.value, time: Date.now() })
+  else bookmarks.value.unshift({ ...data, time: Date.now() })
   toast('书签已保存')
   close()
 }

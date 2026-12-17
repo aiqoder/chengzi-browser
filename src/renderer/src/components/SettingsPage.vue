@@ -1,16 +1,15 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Bot, ChevronRight, Github, Info, Palette, Search, Star, Trash2, UserRound, Workflow } from 'lucide-vue-next'
+import { Bot, ChevronRight, Github, Info, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
-  act, api, currentProfile, engine, engines, keys, model, navigate, profile, profileName, settingsSection as section,
+  act, api, engine, engines, keys, model, navigate, toast, settingsSection as section,
   showBookmarkBar, showHome, state, type SettingsSection
 } from '@/stores/browser'
 import { appearanceList } from '@/theme/github'
 import { useThemeStore } from '@/stores/themeStore'
 import orange from '@/assets/orange.svg'
 import UiSwitch from './ui/UiSwitch.vue'
-import ProfilesPanel from './ProfilesPanel.vue'
 import Settings from './Settings.vue'
 
 const props = defineProps<{ query: string }>()
@@ -21,7 +20,7 @@ onUnmounted(api.onUpdateStatus(value => { update.value = value }))
 void api.updateStatus().then(value => { update.value = value })
 const scroll = ref<HTMLElement>()
 const sections = {
-  profiles: { icon: UserRound, label: '账号空间', detail: '管理空间、清除网站数据、自动关闭 AI 标签和临时空间' },
+  tabs: { icon: PanelsTopLeft, label: '标签页组', detail: '手动分组、AI 自动分组和网站数据' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
   model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
@@ -31,6 +30,10 @@ const sections = {
 const ids = Object.keys(sections) as SettingsSection[]
 const matches = computed(() => ids.filter(id =>
   `${sections[id].label} ${sections[id].detail}`.toLowerCase().includes(props.query.trim().toLowerCase())))
+async function clearSiteData() {
+  if (!window.confirm('清除所有网站数据和已记住的登录账号？清除后需要重新登录。')) return
+  if (await act({ type: 'clear-site-data', confirmed: true })) toast('已清除网站数据')
+}
 function select(id: SettingsSection) {
   emit('clear')
   section.value = id
@@ -93,31 +96,26 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             <div class="content">
               <p v-if="api.platform === 'darwin'">当前版本未使用 Apple 开发者证书签名。下载更新后，请退出浏览器，打开 DMG，将橙子浏览器拖入「应用程序」并选择「替换」。</p>
               <p>启用联网检索会向搜索服务发送查询。模型服务会收到对话、技能和工具结果，包括按需查询的当前网页内容。</p>
-              <p>隐私空间不保留网站数据和对话，但主动下载、写入的文件及发送给外部服务的内容不会随窗口关闭而撤回。</p>
             </div>
             <button class="row setting" @click="select('design')">浏览器架构与数据流<span class="spacer" /><ChevronRight /></button>
             <button class="row setting reset" @click="api.resetData()">清除全部浏览数据与设置…<span class="spacer" /><Trash2 /></button>
           </div>
           <div v-else-if="section === 'design'" class="content">
-            <strong>网页与账号空间 · {{ profileName }}</strong>
-            <p>当前空间有 {{ state.tabs.filter(tab => tab.profile === profile).length }} 个标签。网页在独立的 WebContentsView 中显示，应用界面不在网页内。</p>
-            <p>{{ currentProfile?.private ? '当前使用内存分区，退出后不保存登录状态和对话。' : '当前使用持久分区，登录状态按空间保存。' }}</p>
+            <strong>网页与标签页组</strong>
+            <p>当前有 {{ state.tabs.length }} 个标签，{{ state.groups.length }} 个组。普通网页共享登录状态，定时任务使用独立的临时登录状态。</p>
             <strong>浏览器 Agent · {{ model?.model ?? '未选择模型' }}</strong>
             <p>网页不会随提问自动发送。模型可按需查询正文、页面控件、媒体和加载统计。打开网址、点击、填写、选择和下载前会请你确认。截图仅保存到你选择的位置。</p>
             <strong>工具与权限</strong>
-            <p>模型通过工具操作浏览器、文件和命令。主进程检查每次调用，文件和命令限制在所选工作目录。删除文件用 rm，整个文件夹只有依赖库目录能删。</p>
+            <p>模型通过工具操作浏览器、文件和命令。相对路径从工作目录解析，文件工具也能通过绝对路径访问其他目录，系统关键目录和敏感文件受保护。命令以当前用户权限运行。删除文件用 rm，整个文件夹只有依赖库目录能删。</p>
             <button class="plain" @click="select('model')">模型设置</button>
           </div>
           <div v-else class="content">
-            <template v-if="section === 'profiles'">
-              <div class="row cleanup">
-                <span>自动关闭 AI 创建的标签和临时空间
-                  <small>对所有空间生效。任务结束时清理临时页面，保留需要你接手的页面。</small>
-                </span>
-                <UiSwitch :value="state.autoCloseAI" aria-label="自动关闭 AI 创建的标签和临时空间"
-                  @update:value="enabled => act({ type: 'auto-close-ai', enabled })" />
-              </div>
-              <ProfilesPanel />
+            <template v-if="section === 'tabs'">
+              <strong>按会话自动分组</strong>
+              <p>AI 打开的页面会放在同一个标签页组中。任务结束后自动关闭整组。需要你登录、确认或继续操作时，整组会保留。</p>
+              <strong>整理标签页</strong>
+              <p>右键标签可新建组、加入手动组或移出组。点击组名可以折叠或展开。移出 AI 组的页面由你手动关闭。</p>
+              <button class="plain reset" @click="clearSiteData">清除网站数据…</button>
             </template>
             <Settings v-else />
           </div>
@@ -139,8 +137,6 @@ button.setting:hover { background:var(--soft) }
 .choices button:hover { background:var(--hover) }
 .choices [aria-pressed=true] { background:var(--paper); color:var(--accent); box-shadow:0 1px 4px #0002 }
 .content { padding:22px 24px; line-height:1.75; overflow-wrap:anywhere }
-.cleanup { justify-content:space-between; padding-bottom:16px; border-bottom:1px solid var(--line) }
-.cleanup small { display:block; margin-top:3px }
 .content p { margin:6px 0 18px; color:var(--secondary) }
 @container (max-width:500px) {
   .setting { padding:12px; gap:6px; flex-wrap:wrap }

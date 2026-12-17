@@ -10,7 +10,7 @@ import { Policy } from '../src/main/permissions.ts'
 import { Workspaces } from '../src/main/workspace.ts'
 import type { BackgroundTask, ChatRequest } from '../src/shared/types.ts'
 
-const owner = { profile: 'p_demo', sessionId: 'session-1234' }
+const owner = { sessionId: 'session-1234' }
 const node = '"' + process.execPath + '"'
 async function until(ready: () => boolean) {
   for (let i = 0; i < 150; i++) {
@@ -59,7 +59,7 @@ test('后台命令跨轮运行，按会话查看输出并停止整个进程树',
   assert.ok(Number.isSafeInteger(pid) && pid > 1)
   process.kill(pid, 0)
   assert.throws(() => tasks.read({ ...owner, sessionId: 'other' }, id))
-  await assert.rejects(tasks.stop({ ...owner, profile: 'other' }, id))
+  await assert.rejects(tasks.stop({ sessionId: 'other' }, id))
   assert.throws(() => tasks.dismiss(owner, id))
   await next.call('background', { action: 'stop', id }, signal)
   assert.equal(tasks.read(owner, id).status, 'stopped')
@@ -102,7 +102,7 @@ test('后台命令沿用主任务权限和删除限制，限制并发并清理�
   policy.settings.files = true
   for (let i = 0; i < 4; i++) await host.call('bash', args, signal)
   await assert.rejects(host.call('bash', args, signal), /4 个/)
-  await tasks.clear({ profile: 'other' })
+  await tasks.clear({ sessionId: 'other' })
   assert.equal(tasks.list(owner).length, 4)
   await tasks.clear({ sessionId: owner.sessionId })
   assert.equal(tasks.list(owner).length, 0)
