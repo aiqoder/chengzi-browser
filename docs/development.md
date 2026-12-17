@@ -77,7 +77,7 @@ git tag v0.1.1
 git push origin v0.1.1
 ```
 
-[Release 工作流](../.github/workflows/release.yml) 仅在构建目录中用标签覆盖应用版本，不回写分支。四个安装包全部构建完成后，独立发布任务生成 `SHA256SUMS` 和签名清单，验证通过才创建 Release。请按版本递增发版，勿复用已发布的标签。
+[Release 工作流](../.github/workflows/release.yml) 仅在构建目录中用标签覆盖应用版本，不回写分支。macOS arm64/x64 在同一台 `macos-15` runner 上顺序打包（减少同时抢两个 macOS runner 导致排队失败），Windows 与 Linux 并行。四个安装包全部构建完成后，独立发布任务生成 `SHA256SUMS` 和签名清单，验证通过才创建 Release。请按版本递增发版，勿复用已发布的标签。
 
 更新签名与 Apple 签名相互独立。仓库 Actions Secret `UPDATE_SIGNING_KEY` 必须是与 `src/main/release.ts` 公钥配套的 Ed25519 PKCS#8 PEM 私钥。不要将私钥放入源码或安装包。自行部署时需更换仓库地址和密钥对；替换原密钥前须考虑旧客户端的公钥迁移，否则需用户手动安装新版本。
 
