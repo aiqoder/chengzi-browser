@@ -1,5 +1,5 @@
 import { BackgroundTasks, runShell } from './shell'
-import { app, dialog, type BrowserWindow } from 'electron'
+import { app, dialog, shell, type BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
@@ -111,7 +111,22 @@ export class Workspaces {
   private readonly directory: string
   private readonly history: string
 
+  private trash = true
+  get useTrash() { return this.trash }
+
+  setUseTrash(enabled: boolean) {
+    if (typeof enabled !== 'boolean') throw new Error('删除选项无效')
+    const temp = join(this.directory, `deletion.json.${randomUUID()}.tmp`)
+    writeFileSync(temp, JSON.stringify({ useTrash: enabled }), { flag: 'wx', mode: 0o600 })
+    renameSync(temp, join(this.directory, 'deletion.json'))
+    this.trash = enabled
+    return enabled
+  }
+
   constructor(directory: string) {
+    try {
+      this.trash = JSON.parse(readFileSync(join(directory, 'deletion.json'), 'utf8')).useTrash !== false
+    } catch { /* 缺失或损坏时保留可恢复删除 */ }
     this.directory = directory
     this.history = join(directory, 'workspace-recent.json')
     const appPath = app?.getAppPath?.()
@@ -250,16 +265,18 @@ export class Workspaces {
         if (!dependencyDir(basename(file)) && !await pythonVenv(file)) {
           throw new Error(`不能删除整个文件夹。只有依赖库目录可以整棵删除：${dependencyHint}。其他目录请改为删除其中的文件。`)
         }
-        await checkTarget()
         kind = 'directory'
+      } else if (stat.isFile()) kind = 'file'
+      else throw new Error('只能删除普通文件或依赖库目录')
+      await checkTarget()
+      const trashed = this.trash
+      if (trashed) {
+        await shell.trashItem(file).catch(() => { throw new Error('无法移动到废纸篓或回收站，已取消删除') })
+      } else if (kind === 'directory') {
         await rm(file, Object.assign({ recursive: true, force: false }, { signal: ctx.signal }))
-      } else if (stat.isFile()) {
-        await checkTarget()
-        kind = 'file'
-        await unlink(file)
-      } else throw new Error('只能删除普通文件或依赖库目录')
+      } else await unlink(file)
       ok = true
-      return { ok, path: noted, kind }
+      return { ok, path: noted, kind, ...(trashed && { trashed }) }
     } finally {
       if (!ctx.private) appendAudit(this.directory, { sessionId: ctx.sessionId, tool: 'rm', path: noted, ok })
     }

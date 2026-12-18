@@ -1,5 +1,8 @@
 import type { ChatEvent, Turn } from './types'
 
+// 不持久化流式计时状态。每次工具调用后的模型响应独立计速。
+const streams = new WeakMap<Turn, { start: number; estimate: number }>()
+
 /** 聊天和定时执行使用同一份可回看的对话记录。 */
 export function applyEvent(turn: Turn, event: ChatEvent) {
   if (event.type === 'end') {
@@ -12,8 +15,32 @@ export function applyEvent(turn: Turn, event: ChatEvent) {
     else turn.steps.push({ ...event.step })
   }
   if (event.type === 'plan') turn.plan = event.todos
-  if (event.type === 'usage') turn.tokens = event.tokens
-  if (event.type === 'text') turn.text += event.value
+  if (event.type === 'usage') {
+    turn.tokens = event.tokens
+    const stream = streams.get(turn)
+    streams.delete(turn)
+    if (event.rate && Number.isFinite(event.rate) && event.rate > 0) {
+      turn.tokenRate = event.rate
+      turn.estimatedRate = false
+    } else if (stream && stream.estimate > 0) {
+      const elapsed = Date.now() - (turn.steps.at(-1) ? stream.start : turn.started)
+      if (elapsed > 0) {
+        turn.tokenRate = stream.estimate * 1000 / elapsed
+        turn.estimatedRate = true
+      }
+    }
+  }
+  if (event.type === 'text') {
+    turn.text += event.value
+    const now = Date.now()
+    const stream = streams.get(turn) ?? { start: now, estimate: 0 }
+    streams.set(turn, stream)
+    for (const char of event.value) stream.estimate += char.charCodeAt(0) < 128 ? 0.25 : 1
+    if (now - stream.start >= 300) {
+      turn.tokenRate = stream.estimate * 1000 / (now - stream.start)
+      turn.estimatedRate = true
+    }
+  }
   if (event.type === 'error') turn.error = event.value
   if (event.type === 'step') turn.steps.push({ id: crypto.randomUUID(), title: event.value, args: '', status: 'done', started: Date.now(), duration: 0 })
   if (event.type === 'proposal') turn.action = event.action

@@ -5,6 +5,7 @@ import {
   ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
   House, LoaderCircle, LockKeyhole, Plus, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
+import { droppedAddress } from '../../shared/addresses'
 import { isLocalProject } from '../../shared/local-edit'
 import type { Shortcut, Site } from '../../shared/types'
 import {
@@ -203,6 +204,14 @@ watch([() => state.value.active, () => active.value?.locked], () => {
   url.value = locationText.value
   nextTick(() => tabs.value?.querySelector('.current')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
 })
+async function openDropped(event: DragEvent) {
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  if (!files.length) return
+  event.preventDefault()
+  const addresses = files.map(file => droppedAddress(api.droppedPath(file))).filter(url => !!url)
+  if (!addresses.length) return toast('不支持此文件类型')
+  for (const url of addresses) await act({ type: 'open', url })
+}
 function submit() {
   const chosen = suggestionIndex.value >= 0 ? suggestions.value[suggestionIndex.value] : undefined
   const value = (chosen?.url ?? url.value).trim()
@@ -321,7 +330,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <main :class="{ resizing }" @keydown.esc="picking && togglePicker()">
+  <main :class="{ resizing }" @dragover="($event.dataTransfer?.types.includes('Files')) && $event.preventDefault()" @drop="openDropped" @keydown.esc="picking && togglePicker()">
     <div class="tabstrip" :class="{ mac }">
       <div ref="tabs" class="tabs" @wheel="e => { if (tabs) tabs.scrollLeft += e.deltaY }">
         <template v-for="(tab, index) in state.tabs" :key="tab.id">

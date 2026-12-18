@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, type WebContents } from 'electron'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -14,6 +14,8 @@ import { thinkingLevels } from './agent'
 import { contextWindowLimit, maxOutputLimit, supportsImages } from './model-catalog'
 import { webPartition } from './browser-store'
 import { createUpdater } from './updater'
+
+protocol.registerSchemesAsPrivileged([{ scheme: 'chengzi', privileges: { standard: true, stream: true } }])
 
 const directory = resolve(process.env.CHENGZI_HOME || join(homedir(), '.chengzi-browser'))
 mkdirSync(directory, { recursive: true, mode: 0o700 })
@@ -179,7 +181,7 @@ async function start() {
         if (/^login-accounts-p_[a-z0-9_]{1,64}\.json(?:\.tmp)?$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }
-        if (/^(?:tabs|profiles|schedules|providers|model|permissions|workspace-recent)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
+        if (/^(?:tabs|profiles|schedules|providers|model|permissions|workspace-recent|deletion)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }
       }
@@ -192,6 +194,7 @@ async function start() {
     }
   })
   handle('skills', () => assistant.skills.list())
+  handle('useTrash', (enabled?: boolean) => enabled === undefined ? workspaces.useTrash : workspaces.setUseTrash(enabled))
   handle('recent', async () => ({ home: homedir(), ...await workspaces.recent() }))
   handle('workspace', path => workspaces.choose(win, path))
   handle('backgroundTasks', sessionId => background.list({ sessionId }))

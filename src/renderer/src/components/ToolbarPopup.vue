@@ -3,11 +3,11 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import {
   ArrowRight, BookMarked, ChevronRight, Download, History, Info, Minus, NotebookPen,
-  Plus, Search, Settings, X
+  Plus, Search, Settings, Tv, X
 } from 'lucide-vue-next'
 import {
   act, active, barFolder, bookmarks, dialog, folderOf, folders, justAdded, keys,
-  manage, marked, mod, popup, toast, type Popup
+  manage, marked, mod, navigate, popup, toast, type Popup
 } from '@/stores/browser'
 import DownloadsPanel from './DownloadsPanel.vue'
 import QuickSites from './QuickSites.vue'
@@ -119,6 +119,7 @@ onUnmounted(() => clearTimeout(hover))
         <button class="row option" data-sub="history" :aria-expanded="sub === 'history'"
           @click="openSub('history', $event.currentTarget as HTMLElement, true)"><History />历史记录<ChevronRight /></button>
         <button class="row option" @click="manage('downloads')"><Download />下载记录<small>{{ keys.downloads }}</small></button>
+        <button class="row option" @click="navigate('chengzi://mytv', true)"><Tv />橙子播放器</button>
         <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
         <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>

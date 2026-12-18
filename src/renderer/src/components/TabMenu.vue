@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canAssist } from '../../../shared/addresses'
 /**
  * 标签页右键菜单。用 Popover API 贴在点击位置，避免被标签栏裁掉；
  * 关闭相关动作改在主进程批量处理，这里只发动作。
@@ -66,7 +67,7 @@ onUnmounted(() => {
     <button class="row" role="menuitem" @click="run({ type: 'open', after: tab.id })">
       <Plus />在右侧新增标签页
     </button>
-    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.error || !/^https?:\/\//i.test(tab.url)" @click="assist">
+    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.error || !canAssist(tab.url)" @click="assist">
       <Sparkles />让 AI 操作此页
     </button>
     <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page" @click="run({ type: 'reload', id: tab.id })">

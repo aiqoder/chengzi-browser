@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { canAssist, droppedAddress } from '../../../shared/addresses'
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, CalendarClock, ChevronDown, Copy, FileText, FolderOpen, Globe2, History, ImagePlus, LoaderCircle,
   MessageCircle, MessageSquarePlus, MousePointer2, Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText,
-  SquareDashedMousePointer, Settings2, Sparkles, Square, X
+  Pencil, Trash2, SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent } from '../../../shared/turn'
 import type { EditBlock } from '../../../shared/local-edit'
@@ -18,6 +19,7 @@ import BackgroundTasks from './composer/BackgroundTasks.vue'
 import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
+import ChatPlan from './ChatPlan.vue'
 import TurnTimeline from './TurnTimeline.vue'
 import AnswerBody from './AnswerBody.vue'
 import orange from '@/assets/orange.svg'
@@ -33,6 +35,7 @@ watch(current, id => { if (id) lastChat.value = id })
 // 标签绑定只在本次浏览器会话内有效，不随历史对话写盘。
 const targets = ref(new Map<string, string>())
 const block = shallowRef<EditBlock>()
+function sourcePath(url: string) { return decodeURIComponent(new URL(url).pathname) }
 function blockLabel(selection: EditBlock) {
   return selection.selector.split(' > ').at(-1)
 }
@@ -43,12 +46,31 @@ const page = computed(() => targetId.value
 const targetError = computed(() => {
   if (!targetId.value) return ''
   if (!page.value) return '目标标签已关闭'
-  if (page.value.error || !/^https?:\/\//i.test(page.value.url)) return '目标网页不可用'
+  if (page.value.error || !canAssist(page.value.url)) return '目标网页不可用'
   if (block.value && (page.value.url !== block.value.url || page.value.documentId !== block.value.documentId)) return '页面已变化，请重新选择区块'
   if (block.value && page.value.loading) return '目标网页正在加载'
   return page.value.locked && !running.value ? '目标网页正忙' : ''
 })
 const chat = computed(() => list.value.find(c => c.id === current.value))
+const latest = computed(() => chat.value?.turns.at(-1))
+const editing = ref<Turn>()
+const revision = ref('')
+watch(current, () => { editing.value = undefined })
+function editTurn(turn: Turn) {
+  editing.value = turn
+  revision.value = turn.prompt
+}
+function deletePair(turn: Turn) {
+  const owner = chat.value
+  if (!owner || running.value || !owner.turns.includes(turn)) return
+  if (owner.turns.length === 1) return remove(owner, true)
+  if (!window.confirm('删除这条提问及对应的 AI 回复？')) return
+  if (editing.value === turn) editing.value = undefined
+  expanded.value.delete(turn.id)
+  owner.turns.splice(owner.turns.indexOf(turn), 1)
+  owner.updated = Date.now()
+  persist(owner, true)
+}
 const readonly = computed(() => !!chat.value && (!model.value || chat.value.service !== service.value))
 const pending = ref(new Set<string>())
 const progress = ref<Record<string, string>>({})
@@ -89,7 +111,7 @@ const options = computed(() => chat.value?.settings ?? fresh.value)
 const editHint = computed(() => {
   if (!block.value) return ''
   if (!tools.value) return '请选择支持文件工具的 OpenAI 兼容或 Anthropic 模型'
-  if (!options.value.workspace) return '请选择该项目的源码目录'
+  if (!block.value.url.startsWith('file:') && !options.value.workspace) return '请选择该项目的源码目录'
   return ''
 })
 const expanded = ref(new Set<string>())
@@ -182,9 +204,10 @@ function drop(e: DragEvent) {
   }
   const file = files[0]
   if (!file) return
+  const path = api.droppedPath(file)
+  if (droppedAddress(path)) return
   e.preventDefault()
   e.stopPropagation()
-  const path = api.droppedDirectory(file)
   if (path) void workspace(path)
 }
 
@@ -340,13 +363,23 @@ function openChat(c: Chat) {
   restore()
   focus()
 }
-function remove(c: Chat) {
-  if (!window.confirm(c.schedule ? '删除对话及对应的任务执行结果？' : '删除这条对话？')) return
+function remove(c: Chat, lastPair = false) {
+  const message = c.schedule ? '删除对话及对应的任务执行结果？' : lastPair
+    ? '删除最后一轮问答并结束此会话的后台任务？' : '删除这条对话？'
+  if (!window.confirm(message)) return
   c.turns.forEach(t => { if (pending.value.has(t.id)) api.stop(t.id) })
   forget(c)
   targets.value.delete(c.id)
   positions.delete(c.id)
-  if (current.value === c.id) newChat()
+  if (current.value !== c.id) return
+  const unsent = { text: draft.value, images: shots.value, skills: selectedSkills.value, selection: block.value }
+  newChat()
+  if (lastPair) {
+    draft.value = unsent.text
+    shots.value = unsent.images
+    selectedSkills.value = unsent.skills
+    block.value = unsent.selection
+  }
 }
 async function execute(turn: Turn) {
   const action = turn.action
@@ -394,13 +427,14 @@ function toggleStep(turn: Turn, id: string) {
   step.expanded = !step.expanded
   persist(chat.value)
 }
-function collapse(turn: Turn, key: 'collapsed' | 'planCollapsed', value: boolean) {
-  turn[key] = value
+function collapse(turn: Turn, value: boolean) {
+  turn.collapsed = value
   if (chat.value) persist(chat.value)
 }
 
-async function send(value = draft.value, retry?: Turn) {
-  if (retry && (retry.editLabel || block.value)) {
+async function send(value = draft.value, retry?: Turn, revise = false) {
+  if (revise && retry?.editLabel && !block.value) return toast('请先在编辑模式重新选择区块')
+  if (!revise && retry && (retry.editLabel || block.value)) {
     if (!draft.value) draft.value = retry.prompt
     focus()
     return toast(block.value ? '请核对区块和修改要求后发送' : '请在编辑模式重新选择区块后发送')
@@ -436,7 +470,11 @@ async function send(value = draft.value, retry?: Turn) {
   menu.value = ''
   const c = chat.value!
   const id = crypto.randomUUID()
-  const completed = c.turns.filter(t => !t.error && t.text && t !== retry)
+  const index = retry && revise ? c.turns.indexOf(retry) : c.turns.length
+  if (index < 0) return
+  if (revise && index < c.turns.length - 1 &&
+      !window.confirm('重新发送将替换这轮问答并移除后续对话，继续吗？')) return
+  const completed = c.turns.slice(0, index).filter(t => !t.error && t.text && t !== retry)
   const history: ChatRequest['history'] = completed.slice(-6)
     .flatMap(t => [{ role: 'user' as const, content: t.prompt.slice(0, 6000) },
       { role: 'assistant' as const, content: t.text.slice(0, 6000) }])
@@ -445,6 +483,12 @@ async function send(value = draft.value, retry?: Turn) {
     ? await Promise.all(images.map(image => toThumbnail(image)))
     : images
   if (selection !== block.value || c !== chat.value || running.value) return
+  if (revise) {
+    if (c.turns[index] !== retry || editing.value !== retry) return
+    c.turns.splice(index)
+  }
+  editing.value = undefined
+  c.updated = Date.now()
   c.turns.push({ id, prompt, text: '', steps: [], images: thumbnails, editLabel: selection && blockLabel(selection),
     skills: [...(retry?.skills ?? selectedSkills.value)], started: Date.now() })
   const turn = c.turns.at(-1)!
@@ -452,9 +496,11 @@ async function send(value = draft.value, retry?: Turn) {
   persist(c, true)
   pending.value.add(id)
   block.value = undefined
-  draft.value = ''
-  selectedSkills.value = []
-  shots.value = []
+  if (!retry) {
+    draft.value = ''
+    selectedSkills.value = []
+    shots.value = []
+  }
   scroll()
   try {
     await api.ask({ id, prompt, editBlock: selection, images, history, skippedMessages: Math.max(0, completed.length - 6) * 2,
@@ -508,8 +554,8 @@ async function send(value = draft.value, retry?: Turn) {
           <p>{{ targetError }}，请重新选择或移除目标。</p>
         </template>
         <template v-else-if="block">
-          <p>已选中页面区块。核对源码目录后，告诉我想怎么改。</p>
-          <button v-if="tools && !options.workspace" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
+          <p>已选中页面区块。请核对编辑目标，告诉我想怎么改。</p>
+          <button v-if="tools && !options.workspace && !block.url.startsWith('file:')" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
         </template>
         <template v-else-if="page?.url && !page.error && !page.locked">
           <div v-if="!targetId" class="row page-context"><span class="clip">{{ page.title }}</span></div>
@@ -528,18 +574,32 @@ async function send(value = draft.value, retry?: Turn) {
         <div v-if="turn.images?.length" class="asked-shots">
           <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
         </div>
-        <div class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
-        <div class="meta">
+        <div v-if="editing === turn" class="revision">
+          <textarea v-model="revision" class="field" rows="4" maxlength="12000" aria-label="编辑提问" @keydown.esc="editing = undefined" />
+          <div class="row">
+            <span class="spacer" />
+            <UiButton size="small" @click="editing = undefined">取消</UiButton>
+            <UiButton type="primary" size="small" :disabled="!revision.trim() || !!running" @click="send(revision, turn, true)">重新发送</UiButton>
+          </div>
+        </div>
+        <div v-else class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
+        <div class="row meta">
+          <button class="ico" title="复制提问" @click="copy(turn.prompt)"><Copy /></button>
+          <button v-if="!readonly && !running && editing !== turn" class="ico" title="编辑并重新发送" @click="editTurn(turn)"><Pencil /></button>
+          <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
           <UiButton v-if="turn.prompt.length > 160 || turn.prompt.split('\n').length > 6" size="tiny" quaternary
             @click="expanded.has(turn.id) ? expanded.delete(turn.id) : expanded.add(turn.id)">{{ expanded.has(turn.id) ? '收起' : '展开' }}</UiButton>
           {{ time(turn.started) }}
         </div>
-        <div class="row by"><img :src="orange" width="20" alt="">橙子 <span class="muted clip">{{ chat?.name }}</span></div>
+        <div class="row by"><img :src="orange" width="20" alt="">橙子 <span class="muted clip">{{ chat?.name }}</span>
+          <span v-if="turn.tokenRate" class="rate" :title="turn.estimatedRate ? '按流式文本估算' : '最近一次模型调用每秒输出的 token 数，含首字等待'">{{ turn.estimatedRate ? '≈' : '' }}{{ turn.tokenRate.toFixed(1) }} token/s</span>
+        </div>
         <div class="answer">
         <TurnTimeline :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
-          :collapsed="turn.collapsed" :plan-collapsed="turn.planCollapsed"
-          @update:collapsed="collapse(turn, 'collapsed', $event)" @update:plan-collapsed="collapse(turn, 'planCollapsed', $event)"
+          :collapsed="turn.collapsed"
+          @update:collapsed="collapse(turn, $event)"
           @toggle="toggleStep(turn, $event)" @retry="send(turn.prompt, turn)" />
+        <ChatPlan v-if="turn !== latest && turn.plan?.length && turn.collapsed === false" :turn="turn" :running="false" />
         <AnswerBody v-if="turn.text" :text="turn.text" :running="pending.has(turn.id)" @click="clickLink" />
         <div v-if="turn.error" class="failure">{{ turn.error }}</div>
         <div v-if="turn.action" class="action">
@@ -550,6 +610,7 @@ async function send(value = draft.value, retry?: Turn) {
         <div v-if="pending.has(turn.id) && !turn.steps.length && !turn.plan?.length" class="row muted"><LoaderCircle class="spin" />{{ progress[turn.id] || '处理中…' }}</div>
         <div v-else-if="!pending.has(turn.id)" class="row tools">
           <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
+          <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
           <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
           <button v-if="!readonly && !running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turn.prompt, turn)"><RefreshCw /></button>
         </div>
@@ -557,6 +618,7 @@ async function send(value = draft.value, retry?: Turn) {
       </article>
     </div>
     <BackgroundTasks v-if="chat" :key="chat.id" :session-id="chat.id" :visible="panel === 'chat'" />
+    <ChatPlan class="floating-plan" v-if="latest?.plan?.length" :key="latest.id" :turn="latest" :running="!!running" />
     <footer v-if="readonly"><p class="muted">模型服务已变更，原会话只读。</p><button class="primary" @click="newChat">开始新对话</button></footer>
     <footer v-else @dragover.prevent @drop.capture="drop">
       <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>
@@ -586,7 +648,8 @@ async function send(value = draft.value, retry?: Turn) {
           <button v-if="!running" class="ico" title="移除指定网页" @click="targets.delete(current); focus()"><X /></button>
         </div>
         <div v-if="block && !targetError" class="edit-hint">
-          <button v-if="tools" class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+          <span v-if="tools && block.url.startsWith('file:')">本地源码 · {{ sourcePath(block.url) }}</span>
+          <button v-else-if="tools" class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen />{{ options.workspace ? '源码目录 · ' + shorten(options.workspace) : editHint }}<ChevronDown />
           </button>
           <span v-else>{{ editHint }}</span>
@@ -660,7 +723,11 @@ article { max-width:800px; margin:0 auto 26px }
 .folded { display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden }
 .asked-shots { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; max-width:88%; margin-left:auto; margin-bottom:6px }
 .asked-shots img { width:96px; height:96px; object-fit:cover; border-radius:10px; border:1px solid var(--ec-border) }
-.meta { text-align:right; margin-top:4px; color:var(--muted); font-size:10px }
+.revision textarea { resize:vertical; width:100%; max-height:40vh; padding:10px; line-height:1.6; margin-bottom:6px }
+.rate { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums }
+.meta .ico { width:24px; height:24px }
+.meta svg { width:14px; height:14px }
+.meta { justify-content:flex-end; gap:3px; text-align:right; margin-top:4px; color:var(--muted); font-size:10px }
 .by { margin:16px 0 8px; font-weight:600; font-size:13px }
 .by span,.tools,.tip { font-size:11px; color:var(--muted); font-weight:400 }
 .answer :deep(.answer-body) { font-size:14px; line-height:1.8; color:var(--secondary) }
@@ -670,6 +737,7 @@ article { max-width:800px; margin:0 auto 26px }
 .action pre { max-height:220px; overflow:auto; white-space:pre-wrap; font-size:12px }
 .action .ui-btn + .ui-btn { margin-left:8px }
 footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,36px) 18px; position:relative }
+.floating-plan { flex:none; margin:0 min(4cqw,36px); box-shadow:var(--shadow); border-radius:10px }
 .unread.ui-btn { position:absolute; right:16px; bottom:100%; box-shadow:var(--shadow); background:var(--paper) }
 .watch-task { background:linear-gradient(110deg,var(--tint),var(--soft)); padding:11px 14px; border-radius:12px;
   width:100%; margin-bottom:8px; gap:12px; font-size:12px; text-align:left }

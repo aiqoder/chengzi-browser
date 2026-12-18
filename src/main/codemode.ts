@@ -132,7 +132,8 @@ export function createHost(
         const value = await pending
         abort.throwIfAborted()
         step.status = 'done'
-        if (name === 'rm') step.result = 'kind' in value && value.kind === 'directory' ? '已删除依赖库目录' : '已删除'
+        if (name === 'rm') step.result = 'trashed' in value && value.trashed
+          ? (process.platform === 'darwin' ? '已移到废纸篓' : '已移到回收站') : '已永久删除'
         else if (background && 'id' in value) step.result = `已启动 · ${value.id}`
         else if (Array.isArray(value)) step.result = `${value.length} 个后台任务`
         else if ('status' in value) step.result = { running: '运行中', stopped: '已停止', failed: '失败', done: '已完成' }[value.status]

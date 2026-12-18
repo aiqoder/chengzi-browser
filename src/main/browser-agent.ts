@@ -9,6 +9,10 @@ import { auditPage } from './agent-audit'
 import { analyzeTrace } from './agent-trace'
 import { openCdp, type CdpSession, type LogpointSpec } from './browser-cdp'
 import { fetchToFile } from './browser-fetch'
+import { parsePlayer, playerAddress } from '../shared/addresses'
+import { fileURLToPath } from 'node:url'
+import { controlPlayer } from './player'
+import type { WorkspaceFiles } from './workspace-files'
 import { httpUrl } from './browser-store'
 import { internalPages, pageTitles, type ManagementPage } from '../shared/browser-extra'
 
@@ -81,6 +85,7 @@ export const commands = {
   headers: { title: '额外请求头', args: 'JSON|clear' },
   storage: { title: '读取 localStorage', args: '' },
   // 媒体
+  player: { title: '控制播放器', args: 'open|play|pause|seek|volume|mute|unmute|rate|status, [地址或数值]' },
   media: { title: '识别媒体', args: '[名称关键词]' },
   download: { title: '下载媒体', args: '网址|ref, [并发数1-8 或 超时毫秒]（不给则找页面里的媒体）' },
   diagnostics: { title: '加载与控制台诊断', args: '' }
@@ -190,22 +195,23 @@ function webOnly(command: string, raw: string): never {
 export const browserHelp = `调用本工具操作当前标签，不要写脚本。action 是命令名，target、value 依次是该命令的参数。
 观察：snapshot（页面结构树，带 ref）/ elements（控件列表）/ find（按文本找）/ query（CSS 选择器）/ get（title|url|text|html|selection|ref）/ state（控件状态与选项）/ inspect / styles（计算样式与命中规则）/ box（坐标）/ screenshot（视口、整页或元素截图）/ resize（宽, 高）/ audit（无障碍、SEO、最佳实践、agent 可操作性审计）。
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
-导航：open（新标签打开 http(s) 网址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
+导航：open（优先复用已打开的同站点标签，支持 http(s) 和 chengzi://mytv/?url=播放地址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
 交给用户：当用户要求打开或保留页面供其使用，或还需用户登录、验证、确认、提交或继续操作时，离开该标签或结束前调用 handoff，target 写接手原因。需要接手时会保留本会话的整个标签页组，否则任务结束后整组自动关闭。仅供查询的中间页无需调用 handoff。
 应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings）；downloads 命令直接返回下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
+橙子播放器：播放网络流（如 m3u8）或本地音视频时用 player，target 填 open，value 填 http(s) 地址或本地绝对路径。控制已打开的播放器时直接用 player，target 填 play、pause、mute、unmute、status、seek（value 填秒数）、volume（0 到 1）或 rate（0.25 到 4），无需重复打开。用 status 核对播放状态。
 媒体：media（识别页面音视频）/ download（target 写网址或 ref，不给则自动找页面里的媒体；value 为并发数 1–8 或超时毫秒）/ diagnostics。download 由主进程直连下载：自动带当前页的 Cookie 与 Referer，不受“无用户手势”下载限制，并且等文件真正落盘后才返回路径、大小和相对工作目录的路径，不需要再轮询 downloads。blob: 流不能直接下载：先用 eval 从播放信息里取真实分片地址，再把地址作为 download 的 target；音视频两个分片下载完成后调用 ffmpeg，command 填 merge，合成一个 mp4。
 ref 由 snapshot、elements、find、query 产生；不要猜 ref。ref 只在产生它的那份文档里有效：同一文档内的路由变化（SPA 换地址）不影响它们，跨文档导航或刷新后必须重新 snapshot。
 点链接、提交表单引起跳转是正常的，不会让任务失败：跳转后会自动跟到新页面，旧 ref 作废，重新 snapshot 即可。报错里会给出跳转前的地址，要回去就把 goto 的 target 填 back。用 trail 可以看这个标签依次到过哪些页面、现在在哪。
-在独立的后台标签中工作，打开网址时用 open，不要占用或改写用户原来的网页。用户明确要求读取或操作当前网页时，使用提问时绑定的网页。用户切换标签不影响任务，switchTab 仅切换你的操作目标，不改变用户正在看的页面。closeTab 只关闭本次任务新建的临时标签。`
+打开网站使用 open，优先复用已有标签。站点首页会复用正在浏览的子页面，先观察返回的实际地址和内容，需要精确导航再用 goto。用户明确要求读取或操作当前网页时，使用提问时绑定的网页。用户切换标签不影响任务，switchTab 仅切换你的操作目标，不改变用户正在看的页面。closeTab 只关闭本次任务新建的临时标签。`
 
 /** One serial browser lane per turn. */
 export function createBrowserAgent(
   browser: Browser, tab: { id?: string }, policy: Policy, id: string,
   signal: AbortSignal, send: (event: ChatEvent) => void,
   /** 本会话的默认工作目录（downloads/yyyy-mm-dd/会话id），由调用方按会话创建 */
-  workspace: string
+  workspace: string, mediaFiles?: WorkspaceFiles
 ) {
   // 定时执行没有起始网页，首次 open 后才绑定后台标签。
   const background = !tab.id
@@ -305,7 +311,7 @@ export function createBrowserAgent(
     const back = stale.from
     throw new Error(
       `页面已从 ${back} 跳到 ${bound.url || '新页面'}，旧 ref 全部失效。` +
-      `先 snapshot（或 elements/find/query）拿新 ref；要回上一页用 goto("back")，或 open("${back}") 在新标签打开。`
+      `先 snapshot（或 elements/find/query）拿新 ref；要回上一页用 goto("back")，或 open("${back}") 重新打开。`
     )
   }
 
@@ -426,15 +432,31 @@ export function createBrowserAgent(
       browser.keepAgentTab(id, tabId)
       return { kept: true, reason: arg }
     }
-    if (background && ['tabs', 'switchTab', 'closeTab', 'panel', 'screenshot', 'screencast', 'resize', 'emulate'].includes(name)) {
+    if (background && ['player', 'tabs', 'switchTab', 'closeTab', 'panel', 'screenshot', 'screencast', 'resize', 'emulate'].includes(name)) {
       throw new Error('定时任务仅可在自己的后台标签内操作')
     }
-    if (name === 'newTab' || name === 'open' || (name === 'goto' && tabId === tab.id && httpUrl(arg))) {
-      const url = httpUrl(arg)
+    const player = name === 'player' && arg === 'open' ? playerAddress(value)
+      : ['open', 'goto', 'newTab'].includes(name) ? parsePlayer(arg) : undefined
+    if (name === 'player' && arg === 'open' && !player) throw new Error('请提供网络媒体地址或本地音视频绝对路径')
+    if (player || name === 'newTab' || name === 'open' || (name === 'goto' && tabId === tab.id && httpUrl(arg))) {
+      if (player) {
+        if (background) throw new Error('定时任务不支持开启播放器')
+        const source = new URL(player).searchParams.get('url')
+        if (source?.startsWith('file:')) {
+          if (!mediaFiles || !policy.settings.files) throw new Error('当前策略禁止读取本地媒体')
+          const file = mediaFiles.resolve(workspace, fileURLToPath(source))
+          if (policy.fileRule(workspace, file, false) === 'deny' || !(await mediaFiles.inspect(file, 'media')).isFile()) {
+            throw new Error('无法读取该媒体文件')
+          }
+          abort.throwIfAborted()
+        }
+      }
+      const url = player ?? httpUrl(arg)
       if (!url) webOnly(name === 'open' ? 'open' : 'newTab', arg)
       if (!policy.settings.navigation || !policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
-      select(browser.openAgentTab(url, id), step)
+      select(browser.openAgentTab(url, id, name === 'goto' ? 'goto' : 'open'), step)
       await settle(abort)
+      if (player) browser.keepAgentTab(id, tabId)
       return { opened: true, url: bound.url, origin: new URL(bound.url).origin, index: browser.agentTabs(id).findIndex(item => item.id === tabId) }
     }
 
@@ -483,6 +505,12 @@ export function createBrowserAgent(
       return { closed: true, remaining: browser.agentTabs(id).length }
     }
 
+    if (name === 'player' && (!tabId || !parsePlayer(target().url))) {
+      const existing = browser.agentPlayer(id)
+      if (!existing) throw new Error('请用 tabs 找到播放器并切换到目标标签，或用 player open 打开媒体')
+      select(existing, step)
+      await settle(abort)
+    }
     if (!tabId) throw new Error('请先用 open 打开网址')
     browser.lockAgentTab(id, tabId)
     const effect = name === 'click' || name === 'dblclick' ? 'click'
@@ -509,6 +537,12 @@ export function createBrowserAgent(
       }
     }
     if (name !== 'goto' && !live.ready) throw new Error('请先打开网页并等待加载完成')
+
+    if (name === 'player') {
+      if (!parsePlayer(live.url) || !live.wc) throw new Error('请先用 player open 打开媒体或切换到播放器标签')
+      browser.keepAgentTab(id, tabId)
+      return controlPlayer(live.wc, arg || 'status', value)
+    }
 
     // ---- 导航 ----
     if (name === 'goto') {

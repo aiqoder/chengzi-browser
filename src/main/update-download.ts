@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, createReadStream, createWriteStream } from 'node:fs'
 import { access, lstat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -19,8 +20,8 @@ function sources() {
 }
 
 async function fromRelease<T>(path: string, maxBytes: number, signal: AbortSignal,
-  consume: (body: AsyncIterable<Uint8Array>) => Promise<T>) {
-  for (const prefix of sources()) {
+  consume: (body: AsyncIterable<Uint8Array>) => Promise<T>, prefixes: string[]) {
+  for (const prefix of prefixes) {
     signal.throwIfAborted()
     const controller = new AbortController()
     const timeout = maxBytes <= 65536 ? 8000 : 30000
@@ -55,12 +56,26 @@ async function fromRelease<T>(path: string, maxBytes: number, signal: AbortSigna
   throw new Error('无法获取或验证更新，请检查网络及代理设置。')
 }
 
-export function latest(signal: AbortSignal) {
-  return fromRelease('latest/download/update.json', 65536, signal, async body => {
-    const chunks = []
-    for await (const chunk of body) chunks.push(chunk)
-    return readManifest(Buffer.concat(chunks).toString(), `${process.platform}-${process.arch}`)
-  })
+export async function latest(signal: AbortSignal) {
+  const prefixes = sources()
+  const manifest = (order: string[], abort: AbortSignal) =>
+    fromRelease('latest/download/update.json', 65536, abort, async body => {
+      const chunks = []
+      for await (const chunk of body) chunks.push(chunk)
+      return readManifest(Buffer.concat(chunks).toString(), `${process.platform}-${process.arch}`)
+    }, order)
+  if (process.env.CHENGZI_GITHUB_PROXY?.trim()) return { ...await manifest(prefixes, signal), prefixes }
+
+  // 仅对小清单竞速。直连较慢时启动镜像，安装包只从签名验证通过的最快线路开始下载。
+  const race = new AbortController()
+  const abort = AbortSignal.any([signal, race.signal])
+  try {
+    return await Promise.any(prefixes.map(async (prefix, index) => {
+      if (index) await delay(index * 600, undefined, { signal: abort })
+      const data = await manifest([prefix], abort)
+      return { ...data, prefixes: [prefix, ...prefixes.filter(other => other !== prefix)] }
+    }))
+  } finally { race.abort() }
 }
 
 async function cacheDirectory(home: string) {
@@ -84,7 +99,7 @@ export async function verified(path: string, file: PackageInfo) {
 }
 
 export async function download(home: string, version: string, file: PackageInfo,
-  signal: AbortSignal, progress: (percent: number) => void) {
+  signal: AbortSignal, progress: (percent: number) => void, prefixes = sources()) {
   const path = join(await cacheDirectory(home), file.name)
   if (await verified(path, file).catch(() => false)) return path
   return fromRelease(`download/v${version}/${file.name}`, file.size, signal, async body => {
@@ -108,5 +123,5 @@ export async function download(home: string, version: string, file: PackageInfo,
     } finally {
       await rm(temp, { force: true })
     }
-  })
+  }, prefixes)
 }

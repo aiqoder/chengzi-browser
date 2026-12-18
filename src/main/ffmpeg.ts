@@ -39,7 +39,7 @@ async function executable(file: string) {
   } catch { return false }
 }
 
-async function locate(name: 'ffmpeg' | 'ffprobe') {
+export async function locate(name: 'ffmpeg' | 'ffprobe') {
   if (located.has(name)) return located.get(name)!
   let path: string | null = null
   const custom = process.env[name === 'ffmpeg' ? 'CHENGZI_FFMPEG' : 'CHENGZI_FFPROBE']
@@ -59,7 +59,7 @@ export function resetMediaBinaries() {
 }
 
 /** 子进程环境只保留必要变量，避免代理等配置让 ffmpeg 走网络。 */
-function environment() {
+export function environment() {
   const keep = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SYSTEMROOT', 'WINDIR']
   const env: Record<string, string> = { AV_LOG_FORCE_NOCOLOR: '1' }
   for (const key of keep) {

@@ -1,4 +1,4 @@
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
 
 // 独立的沙箱 preload，不向网页暴露应用窗口的 bridge。
 const login = /登录|登錄|登入|sign[\s_-]*in|log[\s_-]*in/i
@@ -98,3 +98,24 @@ function install() {
 }
 
 if (process.isMainFrame && /^https?:$/.test(location.protocol)) install()
+
+// 尊重网页自己处理的上传区域，只接管真实文件的默认拖放。
+if (process.isMainFrame) {
+  window.addEventListener('dragover', event => {
+    if (event.dataTransfer?.types.includes('Files') && !(event.target instanceof HTMLInputElement)) event.preventDefault()
+  })
+  window.addEventListener('drop', event => {
+    if (!event.isTrusted || event.defaultPrevented || event.target instanceof HTMLInputElement) return
+    const files = Array.from(event.dataTransfer?.files ?? [])
+    if (!files.length) return
+    event.preventDefault()
+    ipcRenderer.send('files:dropped', files.map(file => webUtils.getPathForFile(file)).filter(Boolean))
+  })
+  if (location.protocol === 'chengzi:') {
+    window.addEventListener('change', event => {
+      if (!event.isTrusted || !(event.target instanceof HTMLInputElement) || event.target.type !== 'file') return
+      const file = event.target.files?.[0]
+      if (file) ipcRenderer.send('files:dropped', [webUtils.getPathForFile(file)])
+    })
+  }
+}

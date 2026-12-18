@@ -1,3 +1,4 @@
+import { localFile, mediaFile, parsePlayer, playerAddress } from '../../../shared/addresses'
 import { computed, ref, watch } from 'vue'
 import { internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
 import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../shared/types'
@@ -244,6 +245,9 @@ export function searchURL(query: string) {
 export function address(input: string, allowSearch = true): string | undefined {
   const raw = input.trim()
   if (!raw) return
+  if (/^chengzi:/i.test(raw)) return parsePlayer(raw)
+  const file = localFile(raw)
+  if (file) return mediaFile.test(new URL(file).pathname) ? playerAddress(file) : file
   // 右键「查看网页源代码」打开的标签，地址栏里带 view-source: 前缀，回车可按原样重新加载。
   if (/^view-source:/i.test(raw)) {
     const inner = address(raw.slice('view-source:'.length), false)
@@ -263,7 +267,7 @@ export function address(input: string, allowSearch = true): string | undefined {
 
 export function navigate(value: string, fresh = false, allowSearch = true) {
   const url = address(value, allowSearch)
-  if (!url) { toast('不支持的地址，请使用 HTTP 或 HTTPS'); return }
+  if (!url) { toast('地址无效，请使用 HTTP、HTTPS、本地文件或橙子内部地址'); return }
   dialog.value = ''
   popup.value = ''
   void act({ type: fresh || active.value?.locked ? 'open' : 'navigate', url })

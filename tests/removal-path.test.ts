@@ -29,6 +29,9 @@ test('rm 只整棵删除依赖库，bash 不能代替 rm', async () => {
   const workspaces = new Workspaces(data)
   const ctx = { root: project, sessionId: 'session-test', signal: AbortSignal.timeout(10_000), private: true }
   try {
+    assert.equal(workspaces.useTrash, true)
+    workspaces.setUseTrash(false)
+    assert.equal(new Workspaces(data).useTrash, false)
     mkdirSync(join(project, 'src'))
     writeFileSync(join(project, 'src', 'a.txt'), 'keep')
     mkdirSync(join(project, 'node_modules', 'pkg'), { recursive: true })

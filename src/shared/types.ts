@@ -127,10 +127,11 @@ export interface Turn {
   images?: ImageAttachment[]
   plan?: TodoItem[]
   collapsed?: boolean
-  planCollapsed?: boolean
   started: number
   duration?: number
   tokens?: number
+  tokenRate?: number
+  estimatedRate?: boolean
   error?: string
   action?: Proposal
   skills: string[]
@@ -143,7 +144,7 @@ export interface Chat {
 export type ChatEvent =
   | { id: string; type: 'timeline'; step: TimelineStep }
   | { id: string; type: 'plan'; todos: TodoItem[] }
-  | { id: string; type: 'usage'; tokens: number }
+  | { id: string; type: 'usage'; tokens: number; rate?: number }
   | { id: string; type: 'text' | 'step' | 'error' | 'status'; value: string }
   | { id: string; type: 'proposal'; action: Proposal }
   | { id: string; type: 'end' }
@@ -183,6 +184,7 @@ export interface UpdateStatus { busy: boolean; message: string }
 export interface Bridge {
   platform: string
   updateStatus(): Promise<UpdateStatus>
+  useTrash(enabled?: boolean): Promise<boolean>
   checkUpdate(): Promise<void>
   onUpdateStatus(callback: (status: UpdateStatus) => void): () => void
   state(): Promise<BrowserState>
@@ -202,7 +204,7 @@ export interface Bridge {
   skills(): Promise<{ name: string; description: string }[]>
   levels(): Promise<string[]>
   workspace(path?: string | null): Promise<string | null>
-  droppedDirectory(file: File): string
+  droppedPath(file: File): string
   recent(): Promise<{ home: string; paths: string[]; selected?: string | null }>
   schedules(): Promise<ScheduledTask[]>
   changeSchedule(change: TaskChange): Promise<void>

@@ -1,3 +1,4 @@
+import { canAssist, droppedAddress, localFile, parsePlayer } from '../shared/addresses'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -5,6 +6,7 @@ import { dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { pageTitles, type ManagementPage } from '../shared/browser-extra'
 import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
+import { bindPlayer } from './player'
 import { Downloads } from './browser-downloads'
 import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
@@ -26,6 +28,7 @@ interface Entry {
    * Agent 用它确认「还是我发起任务时的那一份文档」，ref 也只在这份文档里有效。
    */
   doc: string
+  disposePlayer?: () => void
   pending?: boolean
   find?: number
 }
@@ -189,7 +192,7 @@ export class Browser {
         break
       case 'navigate': {
         const url = pageUrl(action.url)
-        if (!url) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
+        if (!url) throw new Error('不支持的网页、本地文件或播放器地址')
         this.load(entry, url)
         break
       }
@@ -301,7 +304,7 @@ export class Browser {
     if (this.disposed) return
     const { tab } = this.active
     if (!tab.url || tab.error) throw new Error('请先打开网页')
-    if (isSource(tab.url)) return
+    if (isSource(tab.url) || parsePlayer(tab.url)) return
     this.open(`view-source:${tab.url}`)
   }
 
@@ -347,7 +350,7 @@ export class Browser {
     if (id === null) return null
     const { wc, ready, visible, active, url, doc } = this.agentTarget(id)
     if (!wc || !active || !visible || !ready || !isLocalProject(url)) {
-      throw new Error('请在加载完成的 localhost 或 127.0.0.1 页面选择区块')
+      throw new Error('请在加载完成的本地 HTML、localhost 或 127.0.0.1 页面选择区块')
     }
     const controller = this.picker = new AbortController()
     try {
@@ -411,7 +414,7 @@ export class Browser {
       visible: !!view && view === this.visible,
       consoleCounts: { ...consoleCounts },
       ready: !!wc && !wc.isDestroyed() && !tab.error && !tab.loading && !wc.isLoadingMainFrame() &&
-        wc.getURL() === tab.url && !!httpUrl(tab.url)
+        wc.getURL() === tab.url && canAssist(tab.url)
     }
   }
 
@@ -519,12 +522,42 @@ export class Browser {
     else this.publish()
   }
 
-  openAgentTab(url: string, run: string) {
-    const target = httpUrl(url)
-    if (!target) throw new Error('无效的网页地址')
+  private reusableTabs(run: string) {
+    const task = this.runs.get(run)
+    if (!task) return []
+    return this.entries.filter(e => e.partition === task.partition &&
+      !e.tab.error && (!e.lockedBy || e.lockedBy === run) &&
+      (!e.tab.groupId || e.tab.groupId === task.group.id || !this.groups.get(e.tab.groupId)?.ai))
+  }
+
+  openAgentTab(url: string, run: string, mode: 'open' | 'goto' | 'popup' = 'open') {
+    const task = this.runs.get(run)
+    const target = httpUrl(url) ?? parsePlayer(url)
+    if (!task || !target) throw new Error('无效的任务或网页地址')
+    const origin = site(target)
+    const candidates = this.reusableTabs(run)
+      .sort((a, b) => Number(b.lockedBy === run) - Number(a.lockedBy === run) || b.lastUsed - a.lastUsed)
+    const existing = candidates.find(e => e.tab.url === target) ??
+      (mode !== 'popup' && origin && candidates.find(e => !isSource(e.tab.url) && site(e.tab.url) === origin))
+    if (existing) {
+      // 只借用操作锁，不改变原分组、所有权或用户焦点。打开站点首页时保留现有页面状态。
+      this.lockAgentTab(run, existing.tab.id)
+      if (existing.tab.id === task.group.handoffTabId) this.keepAgentTab(run, existing.tab.id)
+      if (existing.tab.url !== target && (mode === 'goto' || target !== origin + '/')) this.load(existing, target)
+      return existing.tab.id
+    }
     const tab = newTab(target)
     this.insert(tab, this.entries.length, true, run)
     return tab.id
+  }
+
+  agentPlayer(run: string) {
+    const task = this.runs.get(run)
+    if (!task) return
+    const players = this.reusableTabs(run).filter(e => parsePlayer(e.tab.url))
+    const previous = players.find(e => e.tab.id === task.group.handoffTabId)
+    if (previous) return previous.tab.id
+    if (players.length === 1) return players[0].tab.id
   }
 
   agentTabs(run: string) {
@@ -633,7 +666,7 @@ export class Browser {
     const entry = this.entries.find(e => e.tab.id === id)
     const wc = entry?.view?.webContents
     if (!entry) throw new Error('提问时的标签已关闭，请打开网页后重新提问')
-    if (!wc || !httpUrl(entry.tab.url)) throw new Error('请先打开要读取的网页')
+    if (!wc || !canAssist(entry.tab.url)) throw new Error('请先打开要读取的网页')
     entry.lastUsed = this.serial++
     const check = () => {
       // 只校验文档身份：同一文档内的路由变化不影响正文，URL 变了也不该判死
@@ -837,6 +870,8 @@ export class Browser {
   private destroy(entry: Entry): void {
     const view = entry.view
     if (!view) return
+    entry.disposePlayer?.()
+    entry.disposePlayer = undefined
     entry.view = undefined
     entry.pending = false
     entry.find = undefined
@@ -864,7 +899,7 @@ export class Browser {
 
   private open(raw: string, background = false, after?: string, partition = webPartition): void {
     const url = raw === '' ? '' : pageUrl(raw)
-    if (url === undefined) throw new Error('不支持的地址，仅允许不含账号密码的 HTTP 或 HTTPS 地址')
+    if (url === undefined) throw new Error('不支持的网页、本地文件或播放器地址')
     const existing = url && this.entries.find(e => e.tab.url === url && e.partition === partition && !e.lockedBy)
     if (existing) {
       if (!background) this.activate(existing)
@@ -936,8 +971,9 @@ export class Browser {
 
   private load(entry: Entry, url: string): void {
     const { tab } = entry
-    if (entry.view?.webContents.isCrashed()) this.destroy(entry)
-    if (!entry.view) entry.view = this.createView(entry)
+    const player = parsePlayer(url)
+    if (entry.view?.webContents.isCrashed() || entry.disposePlayer || player) this.destroy(entry)
+    if (!entry.view) entry.view = this.createView(entry, player)
     const wc = entry.view.webContents
     delete tab.page
     if (tab.url !== url) {
@@ -970,15 +1006,17 @@ export class Browser {
     this.publish()
   }
 
-  private createView(entry: Entry): WebContentsView {
+  private createView(entry: Entry, player?: string): WebContentsView {
     const { tab } = entry
-    const ses = this.sessionFor(entry.partition)
+    const ses = player ? partition('player-' + tab.id) : this.sessionFor(entry.partition)
+    if (player) entry.disposePlayer = bindPlayer(ses, player)
     const accounts = entry.partition === webPartition && !tab.scheduled
     const view = new WebContentsView({
       webPreferences: {
         preload: accounts ? join(__dirname, '../preload/accounts.cjs') : undefined,
         session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false,
         webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
+        autoplayPolicy: player ? 'no-user-gesture-required' : undefined,
         navigateOnDragDrop: false
       }
     })
@@ -987,7 +1025,20 @@ export class Browser {
     const wc = view.webContents
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
-    if (accounts) this.accounts.bind(view, () =>
+    if (accounts) wc.ipc.on('files:dropped', (event, paths: unknown) => {
+      if (!live() || entry !== this.active || this.visible !== view || this.cleaning ||
+          event.senderFrame !== wc.mainFrame || !Array.isArray(paths)) return
+      for (const path of paths) {
+        const address = typeof path === 'string' && droppedAddress(path)
+        if (!address) continue
+        if (player && paths.length === 1 && parsePlayer(address)) {
+          this.load(entry, address)
+          return
+        }
+        try { this.open(address) } catch { break }
+      }
+    })
+    if (accounts && !player) this.accounts.bind(view, () =>
       live() && entry === this.active && this.visible === view && !entry.pending && !tab.error &&
       !this.cleaning ? entry.doc : undefined)
     entry.consoleCounts = { warnings: 0, errors: 0 }
@@ -1006,12 +1057,24 @@ export class Browser {
     })
     wc.on('before-input-event', touch)
     wc.on('before-mouse-event', (_, input) => { if (input.type === 'mouseDown') touch() })
-    // 网页自身发起的跳转仍只放行 http(s)：view-source 只由右键菜单、地址栏和恢复标签发起。
+    // 站点不可导航到本地文件或播放器。播放器换源时重新绑定隔离的协议处理器。
     const filter = (event: { url: string; preventDefault(): void }) => {
-      if (!httpUrl(event.url)) event.preventDefault()
+      if (player) {
+        event.preventDefault()
+        return
+      }
+      if (!httpUrl(event.url) && !(localFile(wc.getURL()) && localFile(event.url))) event.preventDefault()
     }
-    wc.on('will-navigate', filter)
-    wc.on('will-frame-navigate', filter)
+    wc.on('will-navigate', event => {
+      filter(event)
+      if (!player || !live() || entry.lockedBy) return
+      const address = parsePlayer(event.url)
+      if (!address) return void dialog.showMessageBox(this.win, { message: '请输入有效的网络媒体地址或选择本地音视频文件' })
+      setImmediate(() => { if (live() && !entry.lockedBy) this.load(entry, address) })
+    })
+    wc.on('will-frame-navigate', event => {
+      if (!player || !event.isMainFrame) filter(event)
+    })
     wc.on('will-redirect', filter)
     wc.setWindowOpenHandler(({ url, disposition }) => {
       const run = entry.lockedBy
@@ -1020,7 +1083,7 @@ export class Browser {
           if (!live() || run !== entry.lockedBy) return
           // 页面弹窗沿用操作来源，后台任务不会抢焦点或淘汰用户标签。
           if (this.entries.length >= this.limit) return
-          if (run) this.openAgentTab(url, run)
+          if (run) this.openAgentTab(url, run, 'popup')
           else this.open(url, disposition === 'background-tab', undefined, entry.partition)
         })
       }
@@ -1132,7 +1195,9 @@ export class Browser {
     })
     wc.on('destroyed', () => {
       if (entry.view !== view || this.disposed) return
-      entry.view = undefined
+      entry.disposePlayer?.()
+    entry.disposePlayer = undefined
+    entry.view = undefined
       if (this.attached === view) this.detach(view)
       this.fail(entry, '网页已关闭，请重新加载')
     })
@@ -1155,7 +1220,7 @@ export class Browser {
         { label: '重新加载', click: () => this.act({ type: 'reload' }) }
       )
       // 源代码页没有可检查的 DOM，检查与查看源代码对它也不适用。
-      if (page) {
+      if (page && !parsePlayer(tab.url)) {
         const run = (task: () => void) => () => {
           try { task() } catch (error) {
             void dialog.showMessageBox(this.win, { message: (error as Error).message })

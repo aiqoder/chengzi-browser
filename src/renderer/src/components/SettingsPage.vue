@@ -18,9 +18,20 @@ const theme = useThemeStore()
 const update = ref<Awaited<ReturnType<typeof api.updateStatus>>>()
 onUnmounted(api.onUpdateStatus(value => { update.value = value }))
 void api.updateStatus().then(value => { update.value = value })
+const trashName = api.platform === 'darwin' ? '废纸篓' : '回收站'
+const useTrash = ref<boolean>()
+const saving = ref(false)
+async function trashSetting(enabled?: boolean) {
+  if (enabled === false && !window.confirm('关闭后，AI 删除的文件和依赖库目录将永久删除。继续吗？')) return
+  saving.value = true
+  try { useTrash.value = await api.useTrash(enabled) }
+  catch { toast('无法读取或保存删除设置') }
+  finally { saving.value = false }
+}
+void trashSetting()
 const scroll = ref<HTMLElement>()
 const sections = {
-  tabs: { icon: PanelsTopLeft, label: '标签页组', detail: '手动分组、AI 自动分组和网站数据' },
+  tabs: { icon: PanelsTopLeft, label: '标签页与文件', detail: '手动分组、AI 自动分组、网站数据、删除文件、废纸篓和回收站' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
   model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
@@ -111,8 +122,14 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
           </div>
           <div v-else class="content">
             <template v-if="section === 'tabs'">
+              <div class="row setting">
+                <span>删除文件时移到{{ trashName }}<small>适用于 AI 删除的文件和依赖库目录。关闭后将永久删除。</small></span>
+                <span class="spacer" />
+                <UiSwitch :value="useTrash !== false" :disabled="saving || useTrash === undefined"
+                  :aria-label="'删除文件时移到' + trashName" @update:value="trashSetting" />
+              </div>
               <strong>按会话自动分组</strong>
-              <p>AI 打开的页面会放在同一个标签页组中。任务结束后自动关闭整组。需要你登录、确认或继续操作时，整组会保留。</p>
+              <p>AI 优先复用同站点的已有标签，保留原分组。新开的页面按会话分组，任务结束后自动关闭整组。需要你登录、确认或继续操作时，整组会保留。</p>
               <strong>整理标签页</strong>
               <p>右键标签可新建组、加入手动组或移出组。点击组名可以折叠或展开。移出 AI 组的页面由你手动关闭。</p>
               <button class="plain reset" @click="clearSiteData">清除网站数据…</button>

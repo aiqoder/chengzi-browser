@@ -57,12 +57,14 @@ export function createUpdater(win: BrowserWindow, home: string) {
 
   async function check(manual = false) {
     if (status.busy || !app.isPackaged || signal.aborted) return
-    report('正在检查更新…')
+    report(manual ? '正在检查更新…' : '正在后台检查并下载更新')
     try {
-      const { version, file } = await latest(signal)
+      const { version, file, prefixes } = await latest(signal)
       if (!isNewer(version, app.getVersion())) return report('已是最新版本', false)
-      report(`正在下载 ${version}…`)
-      const path = await download(home, version, file, signal, pct => report(`正在下载 ${version} · ${pct}%`))
+      if (manual) report(`正在下载 ${version}…`)
+      const path = await download(home, version, file, signal, pct => {
+        if (manual) report(`正在下载 ${version} · ${pct}%`)
+      }, prefixes)
       if (signal.aborted) return
       const ready = `版本 ${version} 已就绪，再次检查即可安装`
       if (!manual && prompted === version) return report(ready, false)

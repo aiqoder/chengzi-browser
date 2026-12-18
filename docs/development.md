@@ -65,7 +65,7 @@ npm run media:fetch -- --force   # 重新下载
 
 - 安装版启动约 12 秒后、此后每 6 小时检查正式版，自动下载并校验，安装前提示确认。也可从「设置 → 关于橙子浏览器 → 检查更新」手动触发。Windows 启动安装器，Linux 尝试在原位置替换可写的 AppImage 并重启，macOS 提示手动替换。开发模式不发起更新请求。
 - 更新文件优先放在 `~/.chengzi-browser/updates/`（设置 `CHENGZI_HOME` 时跟随数据目录），不可写时使用系统临时目录。保留已校验的安装包，重复下载前会检查缓存。
-- 默认直连 GitHub Releases，失败时依次尝试 `https://ghfast.top/` 和 `https://gh-proxy.com/`。第三方代理可能看到 IP 和公开资源路径，服务可用性不保证。启动前可设置 `CHENGZI_GITHUB_PROXY=https://你的代理域名/` 优先用指定的 HTTPS 前缀代理、失败后直连，或设为 `off` 仅直连。代理须支持 `https://代理域名/https://github.com/…`。
+- 默认先请求 GitHub Releases 的更新清单，600 毫秒后加入 `https://ghfast.top/`、1200 毫秒后加入 `https://gh-proxy.com/` 竞速。优先使用最快通过签名校验的线路静默下载，失败时换源，整包校验通过后才提示安装。第三方代理可能看到 IP 和公开资源路径，服务可用性不保证。启动前可设置 `CHENGZI_GITHUB_PROXY=https://你的代理域名/` 优先用指定的 HTTPS 前缀代理、失败后直连，或设为 `off` 仅直连。代理须支持 `https://代理域名/https://github.com/…`。
 - 客户端用内置公钥验证 `update.json` 的 Ed25519 签名，再核对文件名、大小和 SHA-256；校验失败不安装。
 
 ## 发布正式版

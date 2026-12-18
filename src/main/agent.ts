@@ -35,6 +35,8 @@ const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
 const maxSteps = 9999
 const maxTasks = 4
 const maxTodos = 20
+// 由 SDK 在单次模型调用内退避重试，避免重跑已执行的工具或重复输出正文。
+export const maxModelRetries = 2
 
 /**
  * 由用户配置构造 pi 的模型描述。
@@ -213,7 +215,7 @@ const backgroundArgs = obj({
   action: oneOf(['list', 'output', 'stop']),
   id: opt(str({ minLength: 1, maxLength: 64, description: 'output 和 stop 使用本对话中的后台任务 id' }))
 })
-const rmHelp = `删除指定的本地路径。文件可以直接删。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
+const rmHelp = `删除指定的本地路径。默认移到系统废纸篓或回收站，用户可在设置中关闭，结果中的 trashed 表示已移入。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
 const bashHelp = `在工作目录执行 ${shellName} 命令。常驻服务用 run_in_background=true，通过 background 查看和停止，每个对话最多同时运行 4 个。删除文件或目录不要用本工具，也不要写 rm、rmdir、unlink、find -delete、find -exec rm 或 git clean；那些情况改用 rm 工具。前台 timeoutMs 默认 45 秒，上限 600000。`
 const ffmpegArgs = obj({
   command: oneOf([...mediaCommands], { description: 'probe、convert、clip、audio、gif、frame、frames、compose、concat、merge、image、run' }),
@@ -325,6 +327,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   let steps = 0
   let tasks = 0
   let usage = 0
+  let modelStart = 0
   let limit = ''
   let status = 0
   let answer = ''
@@ -373,8 +376,12 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     sessionId: parent ? `${sessionId}:${parent}` : sessionId,
     getApiKey: () => options.key || 'local',
     streamFn: (target, context, stream) => provider.streamSimple(target, context, {
-      ...stream, maxRetries: 0, cacheRetention: 'none', maxTokens: maxOutput,
-      fetch: (input, init) => fetch(input, { ...init, redirect: 'error' })
+      ...stream, maxRetries: maxModelRetries, cacheRetention: 'none', maxTokens: maxOutput,
+      fetch: (input, init) => {
+        modelStart = performance.now()
+        status = 0 // 最后一次尝试可能在收到 HTTP 响应前断网。
+        return fetch(input, { ...init, redirect: 'error' })
+      }
     }),
     onResponse: response => { status = response.status },
     onPayload: payload => {
@@ -423,7 +430,9 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     const tokens = calculateContextTokens(event.message.usage)
     usage += tokens
     if (!parent && event.message.stopReason !== 'error') {
-      send({ id, type: 'usage', tokens: tokens || estimateContextTokens(agent.state.messages).tokens })
+      const elapsed = performance.now() - modelStart
+      const rate = modelStart && elapsed > 0 ? event.message.usage.output * 1000 / elapsed : undefined
+      send({ id, type: 'usage', tokens: tokens || estimateContextTokens(agent.state.messages).tokens, rate })
     }
   })
   const stop = () => agent.abort()

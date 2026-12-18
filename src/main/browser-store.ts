@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type { BrowserState, Tab, TabGroup } from '../shared/types'
+import { localFile, parsePlayer } from '../shared/addresses'
 import { pageTitles } from '../shared/browser-extra'
 
 // 沿用原默认分区，升级时保留已有登录。仅定时任务使用独立内存会话。
@@ -19,17 +20,12 @@ export function httpUrl(value: unknown): string | undefined {
   if (url.href.length <= 32_768) return url.href
 }
 
-/**
- * 标签页可以加载的目标地址：普通 http(s)，或「查看源代码」页
- * （Chromium 的 view-source: 前缀，内层仍只允许不含账号密码的 http(s)）。
- *
- * 网页自身发起的导航仍会被 will-navigate 过滤器挡回 http(s)，
- * view-source 只能由右键菜单、地址栏或恢复标签发起。
- */
+/** 仅用于可信的地址栏、文件拖放和恢复标签。网页导航使用更窄的过滤器。 */
 export function pageUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 32_768) return
-  if (!value.startsWith('view-source:')) return httpUrl(value)
-  const inner = httpUrl(value.slice('view-source:'.length))
+  if (!value.startsWith('view-source:')) return httpUrl(value) ?? localFile(value) ?? parsePlayer(value)
+  const raw = value.slice('view-source:'.length)
+  const inner = httpUrl(raw) ?? localFile(raw)
   return inner && `view-source:${inner}`
 }
 
@@ -37,6 +33,8 @@ export const isSource = (url: string) => url.startsWith('view-source:')
 
 /** 源代码页的标题用内层域名，不必等页面自己回报（它回报的是完整 view-source 地址）。 */
 export function urlTitle(url: string) {
+  if (parsePlayer(url)) return '橙子播放器'
+  if (localFile(url)) return decodeURIComponent(new URL(url).pathname.split('/').at(-1) || '本地文件')
   if (!isSource(url)) return new URL(url).hostname
   try { return `源代码：${new URL(url.slice('view-source:'.length)).hostname}` } catch { return '源代码' }
 }
