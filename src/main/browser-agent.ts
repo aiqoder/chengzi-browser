@@ -192,7 +192,7 @@ function webOnly(command: string, raw: string): never {
     : `${command} 只接受 http(s) 网址，不支持 ${scheme}: 这类地址`)
 }
 
-export const browserHelp = `调用本工具操作当前标签，不要写脚本。action 是命令名，target、value 依次是该命令的参数。
+export const browserHelp = `操作网页和主动发起任何 HTTP/HTTPS 请求都必须使用本工具。action 是命令名，target、value 依次是该命令的参数。
 观察：snapshot（页面结构树，带 ref）/ elements（控件列表）/ find（按文本找）/ query（CSS 选择器）/ get（title|url|text|html|selection|ref）/ state（控件状态与选项）/ inspect / styles（计算样式与命中规则）/ box（坐标）/ screenshot（视口、整页或元素截图）/ resize（宽, 高）/ audit（无障碍、SEO、最佳实践、agent 可操作性审计）。
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
 导航：open（优先复用已打开的同站点标签，支持 http(s) 和 chengzi://mytv/?url=播放地址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。

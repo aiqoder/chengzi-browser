@@ -184,7 +184,7 @@ const backgroundArgs = obj({
   id: opt(str({ minLength: 1, maxLength: 64, description: 'output 和 stop 使用本对话中的后台任务 id' }))
 })
 const rmHelp = `删除指定的本地路径。默认移到系统废纸篓或回收站，用户可在设置中关闭，结果中的 trashed 表示已移入。整个文件夹不能删，除非该目录本身是依赖库：node_modules、bower_components、jspm_packages、web_modules、vendor、venv、.venv、virtualenv、.virtualenv、.tox、.nox、__pypackages__、site-packages、Pods、Carthage、elm-stuff，或同时含 pyvenv.cfg 和解释器的 Python 虚拟环境。删除一律用本工具，不要用 bash 执行 rm。`
-const bashHelp = `在工作目录执行 ${shellName} 命令。常驻服务用 run_in_background=true，通过 background 查看和停止，每个对话最多同时运行 4 个。删除文件或目录不要用本工具，也不要写 rm、rmdir、unlink、find -delete、find -exec rm 或 git clean；那些情况改用 rm 工具。前台 timeoutMs 默认 45 秒，上限 600000。`
+const bashHelp = `在工作目录执行 ${shellName} 命令，可用于构建、测试和启动服务。禁止用本工具直接或通过脚本发起 HTTP/HTTPS 请求，访问网页和调用接口请用 browser。常驻服务用 run_in_background=true，通过 background 查看和停止，每个对话最多同时运行 4 个。删除文件或目录不要用本工具，也不要写 rm、rmdir、unlink、find -delete、find -exec rm 或 git clean；那些情况改用 rm 工具。前台 timeoutMs 默认 45 秒，上限 600000。`
 const ffmpegArgs = obj({
   command: oneOf([...mediaCommands], { description: 'probe、convert、clip、audio、gif、frame、frames、compose、concat、merge、image、run' }),
   input: opt(str({ maxLength: 4096 })),
