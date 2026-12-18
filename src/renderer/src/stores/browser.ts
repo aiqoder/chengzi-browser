@@ -1,4 +1,4 @@
-import { localFile, mediaFile, parsePlayer, playerAddress } from '../../../shared/addresses'
+import { isTemporaryPage, localFile, mediaFile, parsePlayer, playerAddress } from '../../../shared/addresses'
 import { computed, ref, watch } from 'vue'
 import { internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
 import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../shared/types'
@@ -276,6 +276,7 @@ export function navigate(value: string, fresh = false, allowSearch = true) {
 export function bookmark() {
   const tab = active.value
   if (!tab?.url) return manage('bookmarks')
+  if (isTemporaryPage(tab.url)) return toast('临时页面无法添加到书签')
   justAdded.value = !marked.value
   if (!marked.value) {
     bookmarks.value.unshift({ title: tab.title, url: tab.url, time: Date.now(), folder: barFolder,

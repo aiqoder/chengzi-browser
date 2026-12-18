@@ -1,3 +1,8 @@
+/** 只在网页会话中有效，不能把这些地址作为书签或下次启动的入口。 */
+export function isTemporaryPage(url: string) {
+  return /^(?:about:blank(?:[?#]|$)|blob:|data:)/i.test(url)
+}
+
 /** Only local volumes. A network share must never be contacted by parsing a path. */
 export function localFile(raw: string): string | undefined {
   if (!raw || raw.length > 32768 || raw.includes('\0')) return

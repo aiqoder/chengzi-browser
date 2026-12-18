@@ -2,11 +2,19 @@ import type { WebContents } from 'electron'
 import type { EditBlock } from '../shared/local-edit'
 
 type Block = Pick<EditBlock, 'selector' | 'text' | 'source' | 'children'>
+export type PickerWorld = Window & {
+  cancelPicker?: () => void
+  selectedBlock?: { id: string; element: WeakRef<Element> }
+}
+
+export function runInPicker(wc: WebContents, code: string) {
+  return wc.executeJavaScriptInIsolatedWorld(1003, [{ code }])
+}
 
 // 序列化到独立 JS 世界。遮罩拦截真实点击，不给页面暴露 IPC 或文件能力。
-function installPicker(url: string): Promise<Block | null> | null {
+function installPicker(url: string, selectionId?: string): Promise<Block | null> | null {
   if (location.href !== url || !document.body) return null
-  const world = window as Window & { cancelPicker?: () => void }
+  const world = window as PickerWorld
   world.cancelPicker?.()
   const cover = document.createElement('div')
   cover.popover = 'manual'
@@ -17,7 +25,7 @@ function installPicker(url: string): Promise<Block | null> | null {
   outline.style.cssText = 'position:fixed;outline:2px solid #ed6b20;background:#ff863324;border-radius:3px;pointer-events:none'
   const hint = document.createElement('div')
   hint.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);max-width:94vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#252525;color:white;padding:7px 12px;border-radius:8px;font:13px/1.5 system-ui;box-shadow:0 2px 8px #0003;pointer-events:none'
-  const instruction = '点击选择区块 · ↑ ↓ 切换层级 · Esc 退出'
+  const instruction = (selectionId ? '临时修改，刷新后恢复 · ' : '') + '点击选择区块 · ↑ ↓ 切换层级 · Esc 退出'
   hint.textContent = instruction
   shadow.append(outline, hint)
   document.documentElement.append(cover)
@@ -41,7 +49,7 @@ function installPicker(url: string): Promise<Block | null> | null {
     const parts: string[] = []
     let source = ''
     for (let node: Element | null = el; node && parts.length < 8; node = node.parentElement) {
-      source ||= node.getAttribute('data-v-inspector') || node.getAttribute('data-source-location') ||
+      if (!selectionId) source ||= node.getAttribute('data-v-inspector') || node.getAttribute('data-source-location') ||
         node.getAttribute('data-inspector-relative-path') || node.getAttribute('data-component-file') || ''
       let part = describe(node)
       if (!node.id && node !== document.body && node.parentElement && node.parentElement.childElementCount > 1) {
@@ -118,7 +126,10 @@ function installPicker(url: string): Promise<Block | null> | null {
       block(event)
       if (!event.isTrusted || event.button !== 0) return
       const el = point(event)
-      if (el) finish(collect(el))
+      if (!el) return
+      // 保留实际选中的节点，避免重复 ID 或框架重渲染后改到其他区块。
+      if (selectionId) world.selectedBlock = { id: selectionId, element: new WeakRef(el) }
+      finish(collect(el))
     }, options)
     window.addEventListener('keydown', event => {
       if (event.key === 'Escape') { block(event); finish(null) }
@@ -132,14 +143,13 @@ function installPicker(url: string): Promise<Block | null> | null {
   })
 }
 
-export async function pickBlock(wc: WebContents, url: string, signal: AbortSignal): Promise<Block | null> {
-  const run = (code: string) => wc.executeJavaScriptInIsolatedWorld(1003, [{ code }])
+export async function pickBlock(wc: WebContents, url: string, signal: AbortSignal, selectionId?: string): Promise<Block | null> {
   // 跨文档导航或销毁视图后，旧 JS 世界的 Promise 可能永远没有结果。
   const cancelled = new Promise<null>(resolve => signal.addEventListener('abort', () => {
     resolve(null)
-    if (!wc.isDestroyed()) void run('window.cancelPicker?.()').catch(() => {})
+    if (!wc.isDestroyed()) void runInPicker(wc, 'window.cancelPicker?.()').catch(() => {})
   }, { once: true }))
   wc.focus()
-  const code = `(${installPicker.toString()})(${JSON.stringify(url)})`
-  return Promise.race([run(code) as Promise<Block | null>, cancelled])
+  const code = `(${installPicker.toString()})(${JSON.stringify(url)}, ${JSON.stringify(selectionId)})`
+  return Promise.race([runInPicker(wc, code) as Promise<Block | null>, cancelled])
 }

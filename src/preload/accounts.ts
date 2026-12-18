@@ -1,99 +1,160 @@
-import { ipcRenderer, webUtils } from 'electron'
-
 // 独立的沙箱 preload，不向网页暴露应用窗口的 bridge。
-const login = /登录|登錄|登入|sign[\s_-]*in|log[\s_-]*in/i
-const identifier = /账号|帐号|账户|用户名|工号|邮箱|手机|电话|user|account|email|phone|mobile|identifier|login/i
-const sensitive = /密码|口令|验证码|校验码|动态码|短信码|密钥|pass|pwd|otp|captcha|token|secret|pin\b|code|one-time|cc-|cvc|cvv|search|搜索/i
-const accountTypes = ['text', 'tel', 'email']
+import { ipcRenderer, webUtils } from 'electron'
+import { accountTypes, loginAction, loginFields, otherAction, type LoginFields } from './login-form'
 
-function eligible(input: HTMLInputElement) {
-  if (!accountTypes.includes(input.type) || input.disabled || input.readOnly ||
-      !input.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false
-  const hints = [input.autocomplete, input.name, input.id, input.placeholder, input.getAttribute('aria-label'),
-    input.labels?.[0]?.textContent].join(' ')
-  if (sensitive.test(hints) || (input.maxLength > 0 && input.maxLength <= 8 &&
-      (input.type === 'tel' || input.inputMode === 'numeric'))) return false
-  const scope = input.form ?? input.closest('[role="form"],[role="dialog"]') ?? document
-  const passwords = Array.from(scope.querySelectorAll<HTMLInputElement>('input[type="password"]'))
-    .filter(field => field.form === input.form && field.checkVisibility())
-  if (passwords.length > 1 || passwords[0]?.autocomplete.includes('new-password')) return false
-  if (input.autocomplete.split(' ').includes('username')) return true
-  const named = identifier.test(hints) || input.type === 'email'
-  if (passwords.length) {
-    if (!(input.compareDocumentPosition(passwords[0]) & Node.DOCUMENT_POSITION_FOLLOWING)) return false
-    if (named) return true
-    // 无字段标注的简单登录表单，只接受密码前唯一的普通输入框。
-    return input.form !== null && scope.querySelectorAll('input:not([type]),input[type=text],input[type=email],input[type=tel]').length === 1
-  }
-  // 分步登录和手机验证码登录没有密码框，需要额外的登录语义。
-  const phone = input.type === 'tel' && scope.querySelector('input[type=tel]') === input
-  return (named || phone) && login.test([location.pathname, location.hash, input.form?.id, input.form?.name,
-    input.form?.getAttribute('action'), input.form?.querySelector('button')?.textContent, hints].join(' '))
+function setValue(input: HTMLInputElement, value: string) {
+  // 隔离世界的原生 setter 配合 input/change，让受控表单也收到更新。
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
 function install() {
   let edited: HTMLInputElement | undefined
-  let pending: HTMLInputElement | undefined
+  let typedPassword: HTMLInputElement | undefined
+  let contextPassword: HTMLInputElement | undefined
+  let filled: Required<LoginFields> | undefined
+  let pending: (LoginFields & { target: HTMLInputElement; previous: string }) | undefined
   let request = 0
+  let interaction = 0
 
-  function choose(input: HTMLInputElement) {
-    if (document.activeElement !== input || !eligible(input)) return
-    const rect = input.getBoundingClientRect()
-    pending = input
-    ipcRenderer.send('account:choose', ++request, Math.max(0, rect.left), Math.min(innerHeight, rect.bottom))
-  }
-
-  ipcRenderer.on('account:fill', (_, id: number, name: string) => {
-    const input = pending
-    if (!input || id !== request || document.activeElement !== input || !eligible(input)) return
-    pending = undefined
-    edited = input
-    // 隔离世界的原生 setter 配合 input/change，让受控表单也收到更新。
-    input.value = name
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new Event('change', { bubbles: true }))
+  // 原生菜单只记下右键点击的控件。用户选中「记住密码」后才重新检查并读取表单。
+  window.addEventListener('contextmenu', event => {
+    if (!event.isTrusted) return
+    const input = event.target
+    contextPassword = input instanceof HTMLInputElement && input.type === 'password' ? input : undefined
+  }, true)
+  ipcRenderer.on('account:remember', (_, origin: string) => {
+    const input = contextPassword
+    contextPassword = undefined
+    if (origin !== location.origin) return
+    const pair = input && input.type === 'password' && input.isConnected ? loginFields(input, true) : undefined
+    const name = pair?.account.value.trim()
+    const secret = pair?.password?.value
+    if (!name || name.length > 254 || !secret || secret.length > 4096) {
+      ipcRenderer.send('account:submit', undefined, undefined, true)
+      return
+    }
+    ipcRenderer.send('account:submit', name, secret, true)
   })
 
-  function submit(form: HTMLFormElement | null) {
+  function choose(target: HTMLInputElement, automatic: boolean) {
+    if (document.activeElement !== target || !navigator.userActivation.isActive ||
+        (target.type !== 'password' && !accountTypes.includes(target.type))) return
+    const fields = loginFields(target)
+    if (!fields) return
+    const { account, password } = fields
+    if (password?.value && (automatic || password !== filled?.password)) return
+    const rect = target.getBoundingClientRect()
+    pending = { target, account, password, previous: account.value }
+    ipcRenderer.send('account:choose', ++request, Math.max(0, rect.left), Math.min(innerHeight, rect.bottom),
+      !!password, automatic, account.value.trim().slice(0, 255))
+  }
+
+  ipcRenderer.on('account:fill', (_, id: number, origin: string, name: string, secret?: string) => {
+    if (!pending || id !== request || origin !== location.origin) return
+    const { target, account, password, previous } = pending
+    pending = undefined
+    if (document.activeElement !== target || account.value !== previous) return
+    const fields = loginFields(account)
+    if (fields?.account !== account || fields.password !== password || (password?.value && password !== filled?.password)) return
+    edited = account
+    if (password && filled?.password === password) {
+      filled = undefined
+      setValue(password, '')
+    }
+    if (account.value !== name) setValue(account, name)
+    // 账号的 input/change 回调可能替换密码框、改类型或修改提交地址。
+    if (secret && password && account.value === name && !password.value &&
+        loginFields(account)?.password === password && document.activeElement === target) {
+      filled = { account, password }
+      typedPassword = undefined
+      setValue(password, secret)
+    }
+  })
+
+  function submit(form: HTMLFormElement | null, waitForPrevent?: Event, waitForExit = false) {
     const input = edited
-    if (!input || input.form !== form || !navigator.userActivation.isActive || !eligible(input)) return
-    edited = undefined
+    if (!input || input.form !== form || !navigator.userActivation.isActive) return
+    const fields = loginFields(input, true)
+    if (fields?.account !== input) return
+    const { password } = fields
+    const secret = password && password === typedPassword ? password.value : undefined
     const name = input.value.trim()
-    if (name && name.length <= 254) ipcRenderer.send('account:submit', name)
+    if (!name || name.length > 254) return
+    // 在 Vue 清空或卸载控件前读取，click、Enter 和 submit 只消费一次用户输入。
+    const revision = interaction
+    const send = () => {
+      if (edited !== input || interaction !== revision) return
+      edited = typedPassword = undefined
+      ipcRenderer.send('account:submit', name, secret && secret.length <= 4096 ? secret : undefined)
+    }
+    if (waitForExit) {
+      if (!password || !secret) return
+      const url = location.href
+      const expires = performance.now() + 2500
+      const check = () => {
+        if (edited !== input || interaction !== revision || document.hidden) return
+        // Vue 切换明文显示或校验失败可能只重建密码框，不能算登录完成。
+        if ((!input.isConnected && !password.isConnected) ||
+            (location.href !== url && !password.checkVisibility())) return send()
+        if (performance.now() < expires) setTimeout(check, 120)
+      }
+      setTimeout(check, 0)
+      return
+    }
+    // 捕获阶段尚不知道 @click.prevent / @submit.prevent 是否阻止了默认 GET。
+    if (waitForPrevent && form && !form.hasAttribute('method') && password?.name) {
+      setTimeout(() => { if (waitForPrevent.defaultPrevented) send() }, 0)
+    } else send()
   }
 
   window.addEventListener('input', event => {
     const input = event.target
     if (!event.isTrusted || !(input instanceof HTMLInputElement)) return
     pending = undefined
-    if (edited !== input && eligible(input)) edited = input
+    interaction++
+    if (input === filled?.account) {
+      const { password } = filled
+      filled = undefined
+      if (password.type === 'password' && password.isConnected) setValue(password, '')
+    }
+    if (input.type === 'password') {
+      filled = undefined
+      if (typedPassword === input) return
+      typedPassword = input
+      edited = loginFields(input, true)?.account
+    } else if (input !== edited && loginFields(input, true)) edited = input
   }, true)
   window.addEventListener('submit', event => {
-    if (event.isTrusted && event.target instanceof HTMLFormElement) submit(event.target)
+    if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return
+    if (event.submitter && otherAction(event.submitter)) return
+    submit(event.target, event)
   }, true)
   window.addEventListener('click', event => {
     if (!event.isTrusted || !(event.target instanceof Element)) return
+    interaction++
     const target = event.target
-    if (target instanceof HTMLInputElement && accountTypes.includes(target.type)) {
-      choose(target)
+    if (target instanceof HTMLInputElement && (accountTypes.includes(target.type) || target.type === 'password')) {
+      choose(target, true)
       return
     }
-    // 兼容没有原生 submit 事件的单页登录表单。
-    const button = target.closest('button,[role="button"],input[type="submit"],input[type="button"],a')
-    if (!button || !edited) return
-    if (button instanceof HTMLInputElement && !['submit', 'button'].includes(button.type)) return
-    if ((button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
-        button.type === 'submit' && button.form && !button.form.noValidate && !button.formNoValidate &&
-        button.form.matches(':invalid')) return
-    const text = button instanceof HTMLInputElement ? button.value : button.textContent
-    if (login.test(text ?? '')) submit(button.closest('form'))
+    if (!edited || !navigator.userActivation.isActive) return
+    const action = loginAction(target, edited, typedPassword)
+    if (!action) return
+    const { button } = action
+    const native = (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+      (button.type === 'submit' || button.type === 'image') && button.form
+    if (native && !native.noValidate && !button.formNoValidate && native.matches(':invalid')) return
+    submit(edited.form, native ? event : undefined, action.waitForExit)
   }, true)
   window.addEventListener('keydown', event => {
     if (!event.isTrusted || event.isComposing || !(event.target instanceof HTMLInputElement)) return
-    if (event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) choose(event.target)
-    if (event.key === 'Enter' && !event.target.form && (event.target === edited || event.target.type === 'password')) {
-      submit(null)
-    }
+    const input = event.target
+    if (event.key === 'ArrowDown' && !event.ctrlKey && !event.metaKey) choose(input, false)
+    if (event.key !== 'Enter' || event.repeat || !edited) return
+    if (!input.form && (input === edited || input === typedPassword)) submit(null)
+    else if (input.form && input === typedPassword && !input.form.matches(':invalid')) submit(input.form, event)
   }, true)
 }
 

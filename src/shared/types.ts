@@ -181,7 +181,15 @@ export type TaskChange =
 
 export interface UpdateStatus { busy: boolean; message: string }
 
+export type LoginKey = { origin: string; name: string }
+export type LoginChange =
+  | { action: 'autofill' | 'offerSave'; enabled: boolean }
+  | ({ action: 'remove' | 'forgetPassword' } & LoginKey)
+  | ({ action: 'add' | 'update'; password: string } & LoginKey)
+export type LoginSettings = { offerSave: boolean; autofill: boolean; accounts: (LoginKey & { hasPassword: boolean })[] }
+
 export interface Bridge {
+  logins(change?: LoginChange): Promise<LoginSettings>
   platform: string
   updateStatus(): Promise<UpdateStatus>
   useTrash(enabled?: boolean): Promise<boolean>

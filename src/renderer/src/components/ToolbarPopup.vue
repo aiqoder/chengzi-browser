@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import {
-  ArrowRight, BookMarked, ChevronRight, Download, History, Info, Minus, NotebookPen,
+  ArrowRight, BookMarked, ChevronRight, Download, History, Info, KeyRound, Minus, NotebookPen,
   Plus, Search, Settings, Tv, X
 } from 'lucide-vue-next'
 import {
@@ -122,6 +122,7 @@ onUnmounted(() => clearTimeout(hover))
         <button class="row option" @click="navigate('chengzi://mytv', true)"><Tv />橙子播放器</button>
         <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
+        <button class="row option" @click="manage('settings', 'passwords')"><KeyRound />密码管理</button>
         <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>
         <hr>
         <div v-if="!active?.locked" class="row zoom">

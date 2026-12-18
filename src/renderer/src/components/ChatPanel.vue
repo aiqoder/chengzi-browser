@@ -7,7 +7,7 @@ import {
   Pencil, Trash2, SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent } from '../../../shared/turn'
-import type { EditBlock } from '../../../shared/local-edit'
+import { editMode, type EditBlock } from '../../../shared/local-edit'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
 import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, model, navigate, notes, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
 import { chats, conversationsReady, defaults, forget, persist, service } from '@/stores/conversations'
@@ -35,6 +35,7 @@ watch(current, id => { if (id) lastChat.value = id })
 // 标签绑定只在本次浏览器会话内有效，不随历史对话写盘。
 const targets = ref(new Map<string, string>())
 const block = shallowRef<EditBlock>()
+const temporaryEdit = computed(() => block.value && editMode(block.value.url) === 'temporary')
 function sourcePath(url: string) { return decodeURIComponent(new URL(url).pathname) }
 function blockLabel(selection: EditBlock) {
   return selection.selector.split(' > ').at(-1)
@@ -109,7 +110,7 @@ const foldersReady = api.recent().then(folders => {
 }).catch(error => toast(cleanError(error)))
 const options = computed(() => chat.value?.settings ?? fresh.value)
 const editHint = computed(() => {
-  if (!block.value) return ''
+  if (!block.value || temporaryEdit.value) return ''
   if (!tools.value) return '请选择支持文件工具的 OpenAI 兼容或 Anthropic 模型'
   if (!block.value.url.startsWith('file:') && !options.value.workspace) return '请选择该项目的源码目录'
   return ''
@@ -555,7 +556,7 @@ async function send(value = draft.value, retry?: Turn, revise = false) {
         </template>
         <template v-else-if="block">
           <p>已选中页面区块。请核对编辑目标，告诉我想怎么改。</p>
-          <button v-if="tools && !options.workspace && !block.url.startsWith('file:')" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
+          <button v-if="!temporaryEdit && tools && !options.workspace && !block.url.startsWith('file:')" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
         </template>
         <template v-else-if="page?.url && !page.error && !page.locked">
           <div v-if="!targetId" class="row page-context"><span class="clip">{{ page.title }}</span></div>
@@ -648,7 +649,8 @@ async function send(value = draft.value, retry?: Turn, revise = false) {
           <button v-if="!running" class="ico" title="移除指定网页" @click="targets.delete(current); focus()"><X /></button>
         </div>
         <div v-if="block && !targetError" class="edit-hint">
-          <span v-if="tools && block.url.startsWith('file:')">本地源码 · {{ sourcePath(block.url) }}</span>
+          <span v-if="temporaryEdit">仅临时修改当前网页，刷新后恢复</span>
+          <span v-else-if="tools && block.url.startsWith('file:')">本地源码 · {{ sourcePath(block.url) }}</span>
           <button v-else-if="tools" class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen />{{ options.workspace ? '源码目录 · ' + shorten(options.workspace) : editHint }}<ChevronDown />
           </button>

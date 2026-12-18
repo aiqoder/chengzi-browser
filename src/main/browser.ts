@@ -1,18 +1,28 @@
-import { canAssist, droppedAddress, localFile, parsePlayer } from '../shared/addresses'
+import { canAssist, droppedAddress, isTemporaryPage, localFile, parsePlayer } from '../shared/addresses'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { pageTitles, type ManagementPage } from '../shared/browser-extra'
-import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
+import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, LoginChange, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
 import { bindPlayer } from './player'
 import { Downloads } from './browser-downloads'
 import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
 import { pickBlock } from './block-picker'
-import { isLocalProject, type EditBlock } from '../shared/local-edit'
-import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle, webPartition } from './browser-store'
+import { editMode, type EditBlock } from '../shared/local-edit'
+import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle, webPageUrl, webPartition } from './browser-store'
+
+// 只有真实浏览上下文可以访问临时地址，地址栏、会话恢复和 AI 导航仍走各自的校验。
+function liveUrl(raw: string) {
+  return isTemporaryPage(raw) ? webPageUrl(raw) : pageUrl(raw)
+}
+
+interface Popup {
+  contents: WebContents
+  openerId: string
+}
 
 interface Entry {
   tab: Tab
@@ -117,7 +127,7 @@ export class Browser {
   private save(cleanShutdown = false) {
     saveTabs(this.file, {
       groups: [...this.groups.values()], active: this.active.tab.id,
-      tabs: this.entries.filter(e => !e.agent && e.partition === webPartition).map(e => e.tab)
+      tabs: this.entries.filter(e => !e.agent && e.partition === webPartition && !isTemporaryPage(e.tab.url)).map(e => e.tab)
     }, cleanShutdown)
   }
 
@@ -250,6 +260,7 @@ export class Browser {
       case 'duplicate': {
         const target = this.entries.find(e => e.tab.id === action.id)
         if (!target) throw new Error('标签已关闭')
+        if (isTemporaryPage(target.tab.url)) throw new Error('临时页面无法复制')
         this.insert(newTab(target.tab.url), this.entries.indexOf(target) + 1, false, undefined, target.partition)
         break
       }
@@ -304,7 +315,7 @@ export class Browser {
     if (this.disposed) return
     const { tab } = this.active
     if (!tab.url || tab.error) throw new Error('请先打开网页')
-    if (isSource(tab.url) || parsePlayer(tab.url)) return
+    if (isSource(tab.url) || parsePlayer(tab.url) || isTemporaryPage(tab.url)) return
     this.open(`view-source:${tab.url}`)
   }
 
@@ -321,15 +332,15 @@ export class Browser {
     })
   }
 
-  /** 右键「检查」：打开开发者工具并定位到坐标处的元素。 */
-  inspect(x: number, y: number): void {
-    if (this.disposed) return
-    const { tab, view } = this.active
-    const wc = view?.webContents
-    if (!wc || wc.isDestroyed() || !tab.url || tab.error) throw new Error('请先打开网页')
-    // 源代码页没有可检查的 DOM，DevTools 自己会给出提示，这里只保证不报错。
-    wc.inspectElement(Math.round(x), Math.round(y))
+  /** F12 打开开发者工具，右键「检查」还会定位到点击的元素。 */
+  inspect(point?: { x: number; y: number }): void {
+    const { tab } = this.active
+    const wc = this.visible?.webContents
+    if (this.disposed || !wc || wc.isDestroyed() || isSource(tab.url) || parsePlayer(tab.url)) return
+    if (point) wc.inspectElement(Math.round(point.x), Math.round(point.y))
+    else wc.openDevTools()
   }
+
   // The native view sits above the shell. Keep a transient backdrop while a
   // toolbar popup covers it, never returning a frame from a different document.
   async preview(id: string) {
@@ -349,16 +360,18 @@ export class Browser {
     this.picker?.abort()
     if (id === null) return null
     const { wc, ready, visible, active, url, doc } = this.agentTarget(id)
-    if (!wc || !active || !visible || !ready || !isLocalProject(url)) {
-      throw new Error('请在加载完成的本地 HTML、localhost 或 127.0.0.1 页面选择区块')
+    const mode = editMode(url)
+    if (!wc || !active || !visible || !ready || !mode) {
+      throw new Error('请在加载完成的网页或本地 HTML 中选择区块')
     }
     const controller = this.picker = new AbortController()
     try {
-      const block = await pickBlock(wc, url, controller.signal)
+      const selectionId = mode === 'temporary' ? randomUUID() : undefined
+      const block = await pickBlock(wc, url, controller.signal, selectionId)
       if (controller.signal.aborted) return null
       this.win.webContents.focus()
       if (!block || this.active.doc !== doc || this.active.tab.url !== url || wc.getURL() !== url) return null
-      return { ...block, tabId: id, documentId: doc, url }
+      return { ...block, tabId: id, documentId: doc, url, selectionId }
     } finally {
       if (this.picker === controller) this.picker = undefined
     }
@@ -530,7 +543,7 @@ export class Browser {
       (!e.tab.groupId || e.tab.groupId === task.group.id || !this.groups.get(e.tab.groupId)?.ai))
   }
 
-  openAgentTab(url: string, run: string, mode: 'open' | 'goto' | 'popup' = 'open') {
+  openAgentTab(url: string, run: string, mode: 'open' | 'goto' = 'open') {
     const task = this.runs.get(run)
     const target = httpUrl(url) ?? parsePlayer(url)
     if (!task || !target) throw new Error('无效的任务或网页地址')
@@ -538,7 +551,7 @@ export class Browser {
     const candidates = this.reusableTabs(run)
       .sort((a, b) => Number(b.lockedBy === run) - Number(a.lockedBy === run) || b.lastUsed - a.lastUsed)
     const existing = candidates.find(e => e.tab.url === target) ??
-      (mode !== 'popup' && origin && candidates.find(e => !isSource(e.tab.url) && site(e.tab.url) === origin))
+      (origin && candidates.find(e => !isSource(e.tab.url) && site(e.tab.url) === origin))
     if (existing) {
       // 只借用操作锁，不改变原分组、所有权或用户焦点。打开站点首页时保留现有页面状态。
       this.lockAgentTab(run, existing.tab.id)
@@ -766,10 +779,16 @@ export class Browser {
     }
   }
 
+  logins(change?: LoginChange) {
+    if (this.disposed || this.cleaning) throw new Error('浏览器正在关闭或清除网站数据')
+    return this.accounts.settings(change)
+  }
+
   private async clearSiteData() {
     this.sessionFor(webPartition)
     for (const entry of this.entries) {
       this.destroy(entry)
+      if (isTemporaryPage(entry.tab.url)) Object.assign(entry.tab, { url: '', title: '新标签页', favicon: undefined })
       Object.assign(entry.tab, { back: false, forward: false, loading: false, error: undefined })
     }
     this.publish()
@@ -860,8 +879,9 @@ export class Browser {
     this.picker?.abort()
     this.attached = undefined
     if (!this.win.isDestroyed()) {
-      const focused = !view.webContents.isDestroyed() && view.webContents.isFocused()
-      view.setVisible(false)
+      const wc = view.webContents
+      const focused = wc && !wc.isDestroyed() && wc.isFocused()
+      if (wc && !wc.isDestroyed()) view.setVisible(false)
       this.win.contentView.removeChildView(view)
       if (focused && !this.win.webContents.isDestroyed()) this.win.webContents.focus()
     }
@@ -922,7 +942,7 @@ export class Browser {
     return { tab, lastUsed: this.serial++, doc: randomUUID(), partition }
   }
 
-  private insert(tab: Tab, index: number, background = false, run?: string, partition = webPartition): void {
+  private insert(tab: Tab, index: number, background = false, run?: string, partition = webPartition, popup?: Popup): void {
     if (run) {
       const task = this.runs.get(run)
       if (!task || this.disposed || this.cleaning) throw new Error('任务已结束')
@@ -946,16 +966,21 @@ export class Browser {
     const entry = this.entry(tab, partition)
     entry.agent = run
     entry.lockedBy = run
+    // window.open 已由 Chromium 创建并开始导航。再次 loadURL 会丢失 opener、POST 和初始文档。
+    if (popup) {
+      entry.view = this.createView(entry, undefined, popup)
+      if (!tab.url.startsWith('about:blank')) entry.pending = tab.loading = true
+    }
     this.entries.splice(index, 0, entry)
     if (!background) this.activate(entry)
-    else if (tab.url) this.load(entry, tab.url)
+    else if (tab.url && !popup) this.load(entry, tab.url)
     else this.publish()
   }
 
   private remove(index: number, remember = true): Entry {
     const [entry] = this.entries.splice(index, 1)
     const { url, title, favicon, page } = entry.tab
-    if (remember && entry.partition === webPartition) {
+    if (remember && entry.partition === webPartition && !isTemporaryPage(url)) {
       this.closed.push({ index, tab: { ...newTab(url), title, favicon, page } })
       if (this.closed.length > 25) this.closed.shift()
     }
@@ -963,9 +988,9 @@ export class Browser {
     return entry
   }
 
-  private close(index: number): void {
+  private close(index: number, openerId?: string): void {
     const entry = this.remove(index)
-    if (this.active === entry) this.selectNeighbor(index)
+    if (this.active === entry) this.selectNeighbor(index, openerId)
     else this.publish()
   }
 
@@ -1006,19 +1031,21 @@ export class Browser {
     this.publish()
   }
 
-  private createView(entry: Entry, player?: string): WebContentsView {
+  private createView(entry: Entry, player?: string, popup?: Popup): WebContentsView {
     const { tab } = entry
     const ses = player ? partition('player-' + tab.id) : this.sessionFor(entry.partition)
     if (player) entry.disposePlayer = bindPlayer(ses, player)
     const accounts = entry.partition === webPartition && !tab.scheduled
+    const webPreferences: Electron.WebPreferences = {
+      preload: accounts ? join(__dirname, '../preload/accounts.cjs') : undefined,
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
+      autoplayPolicy: player ? 'no-user-gesture-required' : undefined,
+      navigateOnDragDrop: false
+    }
     const view = new WebContentsView({
-      webPreferences: {
-        preload: accounts ? join(__dirname, '../preload/accounts.cjs') : undefined,
-        session: ses, sandbox: true, contextIsolation: true, nodeIntegration: false,
-        webviewTag: false, webSecurity: true, allowRunningInsecureContent: false,
-        autoplayPolicy: player ? 'no-user-gesture-required' : undefined,
-        navigateOnDragDrop: false
-      }
+      ...(popup && { webContents: popup.contents }),
+      webPreferences: { ...webPreferences, session: ses }
     })
     view.setVisible(false)
     if (entry.lockedBy) this.prepareTaskView(view)
@@ -1058,12 +1085,13 @@ export class Browser {
     wc.on('before-input-event', touch)
     wc.on('before-mouse-event', (_, input) => { if (input.type === 'mouseDown') touch() })
     // 站点不可导航到本地文件或播放器。播放器换源时重新绑定隔离的协议处理器。
-    const filter = (event: { url: string; preventDefault(): void }) => {
+    const filter = (event: { url: string; isMainFrame?: boolean; preventDefault(): void }) => {
       if (player) {
         event.preventDefault()
         return
       }
-      if (!httpUrl(event.url) && !(localFile(wc.getURL()) && localFile(event.url))) event.preventDefault()
+      if (event.isMainFrame === false && event.url === 'about:srcdoc') return
+      if (!webPageUrl(event.url) && !(localFile(wc.getURL()) && localFile(event.url))) event.preventDefault()
     }
     wc.on('will-navigate', event => {
       filter(event)
@@ -1077,24 +1105,40 @@ export class Browser {
     })
     wc.on('will-redirect', filter)
     wc.setWindowOpenHandler(({ url, disposition }) => {
+      const target = webPageUrl(url || 'about:blank')
       const run = entry.lockedBy
-      if (httpUrl(url)) {
-        setImmediate(() => {
-          if (!live() || run !== entry.lockedBy) return
-          // 页面弹窗沿用操作来源，后台任务不会抢焦点或淘汰用户标签。
-          if (this.entries.length >= this.limit) return
-          if (run) this.openAgentTab(url, run, 'popup')
-          else this.open(url, disposition === 'background-tab', undefined, entry.partition)
-        })
+      const allowed = () => live() && !this.cleaning && run === entry.lockedBy &&
+        (!run || this.runs.get(run)?.partition === entry.partition) && this.entries.length < this.limit
+      if (!target || player || !allowed()) return { action: 'deny' }
+      return {
+        action: 'allow',
+        outlivesOpener: true,
+        overrideBrowserWindowOptions: { webPreferences },
+        createWindow: (options: Electron.WebContentsViewConstructorOptions) => {
+          // Electron 要求返回原生创建的同一个 WebContents。容量变化时不得淘汰其他标签。
+          const child = options.webContents!
+          if (!allowed() || child.session !== ses) {
+            child.setWindowOpenHandler(() => ({ action: 'deny' }))
+            setImmediate(() => { if (!child.isDestroyed()) child.close({ waitForBeforeUnload: false }) })
+            return child
+          }
+          const background = !!run || disposition === 'background-tab'
+          this.insert(newTab(target), this.entries.length, background, run, entry.partition, {
+            contents: child, openerId: tab.id
+          })
+          return child
+        }
       }
-      return { action: 'deny' }
     })
+    const currentUrl = () => liveUrl(wc.getURL() || (tab.url.startsWith('about:blank') ? tab.url : ''))
+    const pageTitle = (title: string) => isSource(tab.url) || tab.url === 'data:'
+      ? urlTitle(tab.url) : title.trim().slice(0, 512) || urlTitle(tab.url)
     const history = () => {
       tab.back = wc.navigationHistory.canGoBack()
       tab.forward = wc.navigationHistory.canGoForward()
     }
     const visit = () => {
-      if (entry.partition === webPartition && !tab.error && tab.url && !isSource(tab.url) && tab.url === wc.getURL()) {
+      if (entry.partition === webPartition && !tab.error && tab.url && !isSource(tab.url) && !isTemporaryPage(tab.url) && tab.url === wc.getURL()) {
         this.send('visit', {
           title: tab.title, url: tab.url, time: Date.now(), favicon: tab.favicon
         })
@@ -1104,7 +1148,7 @@ export class Browser {
       if (!live()) return
       if (entry === this.active) this.picker?.abort()
       // 源代码页的 did-navigate 回报的是内层 http 地址，真实地址以 getURL 为准
-      const url = pageUrl(wc.getURL()) ?? httpUrl(raw)
+      const url = currentUrl() ?? webPageUrl(raw)
       // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
       if (!sameDocument) entry.doc = randomUUID()
       if (entry.activity) delete entry.activity.target
@@ -1129,7 +1173,7 @@ export class Browser {
     wc.on('did-start-navigation', event => {
       if (!live() || !event.isMainFrame) return
       if (entry === this.active) this.picker?.abort()
-      if (event.isSameDocument || !pageUrl(event.url)) return
+      if (event.isSameDocument || !liveUrl(event.url)) return
       // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
       entry.doc = randomUUID()
       if (entry.activity) delete entry.activity.target
@@ -1144,9 +1188,8 @@ export class Browser {
       if (main) commit(url, true)
     })
     wc.on('did-finish-load', () => {
-      if (!live() || tab.error || wc.getURL() !== tab.url) return
-      tab.title = isSource(tab.url) ? urlTitle(tab.url)
-        : wc.getTitle().trim().slice(0, 512) || tab.title
+      if (!live() || tab.error || currentUrl() !== tab.url) return
+      tab.title = pageTitle(wc.getTitle())
       visit()
     })
     wc.on('did-stop-loading', () => {
@@ -1154,11 +1197,10 @@ export class Browser {
       entry.pending = false
       tab.loading = false
       if (!tab.error) {
-        const actual = pageUrl(wc.getURL())
+        const actual = currentUrl()
         if (actual) {
           tab.url = actual
-          tab.title = isSource(actual) ? urlTitle(actual)
-            : wc.getTitle().trim().slice(0, 512) || urlTitle(actual)
+          tab.title = pageTitle(wc.getTitle())
         } else tab.error = '网页未加载，请重试'
       }
       history()
@@ -1166,20 +1208,20 @@ export class Browser {
     })
     wc.on('did-fail-load', (_event, code, description, raw, main) => {
       if (!live() || !main || code === -3) return
-      const url = pageUrl(raw)
+      const url = liveUrl(raw)
       // 源代码页失败时事件回报的是内层地址，别把 view-source: 前缀丢掉。
       if (url && !(isSource(tab.url) && tab.url === `view-source:${url}`)) tab.url = url
       history()
       this.fail(entry, `网页加载失败（${description || code}）`)
     })
     wc.on('page-title-updated', (_event, title) => {
-      if (!live() || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
-      tab.title = title.trim().slice(0, 512) || urlTitle(tab.url)
+      if (!live() || tab.error || currentUrl() !== tab.url || isSource(tab.url)) return
+      tab.title = pageTitle(title)
       this.publish()
     })
     wc.on('page-favicon-updated', (_event, urls) => {
       // The shell's <img> uses a persistent session, never request private favicons there.
-      if (!live() || entry.partition !== webPartition || tab.error || wc.getURL() !== tab.url || isSource(tab.url)) return
+      if (!live() || entry.partition !== webPartition || tab.error || currentUrl() !== tab.url || isSource(tab.url)) return
       tab.favicon = urls.map(httpUrl).find(Boolean)
       this.publish()
       // 图标常在 did-finish-load 之后才到，补发一次访问记录把 favicon 写进历史。
@@ -1196,9 +1238,15 @@ export class Browser {
     wc.on('destroyed', () => {
       if (entry.view !== view || this.disposed) return
       entry.disposePlayer?.()
-    entry.disposePlayer = undefined
-    entry.view = undefined
+      entry.disposePlayer = undefined
+      entry.view = undefined
       if (this.attached === view) this.detach(view)
+      if (popup) {
+        // window.close() 会销毁子页面。主动关标签时 destroy 已先解除 entry.view。
+        const index = this.entries.indexOf(entry)
+        if (index >= 0) this.close(index, popup.openerId)
+        return
+      }
       this.fail(entry, '网页已关闭，请重新加载')
     })
     wc.on('context-menu', (_event, params) => {
@@ -1212,6 +1260,15 @@ export class Browser {
       if (params.isEditable) items.push({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut })
       if (params.editFlags.canCopy) items.push({ label: '复制', role: 'copy' })
       if (params.isEditable) items.push({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste })
+      if (accounts && !player && params.isEditable && params.formControlType === 'input-password' &&
+          params.frame === wc.mainFrame && /^https?:\/\//.test(wc.mainFrame.origin)) {
+        const doc = entry.doc
+        const origin = wc.mainFrame.origin
+        items.push({ label: '记住密码…', click: () => {
+          if (live() && this.visible === view && !this.cleaning && !entry.pending && !tab.error &&
+              entry.doc === doc && wc.mainFrame.origin === origin) wc.mainFrame.send('account:remember', origin)
+        } })
+      }
       if (items.length) items.push({ type: 'separator' })
       const page = tab.url && !tab.error && !isSource(tab.url)
       items.push(
@@ -1229,8 +1286,8 @@ export class Browser {
         items.push(
           { type: 'separator' },
           { label: '打印…', click: run(() => this.printPage()) },
-          { label: '查看网页源代码', click: run(() => this.viewSource()) },
-          { label: '检查', click: run(() => this.inspect(params.x, params.y)) }
+          { label: '查看网页源代码', enabled: !isTemporaryPage(tab.url), click: run(() => this.viewSource()) },
+          { label: '检查', accelerator: 'F12', click: run(() => this.inspect(params)) }
         )
       }
       Menu.buildFromTemplate(items).popup({ window: this.win })

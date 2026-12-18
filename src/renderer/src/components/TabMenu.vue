@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { canAssist } from '../../../shared/addresses'
+import { canAssist, isTemporaryPage } from '../../../shared/addresses'
 /**
  * 标签页右键菜单。用 Popover API 贴在点击位置，避免被标签栏裁掉；
  * 关闭相关动作改在主进程批量处理，这里只发动作。
@@ -73,10 +73,10 @@ onUnmounted(() => {
     <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page" @click="run({ type: 'reload', id: tab.id })">
       <RotateCw />重新加载
     </button>
-    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.page" @click="run({ type: 'duplicate', id: tab.id })">
+    <button class="row" role="menuitem" :disabled="tab.locked || !!tab.page || isTemporaryPage(tab.url)" @click="run({ type: 'duplicate', id: tab.id })">
       <Copy />复制
     </button>
-    <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page"
+    <button class="row" role="menuitem" :disabled="tab.locked || !tab.url || !!tab.page || isTemporaryPage(tab.url)"
       @click="run({ type: 'mute', id: tab.id, muted: !tab.muted })">
       <VolumeX v-if="tab.muted" /><Volume2 v-else />{{ tab.muted ? '取消网站静音' : '将网站静音' }}
     </button>

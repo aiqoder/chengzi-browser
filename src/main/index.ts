@@ -56,6 +56,11 @@ async function start() {
     wc.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown' || input.isComposing) return
       const key = input.key.toLowerCase()
+      if (key === 'f12' && !input.control && !input.meta && !input.alt && !input.shift) {
+        event.preventDefault()
+        if (!input.isAutoRepeat) browser.inspect()
+        return
+      }
       let action: Shortcut | undefined
       if (input.control && key === 'tab') action = input.shift ? 'previous' : 'next'
       else if (input.alt && input.meta && mac && input.code === 'KeyB') action = 'bookmarks'
@@ -136,6 +141,7 @@ async function start() {
   handle('schedules', () => schedules.list())
   handle('changeSchedule', change => { schedules.change(change) })
   handle('settings', () => providers.settings())
+  handle('logins', change => browser.logins(change))
   handle('providers', () => providers.list())
   handle('activateProvider', (id, model) => providers.activate(id, model))
   handle('removeProvider', id => providers.remove(id))
@@ -148,7 +154,7 @@ async function start() {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
       message: '清除全部浏览数据和应用设置？',
-      detail: '将停止任务和下载，清除所有网站登录状态、已保存的登录账号、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
+      detail: '将停止任务和下载，清除所有网站登录状态、已保存的账号和密码、标签、历史、书签、对话、定时任务、笔记、模型密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
     })
     if (response !== 1 || closing || resetting) return
     resetting = true

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Bot, ChevronRight, Github, Info, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
+import { Bot, ChevronRight, Github, Info, KeyRound, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
   act, api, engine, engines, keys, model, navigate, toast, settingsSection as section,
@@ -11,6 +11,7 @@ import { useThemeStore } from '@/stores/themeStore'
 import orange from '@/assets/orange.svg'
 import UiSwitch from './ui/UiSwitch.vue'
 import Settings from './Settings.vue'
+import PasswordManager from './PasswordManager.vue'
 
 const props = defineProps<{ query: string }>()
 const emit = defineEmits<{ clear: [] }>()
@@ -32,6 +33,7 @@ void trashSetting()
 const scroll = ref<HTMLElement>()
 const sections = {
   tabs: { icon: PanelsTopLeft, label: '标签页与文件', detail: '手动分组、AI 自动分组、网站数据、删除文件、废纸篓和回收站' },
+  passwords: { icon: KeyRound, label: '密码管理', detail: '登录账号、记住密码、保存密码和自动填充' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
   model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
@@ -42,7 +44,7 @@ const ids = Object.keys(sections) as SettingsSection[]
 const matches = computed(() => ids.filter(id =>
   `${sections[id].label} ${sections[id].detail}`.toLowerCase().includes(props.query.trim().toLowerCase())))
 async function clearSiteData() {
-  if (!window.confirm('清除所有网站数据和已记住的登录账号？清除后需要重新登录。')) return
+  if (!window.confirm('清除所有网站数据和已保存的账号及密码？清除后需要重新登录。')) return
   if (await act({ type: 'clear-site-data', confirmed: true })) toast('已清除网站数据')
 }
 function select(id: SettingsSection) {
@@ -91,6 +93,7 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             地址栏和助手共用的搜索引擎<span class="spacer" />
             <select v-model="engine" class="field"><option v-for="(_, key) in engines" :key="key">{{ key }}</option></select>
           </label>
+          <PasswordManager v-else-if="section === 'passwords'" />
           <div v-else-if="section === 'about'">
             <div class="row setting"><img :src="orange" width="44" alt="">
               <span>橙子浏览器 · {{ version }}<small role="status">{{ update?.message }}</small></span>

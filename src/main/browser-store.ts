@@ -20,6 +20,19 @@ export function httpUrl(value: unknown): string | undefined {
   if (url.href.length <= 32_768) return url.href
 }
 
+/** Chromium 自行加载，返回值仅用于标签展示，尤其不要把 data: 正文送往应用界面。 */
+export function webPageUrl(raw: string): string | undefined {
+  if (/^data:/i.test(raw)) return 'data:'
+  if (raw.length > 32768) return
+  if (/^about:blank(?:[?#]|$)/i.test(raw)) return raw
+  if (/^blob:/i.test(raw)) {
+    const inner = raw.slice(5)
+    if (httpUrl(inner) || /^null\/[\da-f-]+(?:[?#]|$)/i.test(inner)) return raw
+    return
+  }
+  return httpUrl(raw)
+}
+
 /** 仅用于可信的地址栏、文件拖放和恢复标签。网页导航使用更窄的过滤器。 */
 export function pageUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 32_768) return
@@ -33,6 +46,8 @@ export const isSource = (url: string) => url.startsWith('view-source:')
 
 /** 源代码页的标题用内层域名，不必等页面自己回报（它回报的是完整 view-source 地址）。 */
 export function urlTitle(url: string) {
+  if (url.startsWith('about:blank')) return '空白页'
+  if (url.startsWith('blob:') || url === 'data:') return '临时预览'
   if (parsePlayer(url)) return '橙子播放器'
   if (localFile(url)) return decodeURIComponent(new URL(url).pathname.split('/').at(-1) || '本地文件')
   if (!isSource(url)) return new URL(url).hostname
