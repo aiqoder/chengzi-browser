@@ -4,14 +4,13 @@ import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Chat, ScheduledTask, Shortcut, Turn } from '../shared/types'
-import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT } from '../shared/context-window'
+import { sessionOptions } from '../shared/context-window'
 import { applyEvent } from '../shared/turn'
 import { Schedules } from './schedules'
 import { Assistant } from './assistant'
 import { Browser } from './browser'
 import { Sessions } from './sessions'
-import { thinkingLevels } from './agent'
-import { contextWindowLimit, maxOutputLimit, supportsImages } from './model-catalog'
+import { providerPresets } from './model-catalog'
 import { webPartition } from './browser-store'
 import { createUpdater } from './updater'
 
@@ -101,8 +100,7 @@ async function start() {
       id: randomUUID(), service: JSON.stringify([provider, endpoint, model, id]),
       name: model, turns: [turn], updated: turn.started,
       schedule: { id: task.id, title: task.title },
-      settings: { workspace: null, thinking: 'off', contextWindow: config.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
-        maxOutput: config.maxOutput ?? DEFAULT_MAX_OUTPUT }
+      settings: sessionOptions(config.capabilities)
     }
     try {
       await assistant.ask({
@@ -135,7 +133,7 @@ async function start() {
   handle('checkUpdate', updater.check)
   handle('state', () => browser.state())
   handle('preview', id => browser.preview(id))
-  handle('pickBlock', id => browser.pickBlock(id))
+  handle('pickBlock', (id, existing) => browser.pickBlock(id, existing))
   handle('taskPreview', id => browser.taskPreview(id))
   handle('act', action => browser.act(action))
   handle('schedules', () => schedules.list())
@@ -146,10 +144,7 @@ async function start() {
   handle('activateProvider', (id, model) => providers.activate(id, model))
   handle('removeProvider', id => providers.remove(id))
   handle('probe', (config, key) => providers.probe(config, key))
-  handle('levels', () => {
-    const config = providers.settings()
-    return config ? thinkingLevels(config) : []
-  })
+  handle('providerPresets', providerPresets)
   handle('resetData', async () => {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
@@ -202,7 +197,9 @@ async function start() {
   handle('skills', () => assistant.skills.list())
   handle('useTrash', (enabled?: boolean) => enabled === undefined ? workspaces.useTrash : workspaces.setUseTrash(enabled))
   handle('recent', async () => ({ home: homedir(), ...await workspaces.recent() }))
+  handle('revealFile', (path, workspace) => workspaces.revealFile(path, workspace, assistant.policy))
   handle('workspace', path => workspaces.choose(win, path))
+  handle('openFolder', (path: string | null | undefined, sessionId?: string) => workspaces.openFolder(path, sessionId))
   handle('backgroundTasks', sessionId => background.list({ sessionId }))
   handle('backgroundOutput', (sessionId, task) => background.read({ sessionId }, task))
   handle('stopBackground', async (sessionId, task) => { await background.stop({ sessionId }, task) })
@@ -224,24 +221,10 @@ async function start() {
     return data.map(item => item.id).filter(id => typeof id === 'string' && id.length <= 160)
   })
   handle('save', (config, key) => providers.save(config, key))
-  handle('capabilities', () => {
-    const config = providers.settings()
-    return {
-      vision: !!config && supportsImages(config),
-      maxOutput: config ? maxOutputLimit(config.model) : null,
-      contextWindow: config ? contextWindowLimit(config.model) : null
-    }
-  })
-  handle('catalog', (modelId: string) => {
-    if (typeof modelId !== 'string' || !modelId.trim()) return null
-    return {
-      contextWindow: contextWindowLimit(modelId),
-      maxOutput: maxOutputLimit(modelId)
-    }
-  })
   handle('ask', request => assistant.ask(request, browser, event => {
     if (!shell.isDestroyed()) shell.send('chat', event)
   }))
+  handle('steer', (id, messageId, prompt) => assistant.steer(id, messageId, prompt))
   ipcMain.on('stop', (event, id) => { if (trusted(event)) assistant.stop(id) })
   ipcMain.on('bounds', (event, rect) => { if (trusted(event)) browser.bounds(rect) })
   shell.on('did-start-navigation', event => {

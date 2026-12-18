@@ -1,24 +1,38 @@
-export const MIN_CONTEXT_WINDOW = 64_000
+import type { ModelCapabilities, SessionOptions } from './types'
+
 export const DEFAULT_CONTEXT_WINDOW = 200_000
-
-/** 设置页与会话菜单共用的上下文档位；取自 pi 目录里常见的窗口值。 */
-export const CONTEXT_PRESETS = [128_000, 200_000, 256_000, 400_000, 512_000, 1_000_000]
-export const OUTPUT_PRESETS = [8_192, 16_384, 32_768, 65_536, 131_072]
 export const DEFAULT_MAX_OUTPUT = 8_192
+const FALLBACK_CONTEXT_LIMIT = 2_000_000
+const FALLBACK_OUTPUT_LIMIT = 1_000_000
+const CONTEXT_PRESETS = [8_000, 16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 512_000, 1_000_000]
+const OUTPUT_PRESETS = [1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288]
 
-/**
- * 在上限内可选的上下文档位：与设置页 CONTEXT_PRESETS 一致，
- * 并始终带上 limit 本身（用户或 pi 目录给出的精确值）。
- */
-export function contextWindows(limit = DEFAULT_CONTEXT_WINDOW) {
-  if (limit < MIN_CONTEXT_WINDOW) return []
-  const presets = CONTEXT_PRESETS.filter(value => value <= limit)
-  return [...new Set([...presets, limit])].sort((a, b) => a - b)
+function validSize(value?: number) {
+  return value && Number.isSafeInteger(value) && value > 0 ? value : undefined
 }
 
-// Old sessions used 8K / 16K / 32K. Keep the closest available budget,
-// without exceeding a model limit explicitly saved by the user.
-export function sessionContext(value?: number, limit = DEFAULT_CONTEXT_WINDOW) {
-  if (!value) return limit
-  return contextWindows(limit).findLast(size => size <= value) ?? Math.min(limit, MIN_CONTEXT_WINDOW)
+// 目录未收录的模型仍可选择完整档位。默认值只用于初始化，不作为上限。
+export function sessionOptions(caps?: ModelCapabilities, saved?: Partial<SessionOptions>) {
+  const contextWindow = Math.min(
+    validSize(saved?.contextWindow) ?? caps?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
+    caps?.contextWindow ?? FALLBACK_CONTEXT_LIMIT
+  )
+  const maxOutput = Math.min(
+    validSize(saved?.maxOutput) ?? caps?.maxOutput ?? DEFAULT_MAX_OUTPUT,
+    caps?.maxOutput ?? FALLBACK_OUTPUT_LIMIT, contextWindow
+  )
+  const thinking = caps?.levels.find(level => level === saved?.thinking) ?? caps?.levels[0] ?? 'off'
+  return { workspace: saved?.workspace ?? null, contextWindow, maxOutput, thinking }
+}
+
+// 保留目录精确上限和旧会话里的有效值，即使它们不在常用档位中。
+function choices(presets: number[], limit: number, current: number) {
+  return [...new Set([...presets, limit, current])].filter(size => size > 0 && size <= limit).sort((a, b) => a - b)
+}
+
+export function sessionChoices(caps: ModelCapabilities, settings: SessionOptions) {
+  return {
+    windows: choices(CONTEXT_PRESETS, caps.contextWindow ?? FALLBACK_CONTEXT_LIMIT, settings.contextWindow),
+    outputs: choices(OUTPUT_PRESETS, Math.min(caps.maxOutput ?? FALLBACK_OUTPUT_LIMIT, settings.contextWindow), settings.maxOutput)
+  }
 }

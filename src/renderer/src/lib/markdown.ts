@@ -3,17 +3,72 @@ import { COPY_ICON_SVG } from '../components/icons/markup'
 
 const renderer = new MarkdownIt({ html: false, breaks: true, linkify: false })
 renderer.disable('image')
-renderer.validateLink = href => /^https?:\/\//i.test(href)
+const web = /^https?:\/\//i
+const absolute = /^(?:\/(?!\/)|(?:~|[a-z]:)[\\/])/i
+const relativeFile = /^\S+\.(?:pdf|docx?|xlsx?|pptx?|csv|tsv|md|txt|json|xml|html?|png|jpe?g|gif|webp|svg|mp4|mov|webm|mp3|wav|m4a|zip|rar|7z|gz|tar|log|js|ts|py|vue|css)$/i
+
+function localFilePath(value: string, link = false) {
+  if (!value || value.length > 4096 || /[\x00-\x1f<>"|?*]/.test(value) ||
+      /^[\\/]{2}/.test(value) || value.split(/[/\\]/).includes('..')) return
+  if (/^file:\/\/\//i.test(value)) return value
+  if (value.replace(/^[a-z]:[/\\]/i, '').includes(':')) return
+  if (link && /\.[a-z0-9]{1,12}$/i.test(value)) return value
+  if (/\s-{1,2}\w/.test(value)) return
+  if (absolute.test(value) || relativeFile.test(value)) return value
+}
+
+function linkPath(href: string) {
+  if (/^file:\/\/\//i.test(href)) return localFilePath(href)
+  try { return localFilePath(decodeURIComponent(href), true) } catch { return }
+}
+
+renderer.validateLink = href => web.test(href) || !!linkPath(href)
 const rules = renderer.renderer.rules
 const escape = renderer.utils.escapeHtml
 
+function fileButton(path: string) {
+  return `<button type="button" data-reveal="${escape(path)}" title="在文件夹中显示&#10;${escape(path)}">`
+}
+
+// Only decorate prose and standalone inline paths. Leave links, commands and fenced code intact.
+const inlineCode = rules.code_inline!
+rules.code_inline = (tokens, index, options, env = {}, self) => {
+  const html = inlineCode(tokens, index, options, env, self)
+  const path = !env.link && localFilePath(tokens[index].content)
+  return path ? fileButton(path) + html + '</button>' : html
+}
+const plainPath = /(?:^|(?<=[\s：:，、（(“]))(?:file:\/\/\/|[a-z]:[\\/])?[^\s，。；、！？()（）“”"<>：:]+\.[a-z0-9]{1,12}(?=$|[\s，。；、！？)）”.,;])/gi
+rules.text = (tokens, index, options, env = {}) => {
+  const text = tokens[index].content
+  if (env.link) return escape(text)
+  let html = ''
+  let start = 0
+  for (const match of text.matchAll(plainPath)) {
+    const path = localFilePath(match[0])
+    if (!path || (!/[/\\]/.test(path) && /\.(?:js|ts|py|vue|css)$/i.test(path))) continue
+    html += escape(text.slice(start, match.index)) + fileButton(path) + escape(path) + '</button>'
+    start = match.index + path.length
+  }
+  return html + escape(text.slice(start))
+}
+rules.link_close = (tokens, index, options, env = {}) => {
+  const tag = env.link
+  env.link = undefined
+  return tag === 'button' ? '</button>' : '</a>'
+}
+
 interface Source { href: string; domain: string; number: number }
 
-rules.link_open = (tokens, index, options, env, self) => {
+rules.link_open = (tokens, index, options, env = {}, self) => {
   const token = tokens[index]
   const href = String(token.attrGet('href') ?? '')
+  if (!web.test(href)) {
+    env.link = 'button'
+    return fileButton(linkPath(href)!)
+  }
+  env.link = 'a'
   token.attrSet('title', href)
-  const sources = env?.sources as Source[] | undefined
+  const sources = env.sources as Source[] | undefined
   if (sources && sources.length < 6 && !sources.some(source => source.href === href) && URL.canParse(href)) {
     // Search results use "\[n\] [title](<url>)"; retain their original citation numbers.
     const citation = tokens[index - 1]?.content.match(/\[(\d{1,4})\]\s*$/)

@@ -11,7 +11,7 @@ import { Downloads } from './browser-downloads'
 import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
 import { pickBlock } from './block-picker'
-import { editMode, type EditBlock } from '../shared/local-edit'
+import { editMode, MAX_EDIT_REGIONS, type EditSelection, type RegionId } from '../shared/local-edit'
 import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle, webPageUrl, webPartition } from './browser-store'
 
 // 只有真实浏览上下文可以访问临时地址，地址栏、会话恢复和 AI 导航仍走各自的校验。
@@ -356,7 +356,7 @@ export class Browser {
     return `data:image/jpeg;base64,${preview.toJPEG(this.active.lockedBy ? 82 : 90).toString('base64')}`
   }
 
-  async pickBlock(id: string | null): Promise<EditBlock | null> {
+  async pickBlock(id: string | null, existing: RegionId[] = []): Promise<EditSelection | null> {
     this.picker?.abort()
     if (id === null) return null
     const { wc, ready, visible, active, url, doc } = this.agentTarget(id)
@@ -366,12 +366,13 @@ export class Browser {
     }
     const controller = this.picker = new AbortController()
     try {
-      const selectionId = mode === 'temporary' ? randomUUID() : undefined
-      const block = await pickBlock(wc, url, controller.signal, selectionId)
+      if (existing.length >= MAX_EDIT_REGIONS) throw new Error('选区数量已达上限')
+      const ids = Array.from({ length: MAX_EDIT_REGIONS - existing.length }, () => randomUUID())
+      const regions = await pickBlock(wc, url, controller.signal, mode === 'temporary', existing, ids)
       if (controller.signal.aborted) return null
       this.win.webContents.focus()
-      if (!block || this.active.doc !== doc || this.active.tab.url !== url || wc.getURL() !== url) return null
-      return { ...block, tabId: id, documentId: doc, url, selectionId }
+      if (!regions?.length || this.active.doc !== doc || this.active.tab.url !== url || wc.getURL() !== url) return null
+      return { tabId: id, documentId: doc, url, regions }
     } finally {
       if (this.picker === controller) this.picker = undefined
     }

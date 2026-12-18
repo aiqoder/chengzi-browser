@@ -1,3 +1,4 @@
+import { dirname, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ChatEvent, ChatRequest, TimelineStep } from '../shared/types'
 import { shellName } from './shell'
@@ -85,6 +86,11 @@ export function createHost(
         abort.throwIfAborted()
         step.status = 'done'
         step.result = summarize(value)
+        if ('output' in value && value.output) {
+          step.output = command === 'frames'
+            ? { path: dirname(value.output), directory: true }
+            : { path: value.output, bytes: value.bytes }
+        }
         return value
       } catch (error) {
         step.status = signal.aborted ? 'cancelled' : 'failed'
@@ -172,6 +178,10 @@ export function createHost(
       abort.throwIfAborted()
       step.status = 'done'
       step.result = `${format(value).length} 字符`
+      if (write && request.workspace && value && typeof value === 'object' && 'path' in value && typeof value.path === 'string') {
+        const bytes = 'bytes' in value && typeof value.bytes === 'number' ? value.bytes : undefined
+        step.output = { path: resolve(request.workspace, value.path), bytes }
+      }
       return value
     } catch (error) {
       step.status = signal.aborted ? 'cancelled' : 'failed'

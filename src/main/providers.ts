@@ -2,13 +2,17 @@ import { storage } from './secure-storage'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { MIN_CONTEXT_WINDOW } from '../shared/context-window'
-import type { ModelConfig } from '../shared/types'
+import { modelCapabilities } from './model-catalog'
+import type { ActiveModel, ModelConfig } from '../shared/types'
 
 type Entry = { config: ModelConfig; encrypted: string }
 
 function publicConfig({ config, encrypted }: Entry): ModelConfig {
   return { ...config, models: config.models?.slice(), hasKey: !!encrypted }
+}
+
+function activeModel(entry: Entry): ActiveModel {
+  return { ...publicConfig(entry), capabilities: modelCapabilities(entry.config) }
 }
 
 function baseURL(input: string) {
@@ -24,7 +28,7 @@ function baseURL(input: string) {
 
 // 只选取公开字段，不信任 IPC 传入的 hasKey，也不把磁盘中的额外字段返回给界面。
 function normalize(input: ModelConfig, probing = false): ModelConfig {
-  const { provider, id, contextWindow } = input
+  const { provider, id } = input
   if (provider !== 'gateway' && provider !== 'openai' && provider !== 'anthropic') throw new Error('未知的模型协议')
   const endpoint = provider === 'gateway' ? '' : baseURL(input.endpoint)
   const model = input.model?.trim() || ''
@@ -37,17 +41,8 @@ function normalize(input: ModelConfig, probing = false): ModelConfig {
   if (id !== undefined && (typeof id !== 'string' || !id || id.length > 80)) throw new Error('无效的服务 ID')
   const name = input.name?.trim() || (endpoint ? new URL(endpoint).host : 'Vercel AI Gateway')
   if (name.length > 80) throw new Error('服务名称不能超过 80 个字符')
-  if (!probing && contextWindow !== undefined &&
-      (!Number.isInteger(contextWindow) || contextWindow <= 0 || contextWindow > 2_000_000)) {
-    throw new Error('上下文窗口必须是 1 到 2,000,000 之间的整数')
-  }
-  const reasoning = typeof input.reasoning === 'boolean' ? input.reasoning : undefined
   const vision = typeof input.vision === 'boolean' ? input.vision : undefined
-  const maxOutput = input.maxOutput === undefined ? undefined : Number(input.maxOutput)
-  if (maxOutput !== undefined && (!Number.isInteger(maxOutput) || maxOutput < 256 || maxOutput > 1_000_000)) {
-    throw new Error('最大输出必须是 256 到 1,000,000 之间的整数')
-  }
-  return { id, name, provider, endpoint, model, models, contextWindow, reasoning, vision, maxOutput, hasKey: false }
+  return { id, name, provider, endpoint, model, models, vision, hasKey: false }
 }
 
 function decrypt(encrypted?: string) {
@@ -124,34 +119,30 @@ export class Providers {
       ? entry.encrypted : ''
   }
 
-  settings(): ModelConfig | null {
+  settings(): ActiveModel | null {
     const entry = this.find(this.active)
-    return entry ? publicConfig(entry) : null
+    return entry ? activeModel(entry) : null
   }
 
   list(): ModelConfig[] {
     return this.entries.map(publicConfig)
   }
 
-  activate(id: string, model?: string): ModelConfig {
+  activate(id: string, model?: string): ActiveModel {
     const entry = this.find(id)
     if (!entry) throw new Error('模型服务已移除，请重新选择')
     if (model !== undefined && !entry.config.models?.includes(model)) throw new Error('模型已移除，请重新选择')
     const updated = { ...entry, config: { ...entry.config, model: model ?? entry.config.model } }
     this.commit(this.entries.map(item => item === entry ? updated : item), id)
-    return publicConfig(updated)
+    return activeModel(updated)
   }
 
   key(): string | undefined {
     return decrypt(this.find(this.active)?.encrypted)
   }
 
-  save(input: ModelConfig, key?: string): ModelConfig {
+  save(input: ModelConfig, key?: string): ActiveModel {
     const config = normalize(input)
-    // Only enforce the new minimum on edits, not when loading old providers.
-    if (config.contextWindow !== undefined && config.contextWindow < MIN_CONTEXT_WINDOW) {
-      throw new Error('上下文窗口至少为 64K（64,000 tokens）')
-    }
     config.id ??= randomUUID()
     let encrypted = key === undefined ? this.retained(config) : ''
     if (key?.trim()) {
@@ -164,10 +155,10 @@ export class Providers {
     const previous = this.find(config.id)
     const entries = previous ? this.entries.map(item => item === previous ? entry : item) : [...this.entries, entry]
     this.commit(entries, config.id)
-    return publicConfig(entry)
+    return activeModel(entry)
   }
 
-  remove(id: string): ModelConfig | null {
+  remove(id: string): ActiveModel | null {
     if (!this.find(id)) return this.settings()
     // 不擅自将后续对话切到另一家服务。
     this.commit(this.entries.filter(entry => entry.config.id !== id), id === this.active ? '' : this.active)

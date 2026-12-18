@@ -4,9 +4,11 @@ import { ListChecks, LoaderCircle } from 'lucide-vue-next'
 import type { TimelineStep, TodoItem } from '../../../shared/types'
 import ChevronDownIcon from './icons/ChevronDownIcon.vue'
 import UiButton from './ui/UiButton.vue'
+import ChatFiles from './ChatFiles.vue'
 import TimelineRow from './TimelineRow.vue'
 
 const props = defineProps<{
+  workspace?: string
   steps: TimelineStep[]
   plan?: TodoItem[]
   running: boolean
@@ -70,6 +72,7 @@ watch(() => props.running && expanded.value && props.steps.some(step => step.sta
         @toggle="emit('toggle', $event)" @retry="emit('retry')"
       />
     </ol>
+    <ChatFiles :steps="steps" :workspace="workspace" />
   </div>
 </template>
 

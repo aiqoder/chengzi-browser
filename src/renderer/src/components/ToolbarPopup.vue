@@ -163,7 +163,8 @@ onUnmounted(() => clearTimeout(hover))
 
 <style scoped>
 .popup-root { position:fixed; z-index:8; font-size:13px }
-.sheet { width:324px; padding:7px; border:1px solid var(--line); background:var(--paper); border-radius:16px;
+.sheet { --item-gap:13px; --icon-size:16px;
+  width:324px; padding:7px; border:1px solid var(--line); background:var(--paper); border-radius:16px;
   max-height:calc(100vh - 108px); overflow:auto; overscroll-behavior:contain; outline:none;
   box-shadow:0 2px 6px #0002,0 12px 32px #0002; transform-origin:top right; animation:unfold .12s ease-out }
 @keyframes unfold { from { opacity:0; transform:scale(.975) translateY(-3px) } }
@@ -175,14 +176,14 @@ onUnmounted(() => clearTimeout(hover))
 .star .primary { padding-inline:24px }
 .heading { padding:4px 8px 8px 12px }
 .flyout { position:absolute; right:calc(100% - 3px); max-height:calc(100vh - 24px) }
-.sheet :deep(.option),.zoom { width:100%; padding:0 13px; gap:13px; height:36px; border-radius:8px; text-align:left }
+.sheet :deep(.option),.zoom { width:100%; padding:0 13px; gap:var(--item-gap); height:36px; border-radius:8px; text-align:left }
 .sheet :deep(.option:not(:disabled):hover),.option[aria-expanded=true],.percent:hover { background:var(--hover) }
 .sheet :deep(.option:focus-visible) { background:var(--tint); outline:none }
-.sheet :deep(.option small),.option svg:last-child { margin-left:auto; max-width:55% }
-.sheet :deep(.option svg) { color:var(--secondary); width:16px; height:16px }
+.sheet :deep(.option small),.option[data-sub] svg:last-child { margin-left:auto; max-width:55% }
+.sheet :deep(.option svg) { color:var(--secondary); width:var(--icon-size); height:var(--icon-size) }
 .sheet :deep(hr) { border:0; border-top:1px solid var(--line); margin:6px -7px }
 .sheet :deep(.caption) { font-size:12px; color:var(--muted); padding:8px 13px }
-.zoom { gap:4px; height:40px; padding-right:6px }
+.zoom { gap:4px; height:40px; padding:0 6px 0 calc(13px + var(--icon-size) + var(--item-gap)) }
 .percent { min-width:52px; height:30px; font-variant-numeric:tabular-nums; border-radius:16px }
 .all { color:var(--accent); margin-top:6px; justify-content:space-between }
 </style>

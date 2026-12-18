@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { CircleAlert, Download as DownloadIcon, FileDown, FileText, FolderOpen, Pause, Play, Trash2, X } from 'lucide-vue-next'
 import { act, downloads } from '@/stores/browser'
+import { size } from '@/lib/fileSize'
 import { dayGroups, timeOf } from '@/lib/dayGroups'
 import type { Download } from '../../../shared/browser-extra'
 
@@ -13,12 +14,6 @@ const filtered = computed(() => downloads.value.filter(d =>
   `${d.name} ${d.host} ${labels[d.status]}`.toLowerCase().includes(props.query?.trim().toLowerCase() || '')))
 const groups = computed(() => props.compact ? [{ title: '', rows: filtered.value.slice(0, 5) }] : dayGroups(filtered.value))
 const hasFinished = computed(() => downloads.value.some(d => !running(d)))
-function size(bytes: number) {
-  if (bytes < 1024) return `${Math.max(0, bytes)} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
 </script>
 
 <template>

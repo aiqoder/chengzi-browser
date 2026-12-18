@@ -12,14 +12,24 @@ export function editMode(url: string): 'source' | 'temporary' | undefined {
   return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' ? 'source' : 'temporary'
 }
 
-/** 本轮编辑的定位线索，随草稿暂存，不写入会话历史。 */
-export interface EditBlock {
-  tabId: string
-  documentId: string
-  selectionId?: string
-  url: string
+export const MAX_EDIT_REGIONS = 8
+
+export interface RegionId {
+  number: number
+  selectionId: string
+}
+
+export interface EditRegion extends RegionId {
   selector: string
   text: string
   source: string
   children: string[]
+}
+
+/** 同一文档的一组平级选区。编号只用于本轮提问，定位资料不写入会话历史。 */
+export interface EditSelection {
+  tabId: string
+  documentId: string
+  url: string
+  regions: EditRegion[]
 }

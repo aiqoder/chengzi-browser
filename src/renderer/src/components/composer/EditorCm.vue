@@ -14,7 +14,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   selected: [names: string[]]
   focus: []
-  submit: []
+  submit: [steer: boolean]
 }>()
 const host = ref<HTMLElement>()
 const scroller = shallowRef<HTMLElement>()
@@ -65,9 +65,9 @@ function pick(name?: string) {
   return true
 }
 
-function submit() {
+function submit(steer = false) {
   closeMenu()
-  emit('submit')
+  emit('submit', steer)
   return true
 }
 
@@ -115,7 +115,7 @@ function createState(value: string) {
           return true
         }},
         { key: 'Enter', run: () => pick(options.value[active.value]?.name) || submit(), shift: insertNewline },
-        { key: 'Mod-Enter', run: submit },
+        { key: 'Mod-Enter', run: () => submit(true) },
         { key: 'Backspace', run: backspaceChip },
         ...historyKeymap,
         ...standardKeymap

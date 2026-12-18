@@ -35,8 +35,10 @@ watch(() => props.disabled, value => { if (value) open.value = false })
 watch(open, async visible => {
   if (!visible) return
   await nextTick()
-  list.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"], button')
-    ?.focus({ preventScroll: true })
+  const selected = list.value?.querySelector<HTMLButtonElement>('button[aria-selected="true"]')
+    ?? list.value?.querySelector('button')
+  selected?.focus({ preventScroll: true })
+  selected?.scrollIntoView({ block: 'nearest' })
 })
 
 function pick(value: string | number) {

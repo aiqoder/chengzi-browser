@@ -3,7 +3,7 @@ import { Agent, type AgentMessage, type AgentTool, type AgentToolResult, type Th
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
-import { clampThinkingLevel, createProvider, getSupportedThinkingLevels, type Provider } from '@earendil-works/pi-ai/models'
+import { clampThinkingLevel, createProvider, type Provider } from '@earendil-works/pi-ai/models'
 import { calculateContextTokens, estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { arr, bool, int, map, obj, oneOf, opt, str, unknown as unknownSchema } from '@earendil-works/pi-schema'
 import type { ChatEvent, ChatRequest, ModelConfig, TimelineStep, TodoItem } from '../shared/types'
@@ -14,8 +14,9 @@ import { temporaryEditHelp, type createTemporaryEdit } from './temporary-edit'
 import { shellName } from './shell'
 import type { Host, HostName } from './codemode'
 import { mediaCommands } from './ffmpeg-args'
-import { lookupModel, supportsImages } from './model-catalog'
-import { DEFAULT_MAX_OUTPUT } from '../shared/context-window'
+import { modelFor } from './model-catalog'
+
+export type Steer = (id: string, prompt: string) => void
 
 interface AgentOptions {
   config: ModelConfig
@@ -26,6 +27,7 @@ interface AgentOptions {
   images?: ImageContent[]
   signal: AbortSignal
   send: (event: ChatEvent) => void
+  onSteerReady?: (steer: Steer) => void
   browser?: BrowserAgent
   temporaryEdit?: ReturnType<typeof createTemporaryEdit>
   schedule?: (args: unknown) => unknown
@@ -39,58 +41,6 @@ const maxTasks = 4
 const maxTodos = 20
 // 由 SDK 在单次模型调用内退避重试，避免重跑已执行的工具或重复输出正文。
 export const maxModelRetries = 2
-
-/**
- * 由用户配置构造 pi 的模型描述。
- *
- * 模型能力（是否支持思考、思考格式、兼容开关）一律取自 pi 自带目录，
- * 不再用正则猜模型名：目录随 pi 升级自动更新，这里无需跟着改。
- *
- * 两项必须由用户配置决定，不能采用目录值：
- * - `baseUrl`：用户可能指向自建或代理端点，目录里存的是官方地址。
- * - `contextWindow`：同一模型在不同渠道的窗口不一致，以用户填写为准。
- *
- * 目录里查不到（私有部署、内网模型）时不猜：按最保守的方式声明，
- * 宁可少开思考，也不发出模型不支持的参数。
- */
-function modelFor(config: ModelConfig,
-  contextWindow = config.contextWindow ?? lookupModel(config.model)?.model.contextWindow ?? 200_000,
-  maxOutput = config.maxOutput ?? lookupModel(config.model)?.model.maxTokens ?? DEFAULT_MAX_OUTPUT): Model {
-  const { model: id, provider } = config
-  const anthropic = provider === 'anthropic'
-  const api = anthropic ? 'anthropic-messages' as const : 'openai-completions' as const
-  const entry = lookupModel(id)
-  const found = entry?.model
-  const endpoint = config.endpoint.replace(/\/+$/, '')
-  const custom = !anthropic && URL.parse(endpoint)?.hostname !== 'api.openai.com'
-  // 用户填写的上限优先；未填时用目录值，避免会话请求超出模型真实窗口。
-  const ceiling = config.contextWindow ?? found?.contextWindow ?? contextWindow
-  const window = Math.min(contextWindow, ceiling)
-  // 用户显式勾选优先，其次目录，最后保守取 false。
-  const reasoning = config.reasoning ?? found?.reasoning ?? false
-  const vision = supportsImages(config)
-  return {
-    id, name: config.name || id, provider: custom ? 'openai-compatible' : provider,
-    api,
-    // The Anthropic SDK itself appends /v1/messages.
-    baseUrl: anthropic ? endpoint.replace(/\/v1$/, '') : endpoint,
-    input: (vision ? ['text', 'image'] : ['text']) as Model['input'],
-    cost, contextWindow: window,
-    // 用户填写的窗口可能小于目录值，上限必须跟着窗口走。
-    maxTokens: Math.min(found?.maxTokens ?? window, window, maxOutput),
-    reasoning,
-    // 目录的 compat 只描述它自己那条协议；与我们的协议不一致时必须丢弃，
-    // 否则会把 responses 之类我们发不出的参数混进来。
-    compat: {
-      ...(found && found.api === api ? found.compat : undefined),
-      ...(anthropic ? { supportsMessageThreads: false } : custom && { supportsStore: false, maxTokensField: 'max_tokens' })
-    }
-  }
-}
-
-export function thinkingLevels(config: ModelConfig): string[] {
-  return getSupportedThinkingLevels(modelFor(config))
-}
 
 function history(request: ChatRequest, model: Model): AgentMessage[] {
   const timestamp = Date.now()
@@ -179,14 +129,18 @@ function scheduleTool(schedule: NonNullable<AgentOptions['schedule']>): AgentToo
 }
 
 const browserArgs = obj({ action: str(), target: opt(str()), value: opt(str()) })
-const blockArgs = obj({ path: opt(str()), text: opt(str()), style: opt(str()) })
+const blockArgs = obj({ region: opt(int()), remove: opt(bool()), path: opt(str()), text: opt(str()), style: opt(str()) })
 function blockTool(edit: NonNullable<AgentOptions['temporaryEdit']>): AgentTool<typeof blockArgs> {
   return {
     name: 'edit_block', label: '临时编辑', parameters: blockArgs, description: temporaryEditHelp,
     executionMode: 'sequential',
     async execute(_, args) {
-      try { return external(await edit(args)) }
-      catch (error) { return result(error instanceof Error ? error.message : '临时修改失败', true) }
+      try {
+        const { image, ...rendered } = await edit(args)
+        const output = external(rendered)
+        if (image) output.content.push(image)
+        return output
+      } catch (error) { return result(error instanceof Error ? error.message : '临时修改失败', true) }
     }
   }
 }
@@ -405,6 +359,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
       if (thinking?.display) thinking.display = 'omitted'
     },
     toolExecution: 'parallel',
+    steeringMode: 'all',
     async beforeToolCall({ toolCall }) {
       if (toolCall.name === 'task' && ++tasks > maxTasks) return { block: true, reason: '每轮最多 4 个子任务' }
       if (++steps > maxSteps) return { block: true, reason: '已达到工具执行上限' }
@@ -434,8 +389,18 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
       send({ id, type: 'text', value })
     }
   })
+  const steering = new WeakMap<AgentMessage, string>()
+  if (!parent) options.onSteerReady?.((messageId, prompt) => {
+    const message: AgentMessage = { role: 'user', content: prompt, timestamp: Date.now() }
+    steering.set(message, messageId)
+    agent.steer(message)
+  })
   agent.subscribe(event => {
     if (signal.aborted) return
+    if (event.type === 'message_start' && event.message.role === 'user') {
+      const messageId = steering.get(event.message)
+      if (messageId) send({ id, type: 'steering', messageId, prompt: String(event.message.content) })
+    }
     if (event.type === 'turn_start') answer = ''
     if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
       display(event.assistantMessageEvent.delta)
@@ -490,7 +455,7 @@ export async function runWithProvider(options: AgentOptions, provider: Provider)
 export async function runAgent(options: AgentOptions): Promise<void> {
   const { config, request, key } = options
   if (config.provider !== 'anthropic' && config.provider !== 'openai') throw new Error('不支持的模型协议')
-  const model = modelFor(config, request.contextWindow, request.maxOutput)
+  const model = modelFor(config, request)
   const provider = createProvider({
     id: model.provider, baseUrl: model.baseUrl, models: [model],
     auth: { apiKey: { name: 'API Key', resolve: async () => ({ auth: { apiKey: key || 'local' } }) } },

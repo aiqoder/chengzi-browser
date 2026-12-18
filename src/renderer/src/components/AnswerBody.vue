@@ -1,21 +1,25 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { markdownBlocks } from '@/lib/markdown'
-import { copy } from '@/stores/browser'
+import { copy, revealFile } from '@/stores/browser'
 
-const props = defineProps<{ text: string; running: boolean }>()
+const props = defineProps<{ text: string; running: boolean; workspace?: string }>()
 const answer = computed<ReturnType<typeof markdownBlocks>>(previous =>
   markdownBlocks(props.text, props.running ? previous : undefined))
 
-function copyCode(event: MouseEvent) {
-  const button = (event.target as Element).closest('button[data-copy-code]')
+function answerClick(event: MouseEvent) {
+  const button = (event.target as Element).closest('button')
+  if (button?.dataset.reveal) {
+    void revealFile(button.dataset.reveal, props.workspace)
+    return
+  }
   const code = button?.closest('.md-code')?.querySelector('pre code')
   if (code) void copy(code.textContent ?? '')
 }
 </script>
 
 <template>
-  <div class="markdown answer-body" :class="{ streaming: running }" @click="copyCode">
+  <div class="markdown answer-body" :class="{ streaming: running }" @click="answerClick">
     <div class="answer-text">
       <div v-for="(block, index) in answer.blocks" :key="index" class="answer-block" v-html="block" />
     </div>
@@ -57,6 +61,17 @@ function copyCode(event: MouseEvent) {
 .answer-block :deep(:is(li, blockquote) > * + *) { margin-top: 4px }
 .answer-block :deep(hr) { margin: 0; border: 0; border-top: 1px solid var(--ec-border) }
 .answer-block :deep(a) { color: var(--ec-accent); text-decoration: underline; text-underline-offset: 3px }
+.answer-block :deep([data-reveal]) {
+  display: inline;
+  color: var(--ec-accent);
+  font: inherit;
+  text-align: inherit;
+  overflow-wrap: anywhere;
+  user-select: text;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.answer-block :deep([data-reveal]:hover) { text-decoration-style: solid }
 .answer-block :deep(blockquote) {
   padding: 7px 10px;
   border-left: 2px solid var(--ec-accent);

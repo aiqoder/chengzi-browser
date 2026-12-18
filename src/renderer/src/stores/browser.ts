@@ -1,7 +1,7 @@
 import { isTemporaryPage, localFile, mediaFile, parsePlayer, playerAddress } from '../../../shared/addresses'
 import { computed, ref, watch } from 'vue'
 import { internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
-import type { BrowserAction, BrowserState, ModelConfig, Site } from '../../../shared/types'
+import type { BrowserAction, BrowserState, ActiveModel, Site } from '../../../shared/types'
 
 export const api = window.chengzi
 export const mac = api.platform === 'darwin'
@@ -9,7 +9,7 @@ export const mod = mac ? '⌘' : 'Ctrl+'
 export const state = ref<BrowserState>({ tabs: [], groups: [], active: '' })
 export const active = computed(() => state.value.tabs.find(tab => tab.id === state.value.active))
 export const downloads = computed(() => state.value.downloads ?? [])
-export const model = ref<ModelConfig | null>(null)
+export const model = ref<ActiveModel | null>(null)
 export type Dialog = 'notes' | 'links' | ''
 export const dialog = ref<Dialog>('')
 export type Popup = 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads'
@@ -298,6 +298,11 @@ export function record(site: Site) {
   const icon = favicon || previous?.favicon
   history.value = [{ title, url, time, ...(icon ? { favicon: icon } : {}) }, ...history.value.filter(s =>
     s.url !== url || s.time < today)].slice(0, 500)
+}
+
+export async function revealFile(path: string, workspace?: string) {
+  const shown = await api.revealFile(path, workspace).catch(() => false)
+  if (!shown) toast('无法定位文件，文件可能已移动、删除或受访问策略限制')
 }
 
 export async function copy(text: string) {

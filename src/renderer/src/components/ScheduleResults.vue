@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ChevronDown, MessageCircle } from 'lucide-vue-next'
-import type { ScheduledTask } from '../../../shared/types'
+import type { ScheduledTask, TimelineStep } from '../../../shared/types'
 import { navigate } from '@/stores/browser'
 import { chats } from '@/stores/conversations'
+import ChatFiles from './ChatFiles.vue'
 import AnswerBody from './AnswerBody.vue'
 
 const props = defineProps<{ tasks: ScheduledTask[]; filter: string }>()
@@ -16,6 +17,8 @@ interface Result {
   started: number
   status: keyof typeof statuses
   chatId?: string
+  workspace?: string
+  steps?: TimelineStep[]
   text?: string
   error?: string
 }
@@ -27,6 +30,7 @@ const results = computed(() => {
     const turn = chat.turns[0]
     if (!turn) continue
     rows.push({ id: chat.id, title: chat.schedule.title, chatId: chat.id, started: turn.started,
+      workspace: turn.workspace, steps: turn.steps,
       status: turn.error ? 'failed' : 'done', error: turn.error, text: turn.text })
   }
   for (const task of props.tasks) {
@@ -65,7 +69,8 @@ function openLink(e: MouseEvent) {
         <span v-if="expanded !== row.id && (row.error || row.text)" class="clip preview">{{ row.error || preview(row.text || '') }}</span>
       </button>
       <div v-if="expanded === row.id" class="body">
-        <AnswerBody v-if="row.text" :text="row.text" :running="false" @click="openLink" />
+        <ChatFiles v-if="row.steps" :steps="row.steps" :workspace="row.workspace" />
+        <AnswerBody v-if="row.text" :workspace="row.workspace" :text="row.text" :running="false" @click="openLink" />
         <p v-if="row.error" class="failure">{{ row.error }}</p>
         <button v-if="row.chatId" class="row chat" @click="emit('result', row.chatId)"><MessageCircle />查看对话</button>
       </div>

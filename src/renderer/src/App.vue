@@ -6,7 +6,7 @@ import {
   House, LoaderCircle, LockKeyhole, Plus, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
 import { droppedAddress, isTemporaryPage } from '../../shared/addresses'
-import { editMode } from '../../shared/local-edit'
+import { editMode, type EditSelection } from '../../shared/local-edit'
 import type { Shortcut, Site } from '../../shared/types'
 import {
   act, active, address as resolveAddress, api, bookmark, bookmarkDialog, cleanError, dialog, downloads, engine, faviconOf, mac,
@@ -42,17 +42,21 @@ const tabs = ref<HTMLElement>()
 const assistant = ref<InstanceType<typeof ChatPanel>>()
 const picking = ref(false)
 const pageEditMode = computed(() => active.value && editMode(active.value.url))
-async function togglePicker() {
+async function togglePicker(target?: EditSelection) {
   const tab = active.value
   if (!tab) return
+  if (target && (tab.id !== target.tabId || tab.documentId !== target.documentId || tab.url !== target.url)) {
+    return toast('请切回选区所在的网页')
+  }
   try {
     if (picking.value) {
       await api.pickBlock(null)
       return
     }
     picking.value = true
-    const block = await api.pickBlock(tab.id)
-    if (block && active.value?.id === block.tabId) assistant.value?.editBlock(block)
+    const existing = target?.regions.map(({ number, selectionId }) => ({ number, selectionId }))
+    const block = await api.pickBlock(tab.id, existing)
+    if (block && active.value?.id === block.tabId) assistant.value?.editBlock(block, target)
   } catch (error) { toast(cleanError(error)) }
   finally { picking.value = false }
 }
@@ -384,7 +388,7 @@ onMounted(async () => {
             @keydown="addressKey" @keydown.esc="addressEscape"
             @blur="editing = false; suggestionsHidden = false; url = locationText">
           <button v-if="active && pageEditMode && !active.error && !active.locked" type="button"
-            class="row edit-mode" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker"
+            class="row edit-mode" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker()"
             :title="picking ? '退出编辑模式 (Esc)' : pageEditMode === 'temporary' ? '让 AI 临时修改页面区块，刷新后恢复' : '选择页面区块，让 AI 修改项目源码'">
             <SquareDashedMousePointer />{{ picking ? '退出编辑' : '编辑模式' }}
           </button>
@@ -457,7 +461,7 @@ onMounted(async () => {
         </div>
       </section>
       <div :hidden="!panel" class="side" :style="{ width: panelWidth + 'px' }">
-        <ChatPanel ref="assistant" @find="showFind" />
+        <ChatPanel ref="assistant" :picking="picking" @find="showFind" @add-region="togglePicker" />
         <div class="handle" title="拖动调整宽度，双击恢复默认宽度"
           @pointerdown="resizing = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
           @lostpointercapture="resizing = false" @pointermove="resize" @dblclick="preferred = defaultWidth" />

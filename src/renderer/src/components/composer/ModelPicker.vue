@@ -2,25 +2,14 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { Check, ChevronDown, SlidersHorizontal } from 'lucide-vue-next'
 import type { ModelConfig } from '../../../../shared/types'
-import {
-  contextWindows, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT, OUTPUT_PRESETS, sessionContext
-} from '../../../../shared/context-window'
-import { api, cleanError, manage, model, panel, toast } from '@/stores/browser'
+import { sessionChoices, sessionOptions } from '../../../../shared/context-window'
+import { api, cleanError, manage, model, toast } from '@/stores/browser'
 import { brandKind, brandMark } from '../icons/brand/marks'
 import GenericMark from '../icons/brand/GenericMark.vue'
 import UiPopover from '../ui/UiPopover.vue'
 import SettingChoice from './SettingChoice.vue'
 
-const props = withDefaults(defineProps<{
-  disabled: boolean
-  /** pi 目录声明的上下文窗口；未配置服务上限时作默认天花板。 */
-  contextLimit?: number | null
-  /** pi 目录声明的最大输出；与会话窗口、服务配置取最小。 */
-  outputLimit?: number | null
-}>(), {
-  contextLimit: null,
-  outputLimit: null
-})
+defineProps<{ disabled: boolean }>()
 const open = defineModel<boolean>('open', { required: true })
 const thinking = defineModel<string>('thinking', { required: true })
 const contextWindow = defineModel<number>('contextWindow', { required: true })
@@ -77,60 +66,33 @@ async function choose(item: ReturnType<typeof describe>) {
 }
 
 const levelNames: Record<string, string> = {
-  off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高'
+  off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
 }
-const levelOptions = computed(() => levels.value.map(level => ({
+const caps = computed(() => model.value?.capabilities)
+const levelOptions = computed(() => (caps.value?.levels ?? []).map(level => ({
   value: level, label: levelNames[level] ?? level
 })))
-const levels = ref<string[]>([])
-watch([model, panel], async ([config, visible], _, onCleanup) => {
-  levels.value = []
-  if (!visible || !config || !['openai', 'anthropic'].includes(config.provider)) return
-  let stale = false
-  onCleanup(() => { stale = true })
-  try {
-    const available = await api.levels()
-    if (!stale) levels.value = available
-  } catch (error) { if (!stale) toast(cleanError(error)) }
+const defaults = computed(() => sessionOptions(caps.value))
+const selected = computed(() => sessionOptions(caps.value, {
+  contextWindow: contextWindow.value, maxOutput: maxOutput.value, thinking: thinking.value
+}))
+watch(selected, next => {
+  if (!caps.value) return
+  if (next.contextWindow !== contextWindow.value) contextWindow.value = next.contextWindow
+  if (next.maxOutput !== maxOutput.value) maxOutput.value = next.maxOutput
+  if (next.thinking !== thinking.value) thinking.value = next.thinking
 }, { immediate: true })
-watch([levels, thinking], ([available, level]) => {
-  if (!available.length || available.includes(level)) return
-  const order = Object.keys(levelNames)
-  const lower = order.slice(0, Math.max(0, order.indexOf(level))).reverse()
-  const next = lower.find(item => available.includes(item)) ?? available[0]
-  thinking.value = next
-  toast(`思考强度已调整为${levelNames[next] ?? next}`)
-})
 
-// 服务显式配置优先；否则用 pi 目录声明；再否则默认 200K。档位与设置页同一份 CONTEXT_PRESETS。
-const limit = computed(() =>
-  model.value?.contextWindow ?? props.contextLimit ?? DEFAULT_CONTEXT_WINDOW)
-const windows = computed(() => contextWindows(limit.value))
-const sizeLabel = (value: number) => value >= 1_000_000 ? `${value / 1_000_000}M` : `${Math.round(value / 1000)}K`
-// 输出档位是 2 的幂（131072 = 128K），与上下文窗口的十进制刻度分开标注。
-const outputLabel = (value: number) => Number.isInteger(value / 1024) ? `${value / 1024}K` : sizeLabel(value)
-const windowLabel = (value: number) => value === limit.value ? `默认（${sizeLabel(value)}）` : sizeLabel(value)
-const windowOptions = computed(() => windows.value.map(size => ({ value: size, label: windowLabel(size) })))
-// 最大输出受上下文窗口、会话窗口、服务配置和目录声明共同约束，取最小。
-const outputCap = computed(() => Math.min(
-  limit.value,
-  contextWindow.value,
-  model.value?.maxOutput ?? limit.value,
-  props.outputLimit ?? Number.POSITIVE_INFINITY
-))
-const outputOptions = computed(() => {
-  const sizes = new Set(OUTPUT_PRESETS.filter(size => size <= outputCap.value))
-  if (maxOutput.value && maxOutput.value <= outputCap.value) sizes.add(maxOutput.value)
-  return [...sizes].sort((a, b) => a - b).map(size => ({ value: size, label: outputLabel(size) }))
-})
-watch([contextWindow, limit], ([value, max]) => {
-  const next = sessionContext(value, max)
-  if (next !== value) contextWindow.value = next
-}, { immediate: true })
-watch([maxOutput, outputCap], ([value, cap]) => {
-  const next = Math.min(value || DEFAULT_MAX_OUTPUT, cap)
-  if (next !== value) maxOutput.value = next
-}, { immediate: true })
+const sizes = computed(() => caps.value && sessionChoices(caps.value, selected.value))
+function sizeOption(value: number, defaultValue: number, unit: number) {
+  const label = value % 1_000_000 === 0 ? `${value / 1_000_000}M`
+    : value % unit === 0 ? `${value / unit}K` : value.toLocaleString('zh-CN')
+  return { value, label: value === defaultValue ? `默认（${label}）` : label }
+}
+const windowOptions = computed(() => sizes.value?.windows.map(size =>
+  sizeOption(size, defaults.value.contextWindow, 1000)) ?? [])
+const outputOptions = computed(() => sizes.value?.outputs.map(size =>
+  sizeOption(size, Math.min(defaults.value.maxOutput, selected.value.contextWindow), 1024)) ?? [])
 </script>
 
 <template>
@@ -152,22 +114,23 @@ watch([maxOutput, outputCap], ([value, cap]) => {
         </button>
       </div>
       <div v-if="current" class="settings">
+        <small v-if="!caps?.contextWindow" class="fallback">Pi 未收录此模型，请按服务支持的范围选择。</small>
         <SettingChoice label="思考强度" :model-value="thinking" :options="levelOptions"
-          :disabled="levels.length <= 1"
-          :title="levels.length <= 1 ? '此模型不支持调整思考强度' : undefined"
+          :disabled="levelOptions.length <= 1"
+          :title="levelOptions.length <= 1 ? '此模型不支持调整思考强度' : undefined"
           @update:model-value="thinking = String($event)" />
         <SettingChoice label="上下文窗口" :model-value="contextWindow" :options="windowOptions"
-          :disabled="windows.length <= 1"
-          :title="!windows.length ? '请在模型设置中确认上下文上限，最低为 64K' : '仅影响本会话的后续请求'"
+          :disabled="windowOptions.length <= 1"
+          title="仅影响本会话的后续请求"
           @update:model-value="contextWindow = Number($event)" />
         <SettingChoice label="最大输出" :model-value="maxOutput" :options="outputOptions"
           :disabled="outputOptions.length <= 1"
-          :title="outputOptions.length <= 1 ? '当前上下文窗口下没有可调的档位' : `仅影响本会话的后续请求，不超过上下文窗口（${windowLabel(limit)}）`"
+          title="仅影响本会话的后续请求，最大输出不能超过所选上下文窗口"
           @update:model-value="maxOutput = Number($event)" />
       </div>
       <div class="configure">
         <button class="row item" type="button" @click="open = false; manage('settings', 'model')">
-          <SlidersHorizontal />配置自定义模型…
+          <SlidersHorizontal />配置模型服务…
         </button>
       </div>
     </div>
@@ -180,6 +143,7 @@ watch([maxOutput, outputCap], ([value, cap]) => {
 .trigger .mark { width:16px; height:16px }
 .arrow { width:14px; height:14px; color:var(--muted) }
 .picker { width:300px; font-size:14px; line-height:1.4 }
+.fallback { display:block; padding:5px 12px }
 .models,.settings,.configure { padding:4px }
 .models { max-height:224px; overflow:auto; overscroll-behavior:contain }
 .settings,.configure { border-top:1px solid var(--line) }

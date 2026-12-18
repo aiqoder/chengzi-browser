@@ -36,7 +36,7 @@ const sections = {
   passwords: { icon: KeyRound, label: '密码管理', detail: '登录账号、记住密码、保存密码和自动填充' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
-  model: { icon: Bot, label: '模型服务', detail: 'OpenAI、Anthropic、Vercel AI Gateway、Ollama 和 API Key' },
+  model: { icon: Bot, label: '模型服务', detail: '国内供应商快捷配置、DeepSeek、Kimi、MiniMax、千问、智谱、小米、Ollama、自定义接口和 API Key' },
   about: { icon: Info, label: '关于橙子浏览器', detail: `版本 ${version}、检查更新、清除全部浏览数据与设置` },
   design: { icon: Workflow, label: '浏览器架构与数据流', detail: '网页隔离、浏览器 Agent 与工具权限' }
 }

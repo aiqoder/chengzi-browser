@@ -4,7 +4,8 @@ import { test } from 'node:test'
 import {
   fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall as call
 } from '@earendil-works/pi-ai/providers/faux'
-import { runAgent, runWithProvider, thinkingLevels } from '../src/main/agent.ts'
+import { runAgent, runWithProvider } from '../src/main/agent.ts'
+import { modelCapabilities } from '../src/main/model-catalog.ts'
 import type { ChatEvent } from '../src/shared/types.ts'
 
 function fixture() {
@@ -14,7 +15,7 @@ function fixture() {
   const options: Parameters<typeof runAgent>[0] = {
     config: { provider: 'openai', model: 'qwen3:8b', hasKey: false, endpoint: 'http://localhost:11434/v1' },
     request: {
-      id: 'r', sessionId: 's', thinking: 'medium', contextWindow: 32000,
+      id: 'r', sessionId: 's', thinking: 'medium', contextWindow: 32000, maxOutput: 8192,
       history: [{ role: 'assistant', content: '上轮回答' }], prompt: '本轮问题',
       service: '', skills: [], workspace: null
     },
@@ -151,9 +152,7 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
     captured.push(new Request(input, init))
     return Response.json({ error: { message: 'private-response-body' } }, { status: 401 })
   })
-  options.config.reasoning = true
-  assert.deepEqual(thinkingLevels(options.config), ['off', 'minimal', 'low', 'medium', 'high'])
-  assert.deepEqual(thinkingLevels({ ...options.config, reasoning: false }), ['off'])
+  assert.deepEqual(modelCapabilities(options.config).levels, ['off', 'minimal', 'low', 'medium', 'high'])
   await assert.rejects(runAgent(options), error => !String(error).includes('private-response-body'))
   options.config = { provider: 'anthropic', endpoint: 'https://example.invalid/v1', model: 'claude-sonnet-4-6', hasKey: true }
   options.key = 'private-test-key'
@@ -165,6 +164,7 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
   const [openai, anthropic] = await Promise.all(captured.map(r => r.json()))
   assert.equal(openai.enable_thinking, undefined)
   assert.equal(openai.reasoning_effort, 'medium')
+  assert.equal(openai.max_tokens, options.request.maxOutput)
   assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name),
     ['read', 'find', 'grep', 'write', 'edit', 'rm', 'bash', 'background', 'ffmpeg', 'plan', 'task'])
   assert.equal(anthropic.thinking.display, 'omitted')

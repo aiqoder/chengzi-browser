@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { LoaderCircle, Search, Trash2, X } from 'lucide-vue-next'
 import type { Chat } from '../../../shared/types'
+import { turnPrompt } from '../../../shared/turn'
 
 const props = defineProps<{ list: Chat[]; current: string; pending: Set<string> }>()
 const emit = defineEmits<{ close: []; select: [chat: Chat]; remove: [chat: Chat] }>()
@@ -12,7 +13,7 @@ const matches = computed(() => {
   const term = query.value.trim().toLowerCase()
   if (!term) return props.list.filter(c => !c.schedule || c.turns.length > 1 || c.id === props.current)
   return props.list.filter(c => c.name.toLowerCase().includes(term) || c.schedule?.title.toLowerCase().includes(term)
-    || c.turns.some(t => t.prompt.toLowerCase().includes(term)))
+    || c.turns.some(t => turnPrompt(t).toLowerCase().includes(term)))
 })
 function clearSearch(event: KeyboardEvent) {
   if (!query.value) return

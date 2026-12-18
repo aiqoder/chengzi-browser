@@ -5,7 +5,8 @@ import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync
 } from 'node:fs'
 import { lstat, opendir, rm, unlink } from 'node:fs/promises'
-import { basename, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { basename, dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
 import { checkText, displayPath, localPath, readText, WorkspaceFiles } from './workspace-files'
 import type { Policy } from './permissions'
 import { checkShell, dependencyDir, dependencyHint } from './shell-guard'
@@ -146,6 +147,32 @@ export class Workspaces {
   async session(sessionId: string): Promise<string> {
     if (!/^[\w-]{8,64}$/.test(sessionId)) throw new Error('会话标识无效')
     return this.files.ensureDirectory(this.defaultPath(sessionId))
+  }
+
+  async revealFile(input: string, workspace: string | undefined, policy: Policy) {
+    try {
+      if (typeof input !== 'string' || input.length > 4096) return false
+      const path = localPath(/^file:\/\/\//i.test(input) ? fileURLToPath(input) : input)
+      // 旧会话没有保存本轮工作目录，不能用当前目录猜测相对路径。
+      const root = workspace ? localPath(workspace) : dirname(path)
+      if (!isAbsolute(root)) return false
+      const file = this.mediaFiles.resolve(root, path)
+      if (policy.fileRule(root, file, false) === 'deny') return false
+      await this.mediaFiles.inspect(file, 'media')
+      shell.showItemInFolder(file)
+      return true
+    } catch { return false }
+  }
+
+  /** 在系统文件管理器中打开工作目录。未指定目录时打开该会话的默认目录。 */
+  async openFolder(path: string | null | undefined, sessionId?: string): Promise<boolean> {
+    try {
+      const dir = path
+        ? await this.validate(path)
+        : sessionId ? await this.session(sessionId) : null
+      if (!dir) return false
+      return !(await shell.openPath(dir))
+    } catch { return false }
   }
 
   async validate(path: string) {

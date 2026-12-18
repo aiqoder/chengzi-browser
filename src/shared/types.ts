@@ -78,11 +78,24 @@ export interface ModelConfig {
   provider: Provider; endpoint: string; model: string; hasKey: boolean
   /** 该服务已添加的模型，model 为当前使用的一个。旧配置只有 model。 */
   models?: string[]
-  id?: string; name?: string; contextWindow?: number; reasoning?: boolean
-  /** 单次回答的最大输出 tokens。未设置时按 8K 保守取值。 */
-  maxOutput?: number
+  id?: string; name?: string
   /** 是否接受图片输入。未设置时按模型目录自动判断。 */
   vision?: boolean
+}
+export interface ModelCapabilities {
+  contextWindow: number | null
+  maxOutput: number | null
+  levels: import('@earendil-works/pi-ai').ModelThinkingLevel[]
+  vision: boolean
+}
+export interface ActiveModel extends ModelConfig {
+  capabilities: ModelCapabilities
+}
+export interface ProviderPreset {
+  name: string
+  provider: 'openai' | 'anthropic'
+  endpoint: string
+  models: string[]
 }
 export interface ImageAttachment {
   mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
@@ -99,7 +112,9 @@ export interface ChatRequest extends SessionOptions {
   id: string
   sessionId: string
   targetTabId?: string
-  editBlock?: import('./local-edit').EditBlock
+  /** 排队时的活动标签，不改变显式指定网页的锁定策略。 */
+  initialTabId?: string
+  editBlock?: import('./local-edit').EditSelection
   service: string
   skills: string[]
   prompt: string
@@ -112,6 +127,7 @@ export interface ChatRequest extends SessionOptions {
 }
 export interface Proposal { type: 'open' | 'search' | 'find'; value: string }
 export interface TimelineStep {
+  output?: { path: string; bytes?: number; directory?: boolean }
   id: string; title: string; args: string; result?: string
   status: 'running' | 'done' | 'failed' | 'cancelled'
   started: number; duration?: number; expanded?: boolean; parent?: string; task?: boolean
@@ -120,7 +136,9 @@ export interface TodoItem { text: string; status: 'pending' | 'in_progress' | 'c
 export interface Turn {
   id: string
   prompt: string
+  steering?: { prompt: string; offset: number }[]
   editLabel?: string
+  workspace?: string
   text: string
   steps: TimelineStep[]
   /** 随提问附带的图片，按已压缩的 base64 保存在会话里用于回显。 */
@@ -142,6 +160,8 @@ export interface Chat {
   schedule?: { id: string; title: string }
 }
 export type ChatEvent =
+  | { id: string; type: 'steering'; messageId: string; prompt: string }
+  | { id: string; type: 'workspace'; value: string }
   | { id: string; type: 'timeline'; step: TimelineStep }
   | { id: string; type: 'plan'; todos: TodoItem[] }
   | { id: string; type: 'usage'; tokens: number; rate?: number }
@@ -199,19 +219,19 @@ export interface Bridge {
   act(action: BrowserAction): Promise<void>
   bounds(rect: Rect | null): void
   preview(id: string): Promise<string>
-  pickBlock(id: string | null): Promise<import('./local-edit').EditBlock | null>
+  pickBlock(id: string | null, existing?: import('./local-edit').RegionId[]): Promise<import('./local-edit').EditSelection | null>
   taskPreview(id: string): Promise<{ image?: string; text?: string }>
-  settings(): Promise<ModelConfig | null>
+  settings(): Promise<ActiveModel | null>
   providers(): Promise<ModelConfig[]>
-  activateProvider(id: string, model?: string): Promise<ModelConfig>
-  removeProvider(id: string): Promise<ModelConfig | null>
+  activateProvider(id: string, model?: string): Promise<ActiveModel>
+  removeProvider(id: string): Promise<ActiveModel | null>
   probe(config: ModelConfig, key?: string): Promise<{ models: string[]; ms: number }>
-  capabilities(): Promise<{ vision: boolean; maxOutput: number | null; contextWindow: number | null }>
-  /** 按模型 ID 查 pi 目录声明的上下文 / 最大输出；查不到时字段为 null。 */
-  catalog(modelId: string): Promise<{ contextWindow: number | null; maxOutput: number | null } | null>
+  providerPresets(): Promise<ProviderPreset[]>
   skills(): Promise<{ name: string; description: string }[]>
-  levels(): Promise<string[]>
+  revealFile(path: string, workspace?: string): Promise<boolean>
   workspace(path?: string | null): Promise<string | null>
+  /** 在系统文件管理器中打开工作目录；path 为空时打开 sessionId 的默认目录。 */
+  openFolder(path?: string | null, sessionId?: string): Promise<boolean>
   droppedPath(file: File): string
   recent(): Promise<{ home: string; paths: string[]; selected?: string | null }>
   schedules(): Promise<ScheduledTask[]>
@@ -228,8 +248,9 @@ export interface Bridge {
   deleteSession(id: string): Promise<void>
   resetData(): Promise<void>
   ollamaModels(): Promise<string[]>
-  save(config: ModelConfig, key?: string): Promise<ModelConfig>
+  save(config: ModelConfig, key?: string): Promise<ActiveModel>
   ask(request: ChatRequest): Promise<void>
+  steer(id: string, messageId: string, prompt: string): Promise<void>
   stop(id: string): void
   onState(callback: (state: BrowserState) => void): () => void
   onVisit(callback: (site: Site) => void): () => void

@@ -653,6 +653,7 @@ export function createBrowserAgent(
           name: decodeURIComponent(url.split('/').pop()?.split(/[?#]/)[0] ?? '') || undefined,
           onProgress: (received, total) => { progress = total ? Math.round(received * 100 / total) : 0 }
         })
+        step.output = { path: saved.path, bytes: saved.bytes }
         return {
           saved: saved.path, name: saved.name, bytes: saved.bytes, total: saved.total,
           connections: saved.connections, ms: Date.now() - started, percent: progress,
@@ -804,6 +805,7 @@ export function createBrowserAgent(
         })
         const saved = await browser.saveAgentScreenshot(
           buffer, elementRef ? '元素截图' : full ? '整页截图' : '视口截图', format)
+        step.output = { path: saved, bytes: buffer.length }
         return { saved, path: saved, format: format.toUpperCase(), full: full || !!clip }
       }
       case 'resize': {
@@ -953,6 +955,7 @@ export function createBrowserAgent(
         if (mode !== 'stop') throw new Error('screencast 只接受 start 或 stop')
         const result = session.stopScreencast()
         const dir = await browser.saveAgentFrames(result.frames)
+        if (dir) step.output = { path: dir, directory: true }
         return {
           frames: result.frames.length, dropped: result.dropped,
           durationMs: result.durationMs, path: dir,

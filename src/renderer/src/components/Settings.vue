@@ -1,9 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import {
-  CONTEXT_PRESETS, DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT, MIN_CONTEXT_WINDOW, OUTPUT_PRESETS
-} from '../../../shared/context-window'
-import type { ModelConfig } from '../../../shared/types'
+import { computed, onMounted, ref } from 'vue'
+import type { ModelConfig, ProviderPreset } from '../../../shared/types'
 import { api, cleanError, model, toast } from '@/stores/browser'
 import { useThemeStore } from '@/stores/themeStore'
 import { themes } from '@/theme/github'
@@ -13,21 +10,21 @@ import GenericMark from './icons/brand/GenericMark.vue'
 import { brandKind, brandMark } from './icons/brand/marks'
 import UiButton from './ui/UiButton.vue'
 import UiField from './ui/UiField.vue'
-import UiPresetField from './ui/UiPresetField.vue'
 import UiSwitch from './ui/UiSwitch.vue'
 import ServiceModelSelect from './ServiceModelSelect.vue'
 
 const theme = useThemeStore()
 const palette = computed(() => ({ ...themes[theme.isDark ? 'github-dark' : 'github-light'].cssVars }))
 const protocols = {
-  openai: { label: 'OpenAI 兼容', endpoint: 'https://api.openai.com/v1' },
-  anthropic: { label: 'Anthropic Messages', endpoint: 'https://api.anthropic.com/v1' },
-  gateway: { label: 'Vercel AI Gateway', endpoint: '' }
+  openai: 'OpenAI 兼容',
+  anthropic: 'Anthropic Messages',
+  gateway: 'Vercel AI Gateway'
 }
-const blank: ModelConfig = { provider: 'openai', endpoint: protocols.openai.endpoint, model: '', hasKey: false }
+const blank: ModelConfig = { provider: 'openai', endpoint: '', model: '', hasKey: false }
 const services = ref<ModelConfig[]>([])
-function draft(config: ModelConfig) {
-  return { ...config, models: config.models ? [...config.models] : config.model ? [config.model] : [] }
+const presets = ref<ProviderPreset[]>([])
+function draft({ id, name, endpoint, provider, model, models, vision, hasKey }: ModelConfig) {
+  return { id, name, endpoint, provider, model, vision, hasKey, models: models ? [...models] : model ? [model] : [] }
 }
 const form = ref(draft(model.value ?? blank))
 const key = ref('')
@@ -50,45 +47,25 @@ const rows = computed(() => services.value.map(config => ({
   name: config.name || config.model,
   mark: brandMark(brandKind(config.name || config.model))
 })))
-const sizeLabel = (value: number) => value >= 1_000_000 ? `${value / 1_000_000}M` : `${value / 1000}K`
-/** 当前模型在 pi 目录里的声明；查不到时档位展示完整预设。 */
-const catalog = ref<{ contextWindow: number | null; maxOutput: number | null } | null>(null)
-const contextPresets = computed(() => {
-  const cap = catalog.value?.contextWindow
-  const values = CONTEXT_PRESETS.filter(value => !cap || value <= cap)
-  if (cap && cap >= MIN_CONTEXT_WINDOW && !values.includes(cap)) values.push(cap)
-  return [...values].sort((a, b) => a - b).map(value => ({ value, label: sizeLabel(value) }))
-})
-const outputPresets = computed(() => {
-  const cap = catalog.value?.maxOutput
-  const values = OUTPUT_PRESETS.filter(value => !cap || value <= cap)
-  if (cap && cap >= 256 && !values.includes(cap)) values.push(cap)
-  return [...values].sort((a, b) => a - b).map(value => ({ value, label: `${value / 1024}K` }))
-})
-const contextPlaceholder = computed(() => {
-  const fromPi = catalog.value?.contextWindow
-  if (fromPi) return `目录 ${sizeLabel(fromPi)}，最低 ${MIN_CONTEXT_WINDOW / 1000}K`
-  return `默认 ${DEFAULT_CONTEXT_WINDOW / 1000}K，最低 ${MIN_CONTEXT_WINDOW / 1000}K`
-})
-const outputPlaceholder = computed(() => {
-  const fromPi = catalog.value?.maxOutput
-  if (fromPi) return `目录 ${fromPi / 1024}K`
-  return `默认 ${DEFAULT_MAX_OUTPUT / 1024}K`
-})
+function matchesPreset(service: ModelConfig, item: ProviderPreset) {
+  return service.provider === item.provider && service.endpoint === item.endpoint
+}
+const availablePresets = computed(() => presets.value.filter(item =>
+  !services.value.some(service => matchesPreset(service, item))))
+const preset = computed(() => presets.value.find(item => matchesPreset(form.value, item)))
+const modelOptions = computed(() => installed.value?.length ? installed.value : preset.value?.models ?? installed.value)
 
-watch(() => form.value.model, async (id, _, onCleanup) => {
-  if (!id.trim()) { catalog.value = null; return }
-  let stale = false
-  onCleanup(() => { stale = true })
-  try {
-    const info = await api.catalog(id)
-    if (!stale) catalog.value = info
-  } catch { if (!stale) catalog.value = null }
-}, { immediate: true })
+function usePreset(item: ProviderPreset) {
+  if (!form.value.id && preset.value === item) return
+  // 快捷配置只新建草稿，避免覆盖同一供应商已保存的其他账号。
+  edit({ ...blank, name: item.name, provider: item.provider, endpoint: item.endpoint, model: item.models[0] })
+}
 
 onMounted(async () => {
-  try { services.value = await api.providers() }
-  catch (e) { error.value = cleanError(e) }
+  try {
+    services.value = await api.providers()
+    presets.value = await api.providerPresets()
+  } catch (e) { error.value = cleanError(e) }
   finally { pending.value = '' }
 })
 
@@ -109,7 +86,7 @@ function edit(config: ModelConfig) {
 }
 function changeProtocol(provider: keyof typeof protocols) {
   if (provider === form.value.provider) return
-  edit({ ...form.value, provider, endpoint: protocols[provider].endpoint, model: '', models: [], hasKey: false })
+  edit({ ...form.value, provider, endpoint: '', model: '', models: [], hasKey: false })
 }
 function changeEndpoint(endpoint: string) {
   form.value.endpoint = endpoint
@@ -187,22 +164,27 @@ async function save() {
   <form class="model-settings" :style="palette" @submit.prevent="save">
     <fieldset :disabled="!!pending" class="panels">
       <aside aria-label="模型服务">
-        <ul class="services">
+        <ul class="services" aria-label="选择供应商">
           <li v-for="row in rows" :key="row.config.id">
             <button type="button" class="service" :aria-pressed="row.config.id === form.id"
               @click="edit(row.config)">
               <component :is="row.mark" v-if="row.mark" width="18" height="18" />
               <GenericMark v-else :name="row.name" width="18" height="18" />
-              <span class="service-copy">
-                <strong class="clip">{{ row.name }}</strong>
-                <small class="clip">{{ protocols[row.config.provider].label }} · {{ row.config.models?.length ?? 1 }} 个模型</small>
-              </span>
-              <small v-if="row.config.id === model?.id" class="success">使用中</small>
+              <span class="clip service-name">{{ row.name }}</span>
+              <small v-if="row.config.hasKey" class="success">已配置密钥</small>
+            </button>
+          </li>
+          <li v-for="item in availablePresets" :key="item.endpoint">
+            <button type="button" class="service" :aria-pressed="!form.id && preset === item"
+              :title="item.endpoint" @click="usePreset(item)">
+              <component :is="brandMark(brandKind(item.name)) || GenericMark" :name="item.name" width="18" height="18" />
+              {{ item.name }}
             </button>
           </li>
           <li>
-            <button type="button" class="add" :aria-pressed="!form.id" @click="edit(blank)">
-              <span class="plus"><PlusIcon width="13" /></span>添加模型服务
+            <button type="button" class="service add" :aria-pressed="!form.id && (!preset || !availablePresets.includes(preset))"
+              @click="edit(blank)">
+              <span class="plus"><PlusIcon width="13" /></span>自定义
             </button>
           </li>
         </ul>
@@ -222,7 +204,7 @@ async function save() {
               <span>API 格式</span>
               <div class="segmented" role="group" aria-label="API 格式">
                 <UiButton v-for="(option, id) in protocols" :key="id" size="small"
-                  :aria-pressed="id === form.provider" @click="changeProtocol(id)">{{ option.label }}</UiButton>
+                  :aria-pressed="id === form.provider" @click="changeProtocol(id)">{{ option }}</UiButton>
               </div>
             </div>
             <label v-if="form.provider !== 'gateway'">接口地址（Base URL）
@@ -231,7 +213,7 @@ async function save() {
             </label>
             <label>API Key
               <UiField v-model="key" type="password" autocomplete="off" spellcheck="false"
-                :placeholder="keepKey ? '已加密保存，留空不变' : form.provider === 'openai' ? '无密钥的本地服务可留空' : '请输入密钥'"
+                :placeholder="keepKey ? '已加密保存，留空不变' : !preset && form.provider === 'openai' ? '无密钥的本地服务可留空' : '请输入密钥'"
                 @update:model-value="resetResult" />
             </label>
             <small v-if="saved?.hasKey && !same" class="warning">协议或地址已更改，保存后将移除原密钥。</small>
@@ -247,46 +229,19 @@ async function save() {
             <small v-if="status" class="success clip" role="status" :title="status">{{ status }}</small>
             <UiButton size="small" :loading="loadingModels" @click="probe">测试连接</UiButton>
           </div>
-          <ServiceModelSelect v-model="form.models" v-model:current="form.model" :options="installed"
-            :loading="loadingModels" @open="!installed && probe()" />
+          <ServiceModelSelect v-model="form.models" v-model:current="form.model" :options="modelOptions"
+            :loading="loadingModels" @open="!modelOptions && probe()" />
           <small v-if="probeError" class="danger" role="alert">{{ probeError }}</small>
 
-          <div class="group">
-            <div class="field-group">
-              <small>上下文窗口（tokens）</small>
-              <UiPresetField :model-value="form.contextWindow" :presets="contextPresets"
-                :min="MIN_CONTEXT_WINDOW" :max="2_000_000" aria-label="上下文窗口"
-                :placeholder="contextPlaceholder"
-                @update:model-value="form.contextWindow = $event ? Number($event) : undefined" />
-            </div>
-            <div class="field-group">
-              <small>最大输出（tokens）</small>
-              <UiPresetField :model-value="form.maxOutput" :presets="outputPresets"
-                :min="256" :max="1_000_000" aria-label="最大输出"
-                :placeholder="outputPlaceholder"
-                @update:model-value="form.maxOutput = $event ? Number($event) : undefined" />
-            </div>
-            <div v-if="form.provider !== 'gateway'" class="format">
-              <span>推理能力</span>
-              <div class="segmented" role="group" aria-label="推理能力">
-                <UiButton size="small" :aria-pressed="form.reasoning === undefined"
-                  @click="form.reasoning = undefined">自动</UiButton>
-                <UiButton size="small" :aria-pressed="form.reasoning === true"
-                  @click="form.reasoning = true">支持</UiButton>
-                <UiButton size="small" :aria-pressed="form.reasoning === false"
-                  @click="form.reasoning = false">不支持</UiButton>
-              </div>
-            </div>
-            <div v-if="form.provider !== 'gateway'" class="format">
-              <span>图片输入</span>
-              <div class="segmented" role="group" aria-label="图片输入能力">
-                <UiButton size="small" :aria-pressed="form.vision === undefined"
-                  @click="form.vision = undefined">自动</UiButton>
-                <UiButton size="small" :aria-pressed="form.vision === true"
-                  @click="form.vision = true">支持</UiButton>
-                <UiButton size="small" :aria-pressed="form.vision === false"
-                  @click="form.vision = false">不支持</UiButton>
-              </div>
+          <div v-if="form.provider !== 'gateway'" class="format">
+            <span>图片输入</span>
+            <div class="segmented" role="group" aria-label="图片输入能力">
+              <UiButton size="small" :aria-pressed="form.vision === undefined"
+                @click="form.vision = undefined">自动</UiButton>
+              <UiButton size="small" :aria-pressed="form.vision === true"
+                @click="form.vision = true">支持</UiButton>
+              <UiButton size="small" :aria-pressed="form.vision === false"
+                @click="form.vision = false">不支持</UiButton>
             </div>
           </div>
 
@@ -328,18 +283,13 @@ aside,section { display:flex; flex-direction:column; min-width:0 }
 aside { gap:10px; padding-right:16px; border-right:1px solid var(--ec-border) }
 section { gap:12px; padding-left:24px }
 
-.services { display:flex; flex-direction:column; gap:6px; flex:1; min-height:0; margin:0; padding:0; overflow:auto; list-style:none }
-.service { display:flex; align-items:center; gap:9px; width:100%; min-width:0; padding:8px 10px; border:1px solid var(--ec-border);
+.services { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; max-height:480px; margin:0; padding:0; overflow:auto; list-style:none }
+.service { height:100%; display:flex; align-items:center; gap:9px; width:100%; min-width:0; padding:8px 10px; border:1px solid var(--ec-border);
   border-radius:12px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer }
 .service:hover { background:var(--ec-canvas-inset); border-color:var(--ec-field-border) }
-.service[aria-pressed=true],.add[aria-pressed=true] { border-color:transparent; background:color-mix(in srgb,var(--ec-accent) 14%,transparent) }
-.service-copy { display:flex; flex-direction:column; flex:1; min-width:0; gap:1px }
-.service-copy strong { font-size:var(--ec-text-body); font-weight:500 }
-.service-copy small { color:var(--ec-fg-muted); font-size:var(--ec-text-meta) }
-.add { display:flex; align-items:center; gap:8px; width:100%; padding:8px 10px; border:1px dashed var(--ec-field-border);
-  border-radius:12px; background:transparent; color:var(--ec-fg); font:inherit; font-size:var(--ec-text-body);
-  font-weight:500; cursor:pointer }
-.add:hover { background:var(--ec-canvas-inset) }
+.service[aria-pressed=true] { border-color:transparent; background:color-mix(in srgb,var(--ec-accent) 14%,transparent) }
+.service-name { flex:1 }
+.add { border-style:dashed }
 .plus { display:grid; place-items:center; width:18px; height:18px; border-radius:6px;
   background:var(--ec-canvas-inset); color:var(--ec-fg-muted) }
 
@@ -352,8 +302,6 @@ label { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:var
 .row { display:flex; align-items:center; gap:8px; min-width:0 }
 .forget { font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
 .row > :not(.clip,.spacer) { flex-shrink:0 }
-.field-group { display:flex; flex-direction:column; gap:7px; min-width:0; font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
-.field-group small { font-size:var(--ec-text-meta); color:var(--ec-fg-muted) }
 .hint { margin:0; color:var(--ec-fg-muted); font-size:var(--ec-text-meta) }
 .success { color:var(--ec-success) }
 .danger { color:var(--ec-danger); overflow-wrap:anywhere }
@@ -363,7 +311,7 @@ label { display:flex; flex-direction:column; gap:6px; min-width:0; font-size:var
 @container (max-width:680px) {
   .panels { grid-template-columns:minmax(0,1fr) }
   aside { padding:0 0 12px; border-right:0; border-bottom:1px solid var(--ec-border) }
-  .services { flex:auto; max-height:200px }
+  .services { max-height:240px; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)) }
   section { padding:12px 0 0 }
 }
 </style>
