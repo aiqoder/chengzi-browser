@@ -38,10 +38,14 @@ const installed = ref<string[]>()
 const loadingModels = ref(false)
 let probeVersion = 0
 const saved = computed(() => services.value.find(item => item.id === form.value.id))
-const same = computed(() => saved.value?.provider === form.value.provider &&
-  saved.value.endpoint === form.value.endpoint.trim().replace(/\/+$/, '').replace(/\/models$/i, ''))
-const keepKey = computed(() => same.value && saved.value?.hasKey && !forget.value)
-const submittedKey = computed(() => key.value.trim() || (forget.value ? '' : undefined))
+const sameConnection = computed(() => {
+  const { provider, endpoint } = form.value
+  if (saved.value?.provider !== provider) return false
+  return provider === 'gateway' || saved.value.endpoint === URL.parse(endpoint.trim())?.href.replace(/\/+$/, '').replace(/\/models$/i, '')
+})
+const submittedKey = computed(() => key.value.trim() || (form.value.provider === 'openai' && forget.value ? '' : undefined))
+const keepKey = computed(() => sameConnection.value && saved.value?.hasKey && submittedKey.value === undefined)
+const needsKeyDecision = computed(() => !sameConnection.value && saved.value?.hasKey && submittedKey.value === undefined)
 const rows = computed(() => services.value.map(config => ({
   config,
   name: config.name || config.model,
@@ -86,12 +90,7 @@ function edit(config: ModelConfig) {
 }
 function changeProtocol(provider: keyof typeof protocols) {
   if (provider === form.value.provider) return
-  edit({ ...form.value, provider, endpoint: '', model: '', models: [], hasKey: false })
-}
-function changeEndpoint(endpoint: string) {
-  form.value.endpoint = endpoint
-  key.value = ''
-  forget.value = false
+  form.value.provider = provider
   resetResult()
 }
 
@@ -148,7 +147,7 @@ async function remove() {
 }
 
 async function save() {
-  if (pending.value || confirming.value || !form.value.models.length) return
+  if (pending.value || confirming.value || !form.value.models.length || needsKeyDecision.value) return
   pending.value = 'save'
   try {
     model.value = await api.save({ ...form.value, models: [...form.value.models] }, submittedKey.value)
@@ -208,16 +207,18 @@ async function save() {
               </div>
             </div>
             <label v-if="form.provider !== 'gateway'">接口地址（Base URL）
-              <UiField :model-value="form.endpoint" required type="url" spellcheck="false"
-                placeholder="https://…/v1" @update:model-value="changeEndpoint" />
+              <UiField v-model="form.endpoint" required type="url" spellcheck="false"
+                placeholder="https://…/v1" @update:model-value="resetResult" />
             </label>
             <label>API Key
               <UiField v-model="key" type="password" autocomplete="off" spellcheck="false"
                 :placeholder="keepKey ? '已加密保存，留空不变' : !preset && form.provider === 'openai' ? '无密钥的本地服务可留空' : '请输入密钥'"
                 @update:model-value="resetResult" />
             </label>
-            <small v-if="saved?.hasKey && !same" class="warning">协议或地址已更改，保存后将移除原密钥。</small>
-            <div v-if="same && saved?.hasKey && !key && form.provider === 'openai'" class="row forget">
+            <small v-if="needsKeyDecision" class="warning">
+              协议或地址已更改，请重新输入密钥{{ form.provider === 'openai' ? '，或选择删除已保存的密钥' : '' }}。
+            </small>
+            <div v-if="saved?.hasKey && !key.trim() && form.provider === 'openai'" class="row forget">
               <UiSwitch v-model:value="forget" size="small" aria-label="删除已保存的密钥" @update:value="resetResult" />
               删除已保存的密钥
             </div>
@@ -261,7 +262,7 @@ async function save() {
             </UiButton>
             <span class="spacer" />
             <UiButton attr-type="submit" type="primary" :loading="pending === 'save'"
-              :disabled="!form.models.length">保存并使用</UiButton>
+              :disabled="!form.models.length || needsKeyDecision">保存并使用</UiButton>
           </template>
         </div>
       </section>
