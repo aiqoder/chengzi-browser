@@ -39,9 +39,11 @@ export interface Tab {
   locked?: boolean
   activity?: AgentActivity
   scheduled?: boolean
+  translation?: import('./translation').PageTranslation
 }
 
 export interface BrowserState {
+  translation?: import('./translation').TranslationSettings
   tabs: Tab[]
   groups: TabGroup[]
   closed?: Tab[]
@@ -49,6 +51,7 @@ export interface BrowserState {
   downloads?: import('./browser-extra').Download[]
 }
 export type BrowserAction =
+  | import('./translation').TranslationAction
   | import('./browser-extra').ExtraAction
   | { type: 'open'; url?: string; after?: string }
   | { type: 'navigate'; url: string }

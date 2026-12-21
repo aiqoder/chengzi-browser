@@ -1,5 +1,6 @@
 // 独立的沙箱 preload，不向网页暴露应用窗口的 bridge。
 import { ipcRenderer, webUtils } from 'electron'
+import { installTranslation } from './translation'
 import { installWebStore } from './webstore'
 import { accountTypes, loginAction, loginFields, otherAction, type LoginFields } from './login-form'
 
@@ -156,7 +157,10 @@ function install() {
   }, true)
 }
 
-if (process.isMainFrame && /^https?:$/.test(location.protocol)) install()
+if (process.isMainFrame && /^https?:$/.test(location.protocol)) {
+  install()
+  installTranslation()
+}
 
 // 尊重网页自己处理的上传区域，只接管真实文件的默认拖放。
 if (process.isMainFrame) {

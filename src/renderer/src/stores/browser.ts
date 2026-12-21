@@ -12,7 +12,7 @@ export const downloads = computed(() => state.value.downloads ?? [])
 export const model = ref<ActiveModel | null>(null)
 export type Dialog = 'notes' | 'links' | ''
 export const dialog = ref<Dialog>('')
-export type Popup = 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
+export type Popup = 'translation' | 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
 export const popup = ref<Popup | ''>('')
 export const keys = {
   bookmarks: mac ? '⌥⌘B' : 'Ctrl+Shift+O', history: mac ? '⌘Y' : 'Ctrl+H',
@@ -227,6 +227,12 @@ export function deleteFolder(name: string) {
   if (fixedFolders.has(name)) return
   removeBookmarks(myBookmarks.value.filter(row => folderOf(row) === name))
   dropFolderEntry(name)
+}
+
+export function translatePage(mode: import('../../../shared/translation').PageTranslation['mode']) {
+  popup.value = ''
+  const documentId = active.value?.documentId
+  if (documentId) void act({ type: 'translate', documentId, mode })
 }
 
 export async function act(action: BrowserAction) {

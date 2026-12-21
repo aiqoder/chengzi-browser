@@ -11,6 +11,7 @@ import {
 } from '@/stores/browser'
 import { enabledExtensions, changeExtension, extensionBusy, runExtension } from '@/stores/extensions'
 import DownloadsPanel from './DownloadsPanel.vue'
+import TranslationPopup from './TranslationPopup.vue'
 import QuickSites from './QuickSites.vue'
 import UiCombobox from './ui/UiCombobox.vue'
 
@@ -173,6 +174,7 @@ onUnmounted(() => clearTimeout(hover))
         <hr>
         <button class="row option all" @click="manage('extensions')">管理扩展程序<ArrowRight /></button>
       </template>
+      <TranslationPopup v-else-if="kind === 'translation'" />
       <QuickSites v-else :kind="kind" />
     </div>
     <div v-if="sub" ref="flyout" class="sheet flyout" @mouseenter="cancelHover">

@@ -122,8 +122,7 @@ export class Assistant {
     if (this.sessions.has(request.sessionId) || this.running.has(id) || !this.available) throw new Error('已有任务运行，请稍后重试')
     const config = this.providers.settings()
     if (!config) throw new Error('请先在设置中选择或添加模型服务')
-    const { model, provider, endpoint } = config
-    if (request.service !== JSON.stringify([provider, endpoint, model, config.id])) throw new Error('模型服务已变更，请新建会话')
+    const { model, provider } = config
     if (request.images?.length && provider !== 'gateway' && !config.capabilities.vision) {
       throw new Error('当前模型不支持图片输入，请在模型设置中确认或更换模型')
     }

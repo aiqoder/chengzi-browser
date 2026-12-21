@@ -79,7 +79,6 @@ function deletePair(turn: Turn) {
   owner.updated = Date.now()
   persist(owner, true)
 }
-const readonly = computed(() => !!chat.value && (!model.value || chat.value.service !== service.value))
 const pending = ref(new Set<string>())
 const progress = ref<Record<string, string>>({})
 const running = computed(() => chat.value?.turns.find(t => pending.value.has(t.id)))
@@ -173,7 +172,7 @@ watch(options, (value, old) => {
   if (value === old && chat.value) persist(chat.value, true)
 }, { deep: true })
 async function workspace(path?: string | null) {
-  if (running.value || !tools.value || readonly.value) return
+  if (running.value || !tools.value) return
   const target = options.value
   menu.value = ''
   try {
@@ -213,7 +212,7 @@ function drop(e: DragEvent) {
 
 async function attach(files: File[]) {
   menu.value = ''
-  if (!files.length || uploading.value || readonly.value) return
+  if (!files.length || uploading.value) return
   if (!vision.value) return toast('当前模型不支持图片输入，请在模型设置中确认或更换模型')
   const room = MAX_IMAGES - shots.value.length
   if (room <= 0) return toast(`每条消息最多 ${MAX_IMAGES} 张图片`)
@@ -278,7 +277,7 @@ function newChat() {
   if (panel.value === 'chat') focus()
 }
 function targetPage(id: string, selection?: EditSelection) {
-  if (running.value || readonly.value) {
+  if (running.value) {
     // 不打断原任务，保留用户刚输入的内容。
     remember()
     current.value = ''
@@ -319,19 +318,6 @@ function resume(id: string) {
   openChat(selected)
 }
 defineExpose({ launch, resume, targetPage, editBlock })
-watch(service, (_, previous) => {
-  if (!previous) {
-    if (!current.value) fresh.value = newOptions()
-    return
-  }
-  const unsent = draft.value
-  const selected = targets.value.get(current.value)
-  const selection = block.value
-  newChat()
-  if (selected) targets.value.set('', selected)
-  block.value = selection
-  draft.value = unsent
-})
 // 启动时模型、目录和历史异步载入。用户已开始新对话或指定目标时，不能抢走焦点。
 let firstOpen = true
 async function resumeLast() {
@@ -471,7 +457,7 @@ function answerParts(turn: Turn) {
 
 function dispatchNext(owner: Chat) {
   const next = queue.list(owner.id)[0]
-  if (!next || owner.service !== service.value || owner.turns.some(t => pending.value.has(t.id))) return false
+  if (!next || owner.turns.some(t => pending.value.has(t.id))) return false
   queue.remove(owner.id, next.id)
   void dispatch(owner, next)
   return true
@@ -506,7 +492,7 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
   const hasImages = !!images?.length
   // 只发图片也允许；此时给模型一句默认指令。
   const prompt = text || (hasImages ? '请看图片。' : '')
-  if (!prompt || readonly.value) return
+  if (!prompt) return
   const targetTabId = selection?.tabId ?? targetId.value
   const error = checkTarget(targetTabId, selection)
   if (error) return toast(selection ? error : error + '，请重新选择或移除目标')
@@ -537,7 +523,7 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
     c.turns.splice(index)
   }
   const message: Outgoing = {
-    ...c.settings, id: crypto.randomUUID(), sessionId: c.id, service: c.service, prompt, images,
+    ...c.settings, id: crypto.randomUUID(), sessionId: c.id, service: service.value, prompt, images,
     targetTabId, editBlock: selection, skills: [...(retry?.skills ?? selectedSkills.value)],
     engine: engines[engine.value]
   }
@@ -665,7 +651,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         <div v-else class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
         <div class="row meta">
           <button class="ico" title="复制提问" @click="copy(turnPrompt(turn))"><Copy /></button>
-          <button v-if="!readonly && !running && editing !== turn" class="ico" title="编辑并重新发送" @click="editTurn(turn)"><Pencil /></button>
+          <button v-if="!running && editing !== turn" class="ico" title="编辑并重新发送" @click="editTurn(turn)"><Pencil /></button>
           <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
           <UiButton v-if="turn.prompt.length > 160 || turn.prompt.split('\n').length > 6" size="tiny" quaternary
             @click="expanded.has(turn.id) ? expanded.delete(turn.id) : expanded.add(turn.id)">{{ expanded.has(turn.id) ? '收起' : '展开' }}</UiButton>
@@ -695,7 +681,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
           <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
           <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
           <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
-          <button v-if="!readonly && !running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turnPrompt(turn), 'retry', turn)"><RefreshCw /></button>
+          <button v-if="!running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turnPrompt(turn), 'retry', turn)"><RefreshCw /></button>
         </div>
         </div>
       </article>
@@ -707,7 +693,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         <ListOrdered />
         <span role="status">{{ running ? '待发送' : '队列已暂停' }} · {{ waiting.length }}</span>
         <span class="spacer" />
-        <button v-if="!running && chat && !readonly" @click="dispatchNext(chat)">继续发送</button>
+        <button v-if="!running && chat" @click="dispatchNext(chat)">继续发送</button>
       </div>
       <ol>
         <li v-for="(item, index) in waiting" :key="item.id" class="row">
@@ -716,14 +702,13 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
           <span v-if="item.images?.length" class="row count"><ImagePlus />{{ item.images.length }}</span>
           <span v-if="item.steering" class="steering"><LoaderCircle class="spin" />等待插话</span>
           <template v-else>
-            <button v-if="running && !readonly && canSteer(item)" title="转为当前任务的插话" @click="steer(item)">插话</button>
+            <button v-if="running && canSteer(item)" title="转为当前任务的插话" @click="steer(item)">插话</button>
             <button class="ico" title="移出队列" :aria-label="'移出队列，第 ' + (index + 1) + ' 条'" @click="queue.remove(current, item.id)"><X /></button>
           </template>
         </li>
       </ol>
     </section>
-    <footer v-if="readonly"><p class="muted">模型服务已变更，原会话只读。</p><button class="primary" @click="newChat">开始新对话</button></footer>
-    <footer v-else @dragover.prevent @drop.capture="drop">
+    <footer @dragover.prevent @drop.capture="drop">
       <UiButton v-if="unread && !menu" class="unread" size="tiny" @click="scroll()"><ArrowDown />新内容</UiButton>
       <div v-if="menu === 'workspace'" class="composer-menu">
         <UiButton block @click="workspace()"><FolderSearch />选择工作目录…</UiButton>

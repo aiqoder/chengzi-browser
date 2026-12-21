@@ -11,6 +11,9 @@ import { pageTitles, type ManagementPage } from '../shared/browser-extra'
 import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, LoginChange, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
 import { bindPlayer } from './player'
 import { Downloads } from './browser-downloads'
+import type { Providers } from './providers'
+import { Translations } from './translation'
+import { PageTranslator } from './page-translation'
 import { LoginAccounts } from './login-accounts'
 import { readPage } from './browser-page'
 import { pickBlock } from './block-picker'
@@ -30,6 +33,7 @@ interface Popup {
 interface Entry {
   tab: Tab
   view?: WebContentsView
+  translator?: PageTranslator
   consoleCounts?: { warnings: number; errors: number }
   lastUsed: number
   partition: string
@@ -83,6 +87,7 @@ export class Browser {
   private readonly muted = new Set<string>()
   private readonly downloads: Downloads
   private readonly accounts: LoginAccounts
+  private readonly translations: Translations
   private readonly limit: number
   private serial = 0
   private active: Entry
@@ -98,9 +103,11 @@ export class Browser {
     private readonly win: BrowserWindow,
     private readonly directory: string,
     private readonly bindShortcuts: (wc: WebContents) => void,
-    extensionPreload?: string
+    extensionPreload?: string,
+    providers?: Providers
   ) {
     this.file = join(directory, 'tabs.json')
+    this.translations = new Translations(directory, providers)
     this.accounts = new LoginAccounts(win, directory)
     this.downloads = new Downloads(join(directory, 'downloads'), () => {
       for (const id of this.deferredClose) {
@@ -198,9 +205,10 @@ export class Browser {
 
   state(): BrowserState {
     return {
+      translation: this.translations.settings,
       groups: [...this.groups.values()].map(g => ({ ...g })),
       tabs: this.entries.map(e => ({
-        ...e.tab, documentId: e.doc, locked: !!e.lockedBy, activity: e.activity,
+        ...e.tab, translation: e.translator?.state, documentId: e.doc, locked: !!e.lockedBy, activity: e.activity,
         zoom: e === this.active && e.view && !e.view.webContents.isDestroyed()
           ? Math.round(e.view.webContents.getZoomFactor() * 100) : undefined
       })),
@@ -224,6 +232,18 @@ export class Browser {
       entry.lastUsed = this.serial++
     }
     switch (action.type) {
+      case 'translation-settings':
+        this.translations.save(action)
+        for (const item of this.entries) {
+          if (item.translator?.state) item.translator.initialize()
+        }
+        this.send('state', this.state())
+        return
+      case 'translate':
+        if (entry.doc !== action.documentId || !entry.translator?.change(action.mode)) {
+          throw new Error('网页已切换，请重试')
+        }
+        return
       case 'clear-site-data':
         if (action.confirmed !== true) throw new Error('请先确认操作')
         if (this.runs.size || this.downloads.busy()) throw new Error('请先结束 AI 任务和下载')
@@ -514,6 +534,7 @@ export class Browser {
     if (entry.lockedBy === run) return
     if (entry.lockedBy) throw new Error('标签正在被其他会话使用，请稍后重试')
     if (entry.tab.groupId) this.deferredClose.delete(entry.tab.groupId)
+    entry.translator?.change('original')
     entry.lockedBy = run
     if (!entry.view && entry.tab.url && !entry.tab.error) this.load(entry, entry.tab.url)
     else {
@@ -584,6 +605,7 @@ export class Browser {
       delete entry.lockedBy
       delete entry.activity
       delete entry.agent
+      entry.translator?.initialize()
       const wc = entry.view?.webContents
       if (wc && !wc.isDestroyed()) wc.setBackgroundThrottling(true)
     }
@@ -960,6 +982,8 @@ export class Browser {
     if (!view) return
     entry.disposePlayer?.()
     entry.disposePlayer = undefined
+    entry.translator?.reset()
+    entry.translator = undefined
     entry.view = undefined
     entry.pending = false
     entry.find = undefined
@@ -1079,6 +1103,7 @@ export class Browser {
     entry.pending = true
     // 换站点后按站点静音表恢复/解除静音。
     this.applyMute(entry)
+    entry.translator?.reset()
     // 主动 load 一定是新文档（即使 URL 相同，例如刷新）
     entry.doc = randomUUID()
     this.publish()
@@ -1120,6 +1145,11 @@ export class Browser {
     const wc = view.webContents
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
+    if (accounts && !player) {
+      const available = () => live() && !entry.lockedBy && !entry.agent && !entry.pending &&
+        !tab.error && !this.cleaning && !!httpUrl(tab.url) && wc.getURL() === tab.url
+      entry.translator = new PageTranslator(wc, this.translations, available, () => this.send('state', this.state()))
+    }
     if (accounts && !player && this.extensions) {
       const extensions = this.extensions
       wc.on('dom-ready', () => { if (live()) this.syncStore(entry) })
@@ -1233,7 +1263,10 @@ export class Browser {
       // 源代码页的 did-navigate 回报的是内层 http 地址，真实地址以 getURL 为准
       const url = currentUrl() ?? webPageUrl(raw)
       // 同文档路由切换不换文档代号：ref 仍然有效，任务不该被判死
-      if (!sameDocument) entry.doc = randomUUID()
+      if (!sameDocument) {
+        entry.doc = randomUUID()
+        entry.translator?.reset()
+      }
       if (entry.activity) delete entry.activity.target
       entry.pending = false
       if (!url) {
@@ -1259,6 +1292,7 @@ export class Browser {
       if (event.isSameDocument || !liveUrl(event.url)) return
       // 跨文档导航一开始就换代号：新文档还没 commit 的这段时间里，旧 ref 必须失效
       entry.doc = randomUUID()
+      entry.translator?.reset()
       if (entry.activity) delete entry.activity.target
       entry.consoleCounts = { warnings: 0, errors: 0 }
       tab.loading = true
@@ -1286,6 +1320,8 @@ export class Browser {
           tab.title = pageTitle(wc.getTitle())
         } else tab.error = '网页未加载，请重试'
       }
+      // 下载或取消跳转时原文档可能保留，不会再次触发 dom-ready。
+      if (!entry.translator?.state) entry.translator?.initialize()
       history()
       this.publish()
     })
@@ -1342,6 +1378,14 @@ export class Browser {
       } })
       if (params.isEditable) items.push({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut })
       if (params.editFlags.canCopy) items.push({ label: '复制', role: 'copy' })
+      if (entry.translator?.state && params.selectionText.trim() && !params.isEditable && params.frame === wc.mainFrame) {
+        const doc = entry.doc
+        items.push({ label: '翻译选中文本', click: () => {
+          if (live() && this.visible === view && entry.doc === doc) {
+            entry.translator?.selection(params.selectionText, params.x, params.y)
+          }
+        } })
+      }
       if (params.isEditable) items.push({ label: '粘贴', role: 'paste', enabled: params.editFlags.canPaste })
       if (accounts && !player && params.isEditable && params.formControlType === 'input-password' &&
           params.frame === wc.mainFrame && /^https?:\/\//.test(wc.mainFrame.origin)) {

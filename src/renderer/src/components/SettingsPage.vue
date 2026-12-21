@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Bot, ChevronRight, ExternalLink, Github, Heart, Info, KeyRound, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
+import { Bot, ChevronRight, ExternalLink, Github, Heart, Info, KeyRound, Languages, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
   act, api, engine, engines, keys, model, navigate, toast, settingsSection as section,
@@ -11,6 +11,7 @@ import { useThemeStore } from '@/stores/themeStore'
 import orange from '@/assets/orange.svg'
 import wechatQr from '@/assets/wechat-qr.jpg'
 import UiSwitch from './ui/UiSwitch.vue'
+import TranslationSettings from './TranslationSettings.vue'
 import Settings from './Settings.vue'
 import PasswordManager from './PasswordManager.vue'
 
@@ -37,6 +38,7 @@ const sections = {
   passwords: { icon: KeyRound, label: '密码管理', detail: '登录账号、记住密码、保存密码和自动填充' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
+  translation: { icon: Languages, label: '网页翻译', detail: '自动翻译、双语对照、划词翻译、目标语言、Google、DeepL、已配置的模型服务和 API Key' },
   model: { icon: Bot, label: '模型服务', detail: '国内供应商快捷配置、DeepSeek、Kimi、MiniMax、千问、智谱、小米、Ollama、自定义接口和 API Key' },
   about: { icon: Info, label: '关于橙子浏览器', detail: `版本 ${version}、检查更新、公众号、捐赠支持、清除全部浏览数据与设置` },
   design: { icon: Workflow, label: '浏览器架构与数据流', detail: '网页隔离、浏览器 Agent 与工具权限' }
@@ -94,6 +96,7 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             地址栏和助手共用的搜索引擎<span class="spacer" />
             <select v-model="engine" class="field"><option v-for="(_, key) in engines" :key="key">{{ key }}</option></select>
           </label>
+          <TranslationSettings v-else-if="section === 'translation' && state.translation" :settings="state.translation" />
           <PasswordManager v-else-if="section === 'passwords'" />
           <div v-else-if="section === 'about'">
             <div class="row setting"><img :src="orange" width="44" alt="">

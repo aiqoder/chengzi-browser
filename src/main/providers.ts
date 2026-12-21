@@ -137,6 +137,13 @@ export class Providers {
     return activeModel(updated)
   }
 
+  /** 按服务和模型读取连接，不修改聊天当前使用的模型。 */
+  forModel(id: string, model: string) {
+    const entry = this.find(id)
+    if (!entry?.config.models?.includes(model)) return
+    return { config: { ...publicConfig(entry), model }, key: decrypt(entry.encrypted) }
+  }
+
   key(): string | undefined {
     return decrypt(this.find(this.active)?.encrypted)
   }

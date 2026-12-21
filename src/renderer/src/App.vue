@@ -19,6 +19,7 @@ import LockedTab from '@/components/LockedTab.vue'
 import ChatPanel from '@/components/ChatPanel.vue'
 import Home from '@/components/Home.vue'
 import Library from '@/components/Library.vue'
+import TranslationButton from '@/components/TranslationButton.vue'
 import ToolbarPopup from '@/components/ToolbarPopup.vue'
 import TabGroupLabel from '@/components/TabGroupLabel.vue'
 import TabMenu from '@/components/TabMenu.vue'
@@ -397,6 +398,7 @@ onMounted(async () => {
             :title="picking ? '退出编辑模式 (Esc)' : pageEditMode === 'temporary' ? '让 AI 临时修改页面区块，刷新后恢复' : '选择页面区块，让 AI 修改项目源码'">
             <SquareDashedMousePointer />{{ picking ? '退出编辑' : '编辑模式' }}
           </button>
+          <TranslationButton v-if="!editing" />
           <button v-if="active?.url && !isTemporaryPage(active.url)" type="button" data-popup="star" class="ico" :class="{ marked: !!marked }"
             :aria-expanded="popup === 'star'" :title="`${marked ? '编辑书签' : '添加书签'} ${mod}D`" @click="bookmark">
             <Star :fill="marked ? 'currentColor' : 'none'" />
