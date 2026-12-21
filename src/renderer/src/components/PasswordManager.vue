@@ -26,11 +26,11 @@ async function refresh(change?: LoginChange) {
   finally { busy.value = false }
 }
 
-async function remove({ origin, name }: Entry, action: 'remove' | 'forgetPassword') {
+async function remove({ origin, name, auth }: Entry, action: 'remove' | 'forgetPassword') {
   const onlyPassword = action === 'forgetPassword'
   const question = onlyPassword ? '忘记此密码并保留账号？' : '删除此账号及已保存的密码？'
   if (!window.confirm(`${question}\n${origin}\n${name}\n\n此操作无法撤销。`)) return
-  await refresh({ action, origin, name })
+  await refresh({ action, origin, name, auth: auth && { ...auth } })
   if (!failed.value) toast(onlyPassword ? '已忘记密码，账号已保留' : '账号已删除')
 }
 
@@ -81,10 +81,11 @@ onDeactivated(() => {
         <input v-model="query" type="text" placeholder="搜索网站或账号" aria-label="搜索网站或账号" autocomplete="off" spellcheck="false">
         <button v-if="query" class="ico" title="清空搜索" @click="query = ''"><X /></button>
       </div>
-      <div v-for="entry in results" :key="entry.origin + '/' + entry.name" class="row entry">
+      <div v-for="entry in results" :key="JSON.stringify([entry.origin, entry.auth, entry.name])" class="row entry">
         <Globe />
         <div class="identity">
           <div class="clip" :title="entry.origin">{{ entry.origin }}</div>
+          <small v-if="entry.auth" class="clip">{{ entry.auth.scheme }} 认证 <bdi>{{ entry.auth.realm }}</bdi></small>
           <small class="clip" :title="entry.name"><bdi>{{ entry.name }}</bdi> · {{ entry.hasPassword ? '已保存密码' : '仅账号' }}</small>
         </div>
         <button class="plain" :disabled="busy" @click="editor = { entry }">

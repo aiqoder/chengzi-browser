@@ -1159,7 +1159,7 @@ export class Browser {
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
     if (accounts && !player) {
       entry.httpAuth = bindHttpAuth(wc, () => live() && !this.cleaning && !entry.lockedBy && !entry.agent,
-        () => this.publish())
+        () => this.publish(), this.accounts)
       const available = () => live() && !entry.lockedBy && !entry.agent && !entry.pending &&
         !tab.error && !this.cleaning && !!httpUrl(tab.url) && wc.getURL() === tab.url
       entry.translator = new PageTranslator(wc, this.translations, available, () => this.send('state', this.state()))
@@ -1327,11 +1327,19 @@ export class Browser {
       if (!live()) return
       entry.pending = false
       tab.loading = false
-      if (!tab.error) {
+      if (tab.url && !tab.error) {
         const actual = currentUrl()
         if (actual) {
-          tab.url = actual
+          if (tab.url !== actual) {
+            tab.url = actual
+            this.applyMute(entry)
+          }
           tab.title = pageTitle(wc.getTitle())
+        } else if (!wc.getURL() && httpUrl(tab.url)) {
+          // 首次导航转为下载或被取消时没有文档提交。保留下载所属的视图，
+          // 但恢复新标签页，避免下次启动时再次访问下载链接。
+          Object.assign(tab, { url: '', title: '新标签页', favicon: undefined })
+          this.applyMute(entry)
         } else tab.error = '网页未加载，请重试'
       }
       // 下载或取消跳转时原文档可能保留，不会再次触发 dom-ready。

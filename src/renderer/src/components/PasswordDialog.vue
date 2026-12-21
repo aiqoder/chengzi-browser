@@ -26,7 +26,8 @@ async function save() {
   busy.value = true
   try {
     const data = await api.logins({
-      action: props.entry ? 'update' : 'add', origin: origin.value, name: name.value.trim(), password: password.value
+      action: props.entry ? 'update' : 'add', origin: origin.value, auth: props.entry?.auth && { ...props.entry.auth },
+      name: name.value.trim(), password: password.value
     })
     emit('saved', data)
   } catch (e) { error.value = cleanError(e) }
@@ -41,6 +42,7 @@ async function save() {
         <input v-model="site" :autofocus="!entry" :readonly="!!entry" class="field" required maxlength="2048"
           placeholder="https://example.com" spellcheck="false">
         <small v-if="!entry">{{ origin ? '仅用于 ' + origin : '默认使用 HTTPS。添加 HTTP 网站时请写明 http://' }}</small>
+        <small v-if="entry?.auth">{{ entry.auth.scheme }} 认证 <bdi>{{ entry.auth.realm }}</bdi></small>
         <small v-if="origin?.startsWith('http:')" class="failure">HTTP 连接未加密，登录时密码可能被截获。</small>
       </label>
       <label>账号

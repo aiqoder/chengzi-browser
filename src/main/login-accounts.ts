@@ -1,7 +1,7 @@
 import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { dialog, Menu, type BrowserWindow, type IpcMainEvent, type WebContentsView } from 'electron'
-import type { LoginChange, LoginKey, LoginSettings } from '../shared/types'
+import type { HttpAuthScope, LoginChange, LoginKey, LoginSettings } from '../shared/types'
 import { atomicWrite } from './browser-store'
 import { storage } from './secure-storage'
 
@@ -20,8 +20,13 @@ function validPassword(password: unknown): password is string {
   return typeof password === 'string' && password.length > 0 && password.length <= 4096 && !/[\r\n]/.test(password)
 }
 
+// 网站认证的密码不能填入同源网页表单，也不能跨认证方式或保护域使用。
+function sameScope(a: Account, key: Omit<LoginKey, 'name'>) {
+  return a.origin === key.origin && a.auth?.scheme === key.auth?.scheme && a.auth?.realm === key.auth?.realm
+}
+
 function matches(key: LoginKey) {
-  return (a: Account) => a.origin === key.origin && a.name === key.name
+  return (a: Account) => sameScope(a, key) && a.name === key.name
 }
 
 function read(file: string): Vault {
@@ -35,6 +40,7 @@ function read(file: string): Vault {
   const vault = Array.isArray(decoded) ? { autofill: true, accounts: decoded } : decoded
   if (typeof vault?.autofill !== 'boolean' || !Array.isArray(vault.accounts) ||
       !vault.accounts.every((a: Account) => typeof a?.origin === 'string' && validName(a.name) &&
+        (a.auth === undefined || (typeof a.auth?.scheme === 'string' && typeof a.auth.realm === 'string')) &&
         (a.password === undefined || validPassword(a.password)))) throw new Error('账号记录格式错误')
   return { ...vault, offerSave: vault.offerSave !== false }
 }
@@ -82,22 +88,48 @@ export class LoginAccounts {
         const same = matches(change)
         vault.accounts = vault.accounts.filter(a => !same(a))
       } else if (change.action === 'add' || change.action === 'update') {
-        const { origin, name, password } = change
+        const { origin, name, password, auth } = change
         const url = typeof origin === 'string' && URL.parse(origin)
         if (!url || !/^https?:$/.test(url.protocol) || url.origin !== origin) throw new Error('请输入有效的 HTTP 或 HTTPS 网站')
         if (!validName(name) || !validPassword(password)) throw new Error('请检查账号和密码')
-        const exists = vault.accounts.some(matches(change))
-        if (change.action === 'add' && exists) throw new Error('该账号已保存，请在列表中修改密码')
-        if (change.action === 'update' && !exists) throw new Error('该账号已删除')
-        remember(vault, { origin, name, password })
+        if (change.action === 'add' && auth !== undefined) throw new Error('请通过网站认证对话框添加账号')
+        const existing = vault.accounts.find(matches(change))
+        if (change.action === 'add' && existing) throw new Error('该账号已保存，请在列表中修改密码')
+        if (change.action === 'update' && !existing) throw new Error('该账号已删除')
+        remember(vault, { origin, name, password, auth: existing?.auth })
       } else throw new Error('无效的操作')
       write(file, vault)
     }
     return {
       offerSave: vault.offerSave,
       autofill: vault.autofill,
-      accounts: vault.accounts.map(({ origin, name, password }) => ({ origin, name, hasPassword: !!password }))
+      accounts: vault.accounts.map(({ origin, name, password, auth }) => ({ origin, name, auth, hasPassword: !!password }))
     }
+  }
+
+  httpAuthOptions(scope: HttpAuthScope) {
+    try {
+      const { offerSave, autofill, accounts } = read(this.file())
+      const saved = accounts.filter(a => sameScope(a, scope)).map(a => ({ name: a.name, hasPassword: !!a.password }))
+      return { offerSave, autofill, saved }
+    } catch (error) { this.failed(error) }
+  }
+
+  httpPassword(scope: HttpAuthScope, name: string) {
+    try {
+      return read(this.file()).accounts.find(matches({ ...scope, name }))?.password
+    } catch (error) { this.failed(error) }
+  }
+
+  saveHttpPassword(scope: HttpAuthScope, name: string, password: string) {
+    if (!validName(name) || !validPassword(password)) return
+    try {
+      const file = this.file()
+      const vault = read(file)
+      if (!vault.offerSave) return
+      remember(vault, { ...scope, name, password })
+      write(file, vault)
+    } catch (error) { this.failed(error) }
   }
 
   private failed(error: unknown) {
@@ -159,7 +191,7 @@ export class LoginAccounts {
           vault = read(file)
           const latest = vault.accounts.find(find)
           if (!!latest !== !!saved || latest?.password !== saved?.password) return
-        } else if (vault.accounts.find(a => a.origin === origin) === saved) return
+        } else if (vault.accounts.find(a => sameScope(a, { origin })) === saved) return
         remember(vault, { origin, name, password: password ?? saved?.password })
         write(file, vault)
       } catch (error) { this.failed(error) } finally { prompting = false }
@@ -176,7 +208,7 @@ export class LoginAccounts {
       if (x < 0 || y < 0 || x * zoom >= bounds.width || y * zoom > bounds.height) return
       try {
         const vault = read(file)
-        const accounts = vault.accounts.filter(a => a.origin === origin)
+        const accounts = vault.accounts.filter(a => sameScope(a, { origin }))
         if (!accounts.length) return
         const withPassword = paired === true
         const fill = (account: Account) => {

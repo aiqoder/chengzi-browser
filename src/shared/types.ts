@@ -47,7 +47,15 @@ export interface HttpAuthPrompt {
   origin: string
   scheme: string
   retry: boolean
+  realm?: string
+  saved?: { name: string; hasPassword: boolean }[]
+  autofill?: boolean
+  offerSave?: boolean
 }
+
+export type HttpAuthCredentials =
+  | { username: string; password: string; remember?: boolean }
+  | { username: string; useSaved: true }
 
 export interface BrowserState {
   httpAuth?: HttpAuthPrompt
@@ -59,7 +67,7 @@ export interface BrowserState {
   downloads?: import('./browser-extra').Download[]
 }
 export type BrowserAction =
-  | { type: 'http-auth'; requestId: string; credentials?: { username: string; password: string } }
+  | { type: 'http-auth'; requestId: string; credentials?: HttpAuthCredentials }
   | import('./translation').TranslationAction
   | import('./browser-extra').ExtraAction
   | { type: 'open'; url?: string; after?: string }
@@ -217,7 +225,8 @@ export type TaskChange =
 
 export interface UpdateStatus { busy: boolean; message: string }
 
-export type LoginKey = { origin: string; name: string }
+export type HttpAuthScope = { origin: string; auth: { scheme: string; realm: string } }
+export type LoginKey = { origin: string; name: string; auth?: HttpAuthScope['auth'] }
 export type LoginChange =
   | { action: 'autofill' | 'offerSave'; enabled: boolean }
   | ({ action: 'remove' | 'forgetPassword' } & LoginKey)
