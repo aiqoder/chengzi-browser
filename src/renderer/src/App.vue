@@ -26,6 +26,7 @@ import TabGroupLabel from '@/components/TabGroupLabel.vue'
 import TabMenu from '@/components/TabMenu.vue'
 import BookmarkMenu from '@/components/BookmarkMenu.vue'
 import BookmarkDialogs from '@/components/BookmarkDialogs.vue'
+import HttpAuthDialog from '@/components/HttpAuthDialog.vue'
 import Manager from '@/components/Manager.vue'
 import FeedbackHost from '@/components/ui/FeedbackHost.vue'
 import TooltipLayer from '@/components/ui/TooltipLayer.vue'
@@ -292,6 +293,10 @@ function togglePanel() {
 function shortcut(key: Shortcut) {
   const tab = active.value
   if (!tab) return
+  if (state.value.httpAuth) {
+    if (key === 'close') void act({ type: 'http-auth', requestId: state.value.httpAuth.requestId })
+    return
+  }
   if (dialog.value && key === 'close') { dialog.value = ''; return }
   if (key === 'menu') return togglePopup('menu')
   if (key !== 'bookmark') popup.value = ''
@@ -494,6 +499,7 @@ onMounted(async () => {
     <BookmarkMenu v-if="bookmarkMenu" :key="`${bookmarkMenu.target.kind}:${bookmarkMenu.x}:${bookmarkMenu.y}`"
       :target="bookmarkMenu.target" :x="bookmarkMenu.x" :y="bookmarkMenu.y" @close="bookmarkMenu = null" />
     <BookmarkDialogs />
+    <HttpAuthDialog v-if="state.httpAuth" :key="state.httpAuth.requestId" :prompt="state.httpAuth" />
     <Library v-if="dialog" />
     <div v-else-if="notice" class="toast" role="status">{{ notice }}</div>
     <FeedbackHost />

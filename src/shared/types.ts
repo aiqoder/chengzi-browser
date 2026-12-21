@@ -42,7 +42,15 @@ export interface Tab {
   translation?: import('./translation').PageTranslation
 }
 
+export interface HttpAuthPrompt {
+  requestId: string
+  origin: string
+  scheme: string
+  retry: boolean
+}
+
 export interface BrowserState {
+  httpAuth?: HttpAuthPrompt
   translation?: import('./translation').TranslationSettings
   tabs: Tab[]
   groups: TabGroup[]
@@ -51,6 +59,7 @@ export interface BrowserState {
   downloads?: import('./browser-extra').Download[]
 }
 export type BrowserAction =
+  | { type: 'http-auth'; requestId: string; credentials?: { username: string; password: string } }
   | import('./translation').TranslationAction
   | import('./browser-extra').ExtraAction
   | { type: 'open'; url?: string; after?: string }

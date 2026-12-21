@@ -15,6 +15,7 @@ import type { Providers } from './providers'
 import { Translations } from './translation'
 import { PageTranslator } from './page-translation'
 import { LoginAccounts } from './login-accounts'
+import { bindHttpAuth } from './http-auth'
 import { readPage } from './browser-page'
 import { pickBlock } from './block-picker'
 import { editMode, MAX_EDIT_REGIONS, type EditSelection, type RegionId } from '../shared/local-edit'
@@ -33,6 +34,7 @@ interface Popup {
 interface Entry {
   tab: Tab
   view?: WebContentsView
+  httpAuth?: ReturnType<typeof bindHttpAuth>
   translator?: PageTranslator
   consoleCounts?: { warnings: number; errors: number }
   lastUsed: number
@@ -205,6 +207,7 @@ export class Browser {
 
   state(): BrowserState {
     return {
+      httpAuth: this.active.httpAuth?.prompt,
       translation: this.translations.settings,
       groups: [...this.groups.values()].map(g => ({ ...g })),
       tabs: this.entries.map(e => ({
@@ -232,6 +235,10 @@ export class Browser {
       entry.lastUsed = this.serial++
     }
     switch (action.type) {
+      case 'http-auth':
+        entry.httpAuth?.respond(action.requestId, action.credentials)
+        this.publish()
+        return
       case 'translation-settings':
         this.translations.save(action)
         for (const item of this.entries) {
@@ -535,6 +542,7 @@ export class Browser {
     if (entry.lockedBy) throw new Error('标签正在被其他会话使用，请稍后重试')
     if (entry.tab.groupId) this.deferredClose.delete(entry.tab.groupId)
     entry.translator?.change('original')
+    entry.httpAuth?.cancel()
     entry.lockedBy = run
     if (!entry.view && entry.tab.url && !entry.tab.error) this.load(entry, entry.tab.url)
     else {
@@ -947,8 +955,8 @@ export class Browser {
   private layout(): void {
     if (this.win.isDestroyed()) return
     // Never show a previous document under the address of a pending load.
-    const { view, tab, pending } = this.active
-    const next = this.area && !pending && !tab.error && tab.url ? view : undefined
+    const { view, tab, pending, httpAuth } = this.active
+    const next = this.area && !pending && !httpAuth?.prompt && !tab.error && tab.url ? view : undefined
     if (this.attached && this.attached !== next) this.detach(this.attached)
     if (!next || !this.area) return
     if (this.active.lockedBy) {
@@ -978,6 +986,8 @@ export class Browser {
   }
 
   private destroy(entry: Entry): void {
+    entry.httpAuth?.cancel()
+    entry.httpAuth = undefined
     const view = entry.view
     if (!view) return
     entry.disposePlayer?.()
@@ -1087,6 +1097,7 @@ export class Browser {
   }
 
   private load(entry: Entry, url: string): void {
+    entry.httpAuth?.cancel()
     const { tab } = entry
     const player = parsePlayer(url)
     if (entry.view?.webContents.isCrashed() || entry.disposePlayer || player) this.destroy(entry)
@@ -1118,6 +1129,7 @@ export class Browser {
   }
 
   private fail(entry: Entry, message: string): void {
+    entry.httpAuth?.cancel()
     entry.pending = false
     entry.tab.error = message
     entry.tab.loading = false
@@ -1146,6 +1158,8 @@ export class Browser {
     if (entry.tab.muted || entry.tab.scheduled) wc.setAudioMuted(true)
     const live = () => !this.disposed && entry.view === view && !wc.isDestroyed()
     if (accounts && !player) {
+      entry.httpAuth = bindHttpAuth(wc, () => live() && !this.cleaning && !entry.lockedBy && !entry.agent,
+        () => this.publish())
       const available = () => live() && !entry.lockedBy && !entry.agent && !entry.pending &&
         !tab.error && !this.cleaning && !!httpUrl(tab.url) && wc.getURL() === tab.url
       entry.translator = new PageTranslator(wc, this.translations, available, () => this.send('state', this.state()))
