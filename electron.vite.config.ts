@@ -17,7 +17,7 @@ export default defineConfig({
     build: {
       outDir: 'dist/preload',
       rollupOptions: {
-        input: { index: resolve('src/preload/index.ts'), accounts: resolve('src/preload/accounts.ts') },
+        input: { index: resolve('src/preload/index.ts'), accounts: resolve('src/preload/accounts.ts'), extensions: resolve('src/preload/extensions.ts') },
         output: { format: 'cjs', entryFileNames: '[name].cjs' }
       }
     }

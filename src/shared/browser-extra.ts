@@ -1,5 +1,5 @@
 export const pageTitles = {
-  bookmarks: '书签管理器', history: '历史记录', downloads: '下载记录', settings: '设置'
+  bookmarks: '书签管理器', history: '历史记录', downloads: '下载记录', extensions: '扩展程序', settings: '设置'
 }
 export type ManagementPage = keyof typeof pageTitles
 
@@ -8,7 +8,7 @@ export type ManagementPage = keyof typeof pageTitles
  * 地址形如 chengzi://downloads，是应用内的页面标识，不是网页。
  */
 export const internalPages = {
-  bookmarks: 'chengzi://bookmarks', history: 'chengzi://history', downloads: 'chengzi://downloads',
+  bookmarks: 'chengzi://bookmarks', history: 'chengzi://history', downloads: 'chengzi://downloads', extensions: 'chengzi://extensions',
   settings: 'chengzi://settings', appearance: 'chengzi://settings/appearance', search: 'chengzi://settings/search',
   passwords: 'chengzi://settings/passwords', tabs: 'chengzi://settings/tabs', model: 'chengzi://settings/model',
   design: 'chengzi://design', about: 'chengzi://about', newtab: 'chengzi://newtab'
@@ -21,7 +21,7 @@ export function internalPage(raw: string) {
   const value = raw.trim().toLowerCase().replace(/\/+$/, '')
   const key = (Object.keys(internalPages) as InternalPage[]).find(name => internalPages[name] === value)
   if (!key || key === 'newtab') return
-  if (key === 'bookmarks' || key === 'history' || key === 'downloads') return { page: key } as
+  if (key === 'bookmarks' || key === 'history' || key === 'downloads' || key === 'extensions') return { page: key } as
     { page: ManagementPage; section?: SettingsSection }
   return { page: 'settings', section: key as SettingsSection } as
     { page: ManagementPage; section?: SettingsSection }

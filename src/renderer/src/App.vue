@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
   ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, Plus, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
+  House, LoaderCircle, LockKeyhole, Plus, Puzzle, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
 import { droppedAddress, isTemporaryPage } from '../../shared/addresses'
 import { editMode, type EditSelection } from '../../shared/local-edit'
@@ -13,6 +13,7 @@ import {
   marked, mod, model, navigate, barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, myHistory,
   notice, panel, popup, record, saved, chatBadge, taskBadge, markCompleted, showBookmarkBar, showHome, state, toast, togglePopup
 } from '@/stores/browser'
+import { extensions, changeExtension, enabledExtensions, runExtension, storePage, extensionBusy } from '@/stores/extensions'
 import { useThemeStore } from '@/stores/themeStore'
 import LockedTab from '@/components/LockedTab.vue'
 import ChatPanel from '@/components/ChatPanel.vue'
@@ -33,7 +34,8 @@ const address = ref<HTMLInputElement>()
 const url = ref('')
 const editing = ref(false)
 const locationText = computed(() => internalAddress.value || active.value?.url || '')
-const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, settings: Settings }
+const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, settings: Settings }
+const pinnedExtensions = computed(() => enabledExtensions.value.filter(item => item.pinned && item.action))
 const pinned = computed(() => myBookmarks.value.filter(s => folderOf(s) === barFolder))
 const managementTabs = computed(() => state.value.tabs.filter(tab => tab.page))
 const managers = ref<InstanceType<typeof Manager>[]>([])
@@ -225,6 +227,7 @@ function submit() {
   if (!value) return
   const page = (Object.keys(internalPages) as (keyof typeof internalPages)[])
     .find(key => internalPages[key] === value.toLowerCase().replace(/\/$/, ''))
+  if (/^chrome:\/\/extensions\/?$/i.test(value) || page === 'extensions') return manage('extensions')
   if (page === 'newtab') return active.value?.url || active.value?.page ? void create() : focusAddress()
   if (page === 'bookmarks' || page === 'history' || page === 'downloads' || page === 'settings') return manage(page)
   if (page) return manage('settings', page)
@@ -317,6 +320,7 @@ function shortcut(key: Shortcut) {
   }
 }
 const cleanup = [
+  api.onExtensionsChanged(items => { extensions.value = items }),
   api.onSchedulesChanged(({ completed }) => {
     if (completed) markCompleted('tasks')
   }),
@@ -328,6 +332,7 @@ const cleanup = [
 onUnmounted(() => cleanup.forEach(fn => fn()))
 onMounted(async () => {
   try {
+    void changeExtension()
     state.value = await api.state()
     model.value = await api.settings()
   } catch { toast('浏览器初始化失败，请重新启动') }
@@ -411,6 +416,17 @@ onMounted(async () => {
           </button>
         </div>
       </div>
+      <button v-if="storePage?.installed" class="plain add-extension" @click="manage('extensions')">管理扩展</button>
+      <button v-else-if="storePage" class="plain add-extension" :disabled="extensionBusy"
+        @click="changeExtension({ type: 'store', value: storePage.id })">{{ extensionBusy ? '正在处理…' : '添加到橙子' }}</button>
+      <div v-if="pinnedExtensions.length" class="row extension-buttons">
+        <button v-for="item in pinnedExtensions" :key="item.id" class="ico" :title="item.title" :aria-label="item.name"
+          :disabled="item.disabled || extensionBusy" @click="runExtension(item)">
+          <img v-if="item.icon" :src="item.icon" width="18" height="18" alt=""><Puzzle v-else />
+          <small v-if="item.badge" :style="{ backgroundColor: item.badgeColor }">{{ item.badge }}</small>
+        </button>
+      </div>
+      <button class="ico" title="扩展程序" data-popup="extensions" :aria-expanded="popup === 'extensions'" @click="togglePopup('extensions')"><Puzzle /></button>
       <button class="ico" title="书签" data-popup="bookmarks" :aria-expanded="popup === 'bookmarks'" @click="togglePopup('bookmarks')"><BookMarked /></button>
       <button class="ico" title="历史记录" data-popup="history" :aria-expanded="popup === 'history'" @click="togglePopup('history')"><History /></button>
       <button class="ico downloads" title="下载管理" data-popup="downloads" :aria-expanded="popup === 'downloads'" @click="togglePopup('downloads')">
@@ -514,6 +530,10 @@ onMounted(async () => {
 .bookmark-bar button:hover { background:var(--hover) }
 .bookmark-bar svg { width:15px; height:15px; color:var(--secondary) }
 .pinned { flex:1; overflow:auto; scrollbar-width:none; gap:1px; padding-left:4px }
+.add-extension { color:var(--accent); background:var(--tint); padding:7px 10px }
+.extension-buttons { gap:1px; max-width:15vw; overflow-x:auto; scrollbar-width:none }
+.extension-buttons button { position:relative }
+.extension-buttons small { position:absolute; right:0; bottom:0; background:var(--solid); color:var(--ec-on-accent); font-size:10px; padding:0 3px; border-radius:5px; line-height:13px }
 .downloads { position:relative }
 .downloads small { position:absolute; right:0; top:0; font-size:10px; line-height:14px; min-width:14px; border-radius:9px; background:var(--solid); color:white }
 .silent { width:13px; height:13px; flex:none; color:var(--secondary); margin-left:2px }

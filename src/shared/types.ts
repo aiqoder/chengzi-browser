@@ -209,6 +209,8 @@ export type LoginChange =
 export type LoginSettings = { offerSave: boolean; autofill: boolean; accounts: (LoginKey & { hasPassword: boolean })[] }
 
 export interface Bridge {
+  extensions(change?: import('./extensions').ExtensionChange): Promise<import('./extensions').ExtensionItem[]>
+  onExtensionsChanged(callback: (items: import('./extensions').ExtensionItem[]) => void): () => void
   logins(change?: LoginChange): Promise<LoginSettings>
   platform: string
   updateStatus(): Promise<UpdateStatus>

@@ -3,12 +3,13 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import {
   ArrowRight, BookMarked, ChevronRight, Download, History, Info, KeyRound, Minus, NotebookPen,
-  Plus, Search, Settings, Tv, X
+  Pin, PinOff, Plus, Puzzle, Search, Settings, Tv, X
 } from 'lucide-vue-next'
 import {
   act, active, barFolder, bookmarks, dialog, folderOf, folders, justAdded, keys,
   manage, marked, mod, navigate, popup, toast, type Popup
 } from '@/stores/browser'
+import { enabledExtensions, changeExtension, extensionBusy, runExtension } from '@/stores/extensions'
 import DownloadsPanel from './DownloadsPanel.vue'
 import QuickSites from './QuickSites.vue'
 import UiCombobox from './ui/UiCombobox.vue'
@@ -119,6 +120,7 @@ onUnmounted(() => clearTimeout(hover))
         <button class="row option" data-sub="history" :aria-expanded="sub === 'history'"
           @click="openSub('history', $event.currentTarget as HTMLElement, true)"><History />历史记录<ChevronRight /></button>
         <button class="row option" @click="manage('downloads')"><Download />下载记录<small>{{ keys.downloads }}</small></button>
+        <button class="row option" @click="manage('extensions')"><Puzzle />扩展程序</button>
         <button class="row option" @click="navigate('chengzi://mytv', true)"><Tv />橙子播放器</button>
         <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
@@ -152,6 +154,24 @@ onUnmounted(() => clearTimeout(hover))
         </div>
         <DownloadsPanel compact />
         <button class="row option all" @click="manage('downloads')">显示所有下载记录<ArrowRight /></button>
+      </template>
+      <template v-else-if="kind === 'extensions'">
+        <div class="row heading"><strong>扩展程序</strong><span class="spacer" />
+          <button class="ico" title="关闭" @click="dismiss"><X /></button>
+        </div>
+        <div v-if="!enabledExtensions.length" class="caption">尚未启用扩展</div>
+        <div v-for="item in enabledExtensions" :key="item.id" class="row">
+          <button class="row option" :title="item.title" :disabled="item.disabled || extensionBusy" @click="runExtension(item)">
+            <img v-if="item.icon" :src="item.icon" width="18" height="18" alt=""><Puzzle v-else />
+            <span class="clip">{{ item.name }}</span><small v-if="item.badge">{{ item.badge }}</small>
+          </button>
+          <button v-if="item.action" class="ico" :title="item.pinned ? '取消固定' : '固定到工具栏'" :disabled="extensionBusy"
+            @click="changeExtension({ type: 'pin', id: item.id })">
+            <PinOff v-if="item.pinned" /><Pin v-else />
+          </button>
+        </div>
+        <hr>
+        <button class="row option all" @click="manage('extensions')">管理扩展程序<ArrowRight /></button>
       </template>
       <QuickSites v-else :kind="kind" />
     </div>

@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { BookMarked, Download, History, Search, Settings, X } from 'lucide-vue-next'
+import { BookMarked, Download, History, Puzzle, Search, Settings, X } from 'lucide-vue-next'
 import { pageTitles, type ManagementPage } from '../../../shared/browser-extra'
 import { settingsSection } from '@/stores/browser'
 import SiteManager from './SiteManager.vue'
+import ExtensionsPanel from './ExtensionsPanel.vue'
 import DownloadsPanel from './DownloadsPanel.vue'
 import SettingsPage from './SettingsPage.vue'
 
 const props = defineProps<{ page: ManagementPage }>()
-const icons = { bookmarks: BookMarked, history: History, downloads: Download, settings: Settings }
+const icons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, settings: Settings }
 const query = ref('')
 const input = ref<HTMLInputElement>()
 watch(settingsSection, () => {
@@ -33,6 +34,7 @@ defineExpose({ focusSearch })
       </div>
     </header>
     <SettingsPage v-if="page === 'settings'" :query="query" @clear="query = ''" />
+    <ExtensionsPanel v-else-if="page === 'extensions'" :query="query" />
     <DownloadsPanel v-else-if="page === 'downloads'" :query="query" />
     <SiteManager v-else :page="page" :query="query" @clear="query = ''" />
   </section>

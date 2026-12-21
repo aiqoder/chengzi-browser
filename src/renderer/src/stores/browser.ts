@@ -12,7 +12,7 @@ export const downloads = computed(() => state.value.downloads ?? [])
 export const model = ref<ActiveModel | null>(null)
 export type Dialog = 'notes' | 'links' | ''
 export const dialog = ref<Dialog>('')
-export type Popup = 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads'
+export type Popup = 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
 export const popup = ref<Popup | ''>('')
 export const keys = {
   bookmarks: mac ? '⌥⌘B' : 'Ctrl+Shift+O', history: mac ? '⌘Y' : 'Ctrl+H',

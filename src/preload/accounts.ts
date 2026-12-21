@@ -1,5 +1,6 @@
 // 独立的沙箱 preload，不向网页暴露应用窗口的 bridge。
 import { ipcRenderer, webUtils } from 'electron'
+import { installWebStore } from './webstore'
 import { accountTypes, loginAction, loginFields, otherAction, type LoginFields } from './login-form'
 
 function setValue(input: HTMLInputElement, value: string) {
@@ -79,7 +80,8 @@ function install() {
     const fields = loginFields(input, true)
     if (fields?.account !== input) return
     const { password } = fields
-    const secret = password && password === typedPassword ? password.value : undefined
+    const secret = password && (password === typedPassword || password === filled?.password)
+      ? password.value : undefined
     const name = input.value.trim()
     if (!name || name.length > 254) return
     // 在 Vue 清空或卸载控件前读取，click、Enter 和 submit 只消费一次用户输入。
@@ -114,11 +116,7 @@ function install() {
     if (!event.isTrusted || !(input instanceof HTMLInputElement)) return
     pending = undefined
     interaction++
-    if (input === filled?.account) {
-      const { password } = filled
-      filled = undefined
-      if (password.type === 'password' && password.isConnected) setValue(password, '')
-    }
+    // 修改自动填充的用户名时保留已填充的密码，与 Chrome 一致。
     if (input.type === 'password') {
       filled = undefined
       if (typedPassword === input) return
@@ -162,6 +160,7 @@ if (process.isMainFrame && /^https?:$/.test(location.protocol)) install()
 
 // 尊重网页自己处理的上传区域，只接管真实文件的默认拖放。
 if (process.isMainFrame) {
+  installWebStore()
   window.addEventListener('dragover', event => {
     if (event.dataTransfer?.types.includes('Files') && !(event.target instanceof HTMLInputElement)) event.preventDefault()
   })

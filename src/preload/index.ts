@@ -9,6 +9,8 @@ function listen<T>(name: string, callback: (value: T) => void) {
 
 const bridge: Bridge = {
   platform: process.platform,
+  extensions: change => ipcRenderer.invoke('extensions', change),
+  onExtensionsChanged: fn => listen('extensionsChanged', fn),
   logins: change => ipcRenderer.invoke('logins', change),
   updateStatus: () => ipcRenderer.invoke('updateStatus'),
   checkUpdate: () => ipcRenderer.invoke('checkUpdate'),
