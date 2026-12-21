@@ -2,7 +2,7 @@ import { getBuiltinModels, getBuiltinProviders, type BuiltinProvider } from '@ea
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/models'
 import { DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT } from '../shared/context-window'
 import type { ModelCapabilities, ModelConfig, ProviderPreset, SessionOptions } from '../shared/types'
-import type { Api, Model } from '@earendil-works/pi-ai'
+import type { AnthropicMessagesCompat, Api, Model, OpenAICompletionsCompat } from '@earendil-works/pi-ai'
 
 /**
  * 查询 pi 自带的模型目录。
@@ -90,18 +90,38 @@ export function modelFor(config: ModelConfig, request?: SessionOptions): Model<A
     // 目录的 compat 只描述它自己那条协议；与我们的协议不一致时必须丢弃，
     // 否则会把 responses 之类我们发不出的参数混进来。
     compat: {
+      ...(custom && { maxTokensField: 'max_tokens' as const }),
       ...(found && found.api === api ? found.compat : undefined),
-      ...(anthropic ? { supportsMessageThreads: false } : custom && { supportsStore: false, maxTokensField: 'max_tokens' })
+      ...(anthropic ? { supportsMessageThreads: false } : custom && { supportsStore: false })
     }
   }
 }
 
 export function modelCapabilities(config: ModelConfig): ModelCapabilities {
   const found = lookupModel(config.model, config.endpoint)?.model
+  const model = modelFor(config)
+  let levels = getSupportedThinkingLevels(model)
+  let thinkingToggle = false
+  if (config.provider === 'openai') {
+    const compat = model.compat as OpenAICompletionsCompat
+    // 部分兼容接口会把所有非 off 档位序列化为完全相同的布尔开关。
+    const format = compat.thinkingFormat
+    thinkingToggle = !compat.supportsThinkingTokenBudget && !compat.thinkingTokenBudgetField &&
+      (format === 'qwen-chat-template' || (compat.supportsReasoningEffort === false &&
+        ['deepseek', 'qwen', 'zai', 'together'].includes(format ?? '')))
+    if (thinkingToggle) {
+      const enabled = levels.find(level => level !== 'off')
+      levels = levels.filter(level => level === 'off' || level === enabled)
+    }
+  } else if (config.provider === 'anthropic' && (model.compat as AnthropicMessagesCompat).forceAdaptiveThinking &&
+      levels.includes('low') && !model.thinkingLevelMap?.minimal) {
+    // Pi 将未单独映射的 minimal 和 low 都发送为 low。
+    levels = levels.filter(level => level !== 'minimal')
+  }
   return {
     contextWindow: found?.contextWindow ?? null,
     maxOutput: found?.maxTokens ?? null,
-    levels: getSupportedThinkingLevels(found ?? modelFor(config)),
+    levels, thinkingToggle,
     vision: config.vision ?? found?.input.includes('image') ?? false
   }
 }

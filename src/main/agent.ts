@@ -3,6 +3,8 @@ import { Agent, type AgentMessage, type AgentTool, type AgentToolResult, type Th
 import type { ImageContent } from '@earendil-works/pi-ai'
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy'
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
+import { clampMaxTokensToContext } from '@earendil-works/pi-ai/api/simple-options'
+import { normalizeContext } from '@earendil-works/pi-ai/utils/transcript'
 import { clampThinkingLevel, createProvider, type Provider } from '@earendil-works/pi-ai/models'
 import { calculateContextTokens, estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { arr, bool, int, map, obj, oneOf, opt, str, unknown as unknownSchema } from '@earendil-works/pi-schema'
@@ -281,7 +283,11 @@ function visibleText(emit: (text: string) => void) {
 }
 
 interface Output { summary: string; steps: number; usage: number }
-class AgentLimitError extends Error {}
+export class AgentLimitError extends Error {}
+
+export function outputLimitError(limit: number) {
+  return new AgentLimitError(`回答达到本次输出上限（${limit} token），请调大最大输出或上下文窗口，或降低思考强度`)
+}
 
 async function executeAgent(options: AgentOptions, provider: Provider, parent?: string, allowed?: readonly string[]): Promise<Output> {
   const { request, signal, send, content, system, host, images } = options
@@ -289,6 +295,8 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   signal.throwIfAborted()
   const model = provider.getModels()[0]
   const maxOutput = Math.min(model.maxTokens, request.maxOutput || model.maxTokens)
+  let outputLimit = maxOutput
+  let checkHistory = !parent && request.history.length >= 2
   const plan = createPlan(options)
   let rounds = 0
   let unknownRounds = 0
@@ -344,6 +352,22 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     identity: { attribution: null, userAgent: { custom: 'ChengziBrowser' } },
     sessionId: parent ? `${sessionId}:${parent}` : sessionId,
     getApiKey: () => options.key || 'local',
+    prepareRequest({ context }) {
+      // 首次请求才有可裁剪的历史。此时 Pi 已加入完整工具定义和图片，可以核对实际余量。
+      if (!checkHistory) return
+      checkHistory = false
+      const messages = context.messages.slice()
+      let skipped = 0
+      while (skipped + 2 <= request.history.length && messages[1]?.role === 'user' && messages[2]?.role === 'assistant') {
+        const room = clampMaxTokensToContext(model, normalizeContext({ messages }), maxOutput)
+        if (room >= Math.min(maxOutput, 256)) break
+        messages.splice(1, 2)
+        skipped += 2
+      }
+      if (!skipped) return
+      send({ id, type: 'step', value: `为输出预留空间，已省略 ${skipped} 条历史` })
+      return { context: { ...context, messages } }
+    },
     streamFn: (target, context, stream) => provider.streamSimple(target, context, {
       ...stream, maxRetries: maxModelRetries, cacheRetention: 'none', maxTokens: maxOutput,
       fetch: (input, init) => {
@@ -354,8 +378,17 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     }),
     onResponse: response => { status = response.status },
     onPayload: payload => {
-      if (model.api !== 'anthropic-messages') return
-      const { thinking } = payload as { thinking?: { display?: string } }
+      // Pi 会按当前输入和工具占用再次收紧输出。记录最终请求值，不能用会话设置覆盖它。
+      const { max_tokens, max_completion_tokens, thinking } = payload as {
+        max_tokens?: number; max_completion_tokens?: number
+        thinking?: { display?: string; budget_tokens?: number }
+      }
+      outputLimit = max_completion_tokens ?? max_tokens ?? maxOutput
+      if (outputLimit <= 1 && maxOutput > 1) limit = '上下文剩余空间不足，请缩短输入或调大上下文窗口'
+      else if (thinking?.budget_tokens && thinking.budget_tokens >= outputLimit) {
+        limit = '思考预算已占满输出额度，请调大最大输出或上下文窗口，或关闭思考'
+      }
+      if (limit) throw new AgentLimitError(limit)
       if (thinking?.display) thinking.display = 'omitted'
     },
     toolExecution: 'parallel',
@@ -412,7 +445,8 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     if (!parent && event.message.stopReason !== 'error') {
       const elapsed = performance.now() - modelStart
       const rate = modelStart && elapsed > 0 ? event.message.usage.output * 1000 / elapsed : undefined
-      send({ id, type: 'usage', tokens: tokens || estimateContextTokens(agent.state.messages).tokens, rate })
+      send({ id, type: 'usage', tokens: tokens || estimateContextTokens(agent.state.messages).tokens, rate,
+        outputLimit, outputTokens: event.message.usage.output || undefined })
     }
   })
   const stop = () => agent.abort()
@@ -422,7 +456,7 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     signal.throwIfAborted()
     if (limit) throw new AgentLimitError(limit)
     const last = agent.state.messages.at(-1)
-    if (last?.role === 'assistant' && last.stopReason === 'length') throw new AgentLimitError('回答超出模型输出上限，请缩短问题或调大上下文')
+    if (last?.role === 'assistant' && last.stopReason === 'length') throw outputLimitError(outputLimit)
     if (last?.role !== 'assistant' || last.stopReason !== 'stop' || !answer.trim()) {
       // Retry only an explicit rejection of tool declarations, before any output or action.
       if (withTools && !sentText && !rounds && (status === 400 || status === 422) &&

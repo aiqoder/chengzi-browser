@@ -81,6 +81,16 @@ async function start() {
   bind(shell)
   shell.setWindowOpenHandler(() => ({ action: 'deny' }))
   shell.on('will-navigate', event => event.preventDefault())
+  shell.on('context-menu', (_event, { formControlType, isEditable, editFlags }) => {
+    // 地址栏等普通文本框属于主窗口，网页视图有独立的右键菜单。
+    if (formControlType !== 'input-text') return
+    Menu.buildFromTemplate([
+      { label: '剪切', role: 'cut', enabled: isEditable && editFlags.canCut },
+      { label: '复制', role: 'copy', enabled: editFlags.canCopy },
+      { label: '粘贴', role: 'paste', enabled: isEditable && editFlags.canPaste },
+      { label: '删除', role: 'delete', enabled: isEditable && editFlags.canDelete }
+    ]).popup({ window: win })
+  })
   const schedules = new Schedules(directory, completed => {
     if (!shell.isDestroyed()) shell.send('schedulesChanged', { completed })
   }, runScheduled)

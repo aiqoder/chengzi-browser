@@ -6,6 +6,10 @@ const FALLBACK_CONTEXT_LIMIT = 2_000_000
 const FALLBACK_OUTPUT_LIMIT = 1_000_000
 const CONTEXT_PRESETS = [8_000, 16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 512_000, 1_000_000]
 const OUTPUT_PRESETS = [1_024, 2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288]
+export const thinkingNames: Record<string, string> = {
+  off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
+}
+const thinkingOrder = Object.keys(thinkingNames)
 
 function validSize(value?: number) {
   return value && Number.isSafeInteger(value) && value > 0 ? value : undefined
@@ -21,7 +25,12 @@ export function sessionOptions(caps?: ModelCapabilities, saved?: Partial<Session
     validSize(saved?.maxOutput) ?? caps?.maxOutput ?? DEFAULT_MAX_OUTPUT,
     caps?.maxOutput ?? FALLBACK_OUTPUT_LIMIT, contextWindow
   )
-  const thinking = caps?.levels.find(level => level === saved?.thinking) ?? caps?.levels[0] ?? 'off'
+  const levels = caps?.levels ?? []
+  // 与 Pi 的 clampThinkingLevel 一致。切换模型或合并重复档位时，优先取不低于原值的最近档位。
+  const rank = thinkingOrder.indexOf(saved?.thinking ?? 'off')
+  const thinking = levels.find(level => level === saved?.thinking)
+    ?? levels.find(level => thinkingOrder.indexOf(level) >= rank)
+    ?? levels.at(-1) ?? 'off'
   return { workspace: saved?.workspace ?? null, contextWindow, maxOutput, thinking }
 }
 

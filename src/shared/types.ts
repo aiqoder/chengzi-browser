@@ -89,6 +89,8 @@ export interface ModelCapabilities {
   contextWindow: number | null
   maxOutput: number | null
   levels: import('@earendil-works/pi-ai').ModelThinkingLevel[]
+  /** 当前协议只能开关思考，不能区分强度。 */
+  thinkingToggle?: boolean
   vision: boolean
 }
 export interface ActiveModel extends ModelConfig {
@@ -151,6 +153,8 @@ export interface Turn {
   started: number
   duration?: number
   tokens?: number
+  outputLimit?: number
+  outputTokens?: number
   tokenRate?: number
   estimatedRate?: boolean
   error?: string
@@ -167,7 +171,7 @@ export type ChatEvent =
   | { id: string; type: 'workspace'; value: string }
   | { id: string; type: 'timeline'; step: TimelineStep }
   | { id: string; type: 'plan'; todos: TodoItem[] }
-  | { id: string; type: 'usage'; tokens: number; rate?: number }
+  | { id: string; type: 'usage'; tokens: number; rate?: number; outputLimit?: number; outputTokens?: number }
   | { id: string; type: 'text' | 'step' | 'error' | 'status'; value: string }
   | { id: string; type: 'proposal'; action: Proposal }
   | { id: string; type: 'end' }

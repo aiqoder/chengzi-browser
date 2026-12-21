@@ -107,6 +107,10 @@ const uploading = ref(false)
 const recent = ref<Awaited<ReturnType<typeof api.recent>>>({ home: '', paths: [] })
 const newOptions = () => ({ ...defaults(), workspace: recent.value.selected ?? null })
 const fresh = ref(newOptions())
+// 面板先于模型服务挂载。仅在首次取得服务时替换占位默认值，保留已选目录和历史会话。
+if (!model.value) watch(service, key => {
+  if (key) Object.assign(fresh.value, defaults(), { workspace: fresh.value.workspace })
+}, { once: true })
 let selectionVersion = 0
 const foldersReady = api.recent().then(folders => {
   if (recent.value.selected !== undefined) return
@@ -682,6 +686,9 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
           <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
           <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
           <button v-if="!running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turnPrompt(turn), 'retry', turn)"><RefreshCw /></button>
+          <span v-if="turn.outputLimit" class="rate" title="最后一次模型调用的输出用量与实际请求上限，可能包含思考。上下文不足时上限会降低">
+            {{ turn.outputTokens == null ? '上限' : turn.outputTokens + ' /' }} {{ turn.outputLimit }} token
+          </span>
         </div>
         </div>
       </article>
@@ -795,7 +802,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             v-model:max-output="options.maxOutput"
             @update:open="menu = $event ? 'model' : ''" />
           <span class="spacer" />
-          <small v-if="tools && usage > options.contextWindow * .8" class="high" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
+          <small v-if="usage > options.contextWindow * .8" class="high" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
           <template v-if="queuing">
             <UiButton v-if="running" size="small" class="queue-action" :disabled="disabled || !textOnly"
               :title="textOnly ? `在下一步补充当前任务（${mod}Enter）` : '插话仅支持纯文字，图片或技能请用排队发送'"

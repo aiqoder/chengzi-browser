@@ -2,7 +2,7 @@
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
 import { Check, ChevronDown, SlidersHorizontal } from 'lucide-vue-next'
 import type { ModelConfig } from '../../../../shared/types'
-import { sessionChoices, sessionOptions } from '../../../../shared/context-window'
+import { sessionChoices, sessionOptions, thinkingNames } from '../../../../shared/context-window'
 import { api, cleanError, manage, model, toast } from '@/stores/browser'
 import { brandKind, brandMark } from '../icons/brand/marks'
 import GenericMark from '../icons/brand/GenericMark.vue'
@@ -60,17 +60,23 @@ async function choose(item: ReturnType<typeof describe>) {
   switching.value = true
   try {
     model.value = await api.activateProvider(item.id, item.modelId)
+    const next = selected.value
+    const changes: string[] = []
+    if (next.contextWindow !== contextWindow.value) changes.push(`上下文窗口 ${next.contextWindow}`)
+    if (next.maxOutput !== maxOutput.value) changes.push(`最大输出 ${next.maxOutput}`)
+    if (next.thinking !== thinking.value) {
+      const label = levelOptions.value.find(option => option.value === next.thinking)?.label
+      changes.push(`思考「${label ?? next.thinking}」`)
+    }
+    if (changes.length) toast(`已按新模型调整为${changes.join('、')}`)
     open.value = false
   } catch (error) { toast(cleanError(error)) }
   finally { switching.value = false }
 }
 
-const levelNames: Record<string, string> = {
-  off: '关闭', minimal: '极低', low: '低', medium: '中', high: '高', xhigh: '极高', max: '最高'
-}
 const caps = computed(() => model.value?.capabilities)
 const levelOptions = computed(() => (caps.value?.levels ?? []).map(level => ({
-  value: level, label: levelNames[level] ?? level
+  value: level, label: caps.value?.thinkingToggle && level !== 'off' ? '开启' : thinkingNames[level] ?? level
 })))
 const defaults = computed(() => sessionOptions(caps.value))
 const selected = computed(() => sessionOptions(caps.value, {
@@ -115,17 +121,17 @@ const outputOptions = computed(() => sizes.value?.outputs.map(size =>
       </div>
       <div v-if="current" class="settings">
         <small v-if="!caps?.contextWindow" class="fallback">Pi 未收录此模型，请按服务支持的范围选择。</small>
-        <SettingChoice label="思考强度" :model-value="thinking" :options="levelOptions"
+        <SettingChoice :label="caps?.thinkingToggle ? '思考' : '思考强度'" :model-value="thinking" :options="levelOptions"
           :disabled="levelOptions.length <= 1"
           :title="levelOptions.length <= 1 ? '此模型不支持调整思考强度' : undefined"
           @update:model-value="thinking = String($event)" />
         <SettingChoice label="上下文窗口" :model-value="contextWindow" :options="windowOptions"
           :disabled="windowOptions.length <= 1"
-          title="仅影响本会话的后续请求"
+          title="本会话后续请求的总 token 预算，包含输入、工具和输出。历史最多保留最近 6 轮"
           @update:model-value="contextWindow = Number($event)" />
         <SettingChoice label="最大输出" :model-value="maxOutput" :options="outputOptions"
           :disabled="outputOptions.length <= 1"
-          title="仅影响本会话的后续请求，最大输出不能超过所选上下文窗口"
+          title="每次模型调用的输出 token 上限，可能包含思考。实际额度还受上下文剩余空间限制"
           @update:model-value="maxOutput = Number($event)" />
       </div>
       <div class="configure">

@@ -29,6 +29,8 @@ export function applyEvent(turn: Turn, event: ChatEvent) {
   if (event.type === 'plan') turn.plan = event.todos
   if (event.type === 'usage') {
     turn.tokens = event.tokens
+    turn.outputLimit = event.outputLimit
+    turn.outputTokens = event.outputTokens
     const stream = streams.get(turn)
     streams.delete(turn)
     if (event.rate && Number.isFinite(event.rate) && event.rate > 0) {
