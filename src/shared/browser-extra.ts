@@ -28,6 +28,12 @@ export function internalPage(raw: string) {
     { page: ManagementPage; section?: SettingsSection }
 }
 
+/** 把 `chengzi://…` 规范成应用内页面地址；不是应用内页面时返回 undefined。 */
+export function internalPageAddress(raw: string) {
+  const target = internalPage(raw)
+  return target && internalPages[target.section ?? target.page]
+}
+
 export interface Download {
   id: string
   name: string

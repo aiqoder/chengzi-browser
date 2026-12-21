@@ -1,6 +1,6 @@
 import { isTemporaryPage, localFile, mediaFile, parsePlayer, playerAddress } from '../../../shared/addresses'
 import { computed, ref, watch } from 'vue'
-import { internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
+import { internalPage, internalPageAddress, internalPages, type ManagementPage, type SettingsSection } from '../../../shared/browser-extra'
 import type { BrowserAction, BrowserState, ActiveModel, Site } from '../../../shared/types'
 
 export const api = window.chengzi
@@ -250,7 +250,7 @@ export function searchURL(query: string) {
 export function address(input: string, allowSearch = true): string | undefined {
   const raw = input.trim()
   if (!raw) return
-  if (/^chengzi:/i.test(raw)) return parsePlayer(raw)
+  if (/^chengzi:/i.test(raw)) return internalPageAddress(raw) ?? parsePlayer(raw)
   const file = localFile(raw)
   if (file) return mediaFile.test(new URL(file).pathname) ? playerAddress(file) : file
   // 右键「查看网页源代码」打开的标签，地址栏里带 view-source: 前缀，回车可按原样重新加载。
@@ -273,6 +273,8 @@ export function address(input: string, allowSearch = true): string | undefined {
 export function navigate(value: string, fresh = false, allowSearch = true) {
   const url = address(value, allowSearch)
   if (!url) { toast('地址无效，请使用 HTTP、HTTPS、本地文件或橙子内部地址'); return }
+  const target = internalPage(url)
+  if (target) return manage(target.page, target.section)
   dialog.value = ''
   popup.value = ''
   void act({ type: fresh || active.value?.locked ? 'open' : 'navigate', url })
