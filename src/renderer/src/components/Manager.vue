@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { defineAsyncComponent, ref, watch } from 'vue'
 import { BookMarked, Download, History, Puzzle, Search, Settings, X } from 'lucide-vue-next'
 import { pageTitles, type ManagementPage } from '../../../shared/browser-extra'
 import { settingsSection } from '@/stores/browser'
@@ -8,6 +8,8 @@ import ExtensionsPanel from './ExtensionsPanel.vue'
 import DownloadsPanel from './DownloadsPanel.vue'
 import SettingsPage from './SettingsPage.vue'
 
+const NotesPage = defineAsyncComponent(() => import('@/views/notes/index.vue'))
+const notesPage = ref<{ focusSearch(): void }>()
 const props = defineProps<{ page: ManagementPage }>()
 const icons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, settings: Settings }
 const query = ref('')
@@ -16,6 +18,7 @@ watch(settingsSection, () => {
   if (props.page === 'settings') query.value = ''
 })
 function focusSearch() {
+  if (props.page === 'notes') return notesPage.value?.focusSearch()
   input.value?.focus()
   input.value?.select()
 }
@@ -23,7 +26,8 @@ defineExpose({ focusSearch })
 </script>
 
 <template>
-  <section class="manager">
+  <NotesPage v-if="page === 'notes'" ref="notesPage" />
+  <section v-else class="manager">
     <header class="row">
       <h1 class="row"><component :is="icons[page]" />{{ pageTitles[page] }}</h1>
       <div class="row manager-search">

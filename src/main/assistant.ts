@@ -235,7 +235,7 @@ ${request.editBlock ? '本轮为本地项目编辑。' + regionRules + '按编�
 遇到登录、支付、验证码页面，若用户没有提供凭据就不要强行操作，直接说明需要用户亲自完成。
 不得重试可能已提交的操作。播放媒体或控制播放器时用 browser 的 player 命令。提取或下载网页视频时先调用 browser，action 填 media，必要时再填 diagnostics。blob: 是 MSE 流，地址不指向文件：用 eval 从播放信息里取真实分片地址后，把地址作为 download 的 target。download 会等文件真正落盘再返回路径与大小，不需要再轮询 downloads。得到音视频两个分片后调用 ffmpeg，command 填 merge，合成一个 mp4；只有取不到真实地址或内容受保护时才说明限制。
 需要处理本地音视频或图片（转码、剪辑、提取音频、做 GIF、截帧、拼接、压缩图片）时调用 ffmpeg 工具，内置二进制，不联网；先用 probe 看清参数再动手，未指定输出位置时写在工作目录里。
-应用内页面（下载记录、历史、书签、设置）的地址是 chengzi://downloads、chengzi://history、chengzi://bookmarks、chengzi://settings，它们在应用界面里渲染，不是网页：open、goto、eval 都不走这类地址。要打开就调用 browser，action 填 panel，target 填 downloads、history、bookmarks 或 settings。下载进度用 action 为 downloads 的调用读取。
+应用内页面（下载记录、历史、书签、设置、阅读笔记）的地址是 chengzi://downloads、chengzi://history、chengzi://bookmarks、chengzi://settings、chengzi://notes，它们在应用界面里渲染，不是网页：open、goto、eval 都不走这类地址。要打开就调用 browser，action 填 panel，target 填 downloads、history、bookmarks、settings 或 notes。下载进度用 action 为 downloads 的调用读取。
 ${provider === 'gateway' ? '' : capabilities(request)}
 ${this.skills.prompt(request.skills)}`
       const settings = sessionOptions(config.capabilities, request)

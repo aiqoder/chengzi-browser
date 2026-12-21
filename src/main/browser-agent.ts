@@ -56,7 +56,7 @@ export const commands = {
   goto: { title: '导航', args: 'url|back|forward|reload' },
   wait: { title: '等待', args: '文本|ref|load, [超时毫秒]' },
   // 应用内页面
-  panel: { title: '打开应用内页面', args: 'downloads|history|bookmarks|settings|extensions（或 chengzi://downloads 这类地址）' },
+  panel: { title: '打开应用内页面', args: 'downloads|history|bookmarks|settings|extensions|notes（或 chengzi://downloads 这类地址）' },
   downloads: { title: '下载记录', args: '' },
   // 标签
   tabs: { title: '列出标签', args: '' },
@@ -142,6 +142,7 @@ const panelNames: Record<string, ManagementPage> = {
   history: 'history', '历史': 'history', '历史记录': 'history',
   bookmarks: 'bookmarks', bookmark: 'bookmarks', '书签': 'bookmarks',
   extensions: 'extensions', '扩展程序': 'extensions',
+  notes: 'notes', '笔记': 'notes', '阅读笔记': 'notes',
   settings: 'settings', '设置': 'settings'
 }
 
@@ -186,7 +187,7 @@ function webOnly(command: string, raw: string): never {
   }
   const scheme = /^([a-z][\w+.-]*):/i.exec(value)?.[1]
   if (scheme?.toLowerCase() === 'chengzi') {
-    throw new Error(`${command} 只接受 http(s) 网址，${value} 是应用内页面地址。下载记录、历史、书签、设置、扩展程序的地址分别是 chengzi://downloads、chengzi://history、chengzi://bookmarks、chengzi://settings、chengzi://extensions，请用 panel 打开`)
+    throw new Error(`${command} 只接受 http(s) 网址，${value} 是应用内页面地址。下载记录、历史、书签、设置、扩展程序、阅读笔记的地址分别是 chengzi://downloads、chengzi://history、chengzi://bookmarks、chengzi://settings、chengzi://extensions、chengzi://notes，请用 panel 打开`)
   }
   throw new Error(!scheme ? `${command} 需要一个完整的 http(s) 网址`
     : /^https?$/i.test(scheme) ? `${command} 只接受不含账号密码的完整 http(s) 网址`
@@ -198,7 +199,7 @@ export const browserHelp = `操作网页和主动发起任何 HTTP/HTTPS 请求�
 交互：click / dblclick / hover / focus / fill（文本、勾选、下拉都行）/ fillForm（JSON 数组，一次填多个字段）/ select / check / uncheck / press（如 Enter、Control+A）/ type（逐字输入）/ scroll（up|down|top|bottom）/ scrollIntoView / drag（起点ref→终点ref）/ upload（ref + 本地绝对路径）。
 导航：open（优先复用已打开的同站点标签，支持 http(s) 和 chengzi://mytv/?url=播放地址）/ goto（url|back|forward|reload）/ wait（等文本、等 ref 或等加载完成）/ tabs / newTab / switchTab / closeTab / trail（本标签访问足迹：当前页、是否可前进后退、依次到过的网址）。
 交给用户：当用户要求打开或保留页面供其使用，或还需用户登录、验证、确认、提交或继续操作时，离开该标签或结束前调用 handoff，target 写接手原因。需要接手时会保留本会话的整个标签页组，否则任务结束后整组自动关闭。仅供查询的中间页无需调用 handoff。
-应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置）、chengzi://extensions（扩展程序），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings|extensions）；downloads 命令直接返回下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
+应用内页面：地址分别是 chengzi://downloads（下载记录）、chengzi://history（历史）、chengzi://bookmarks（书签）、chengzi://settings（设置）、chengzi://extensions（扩展程序）、chengzi://notes（阅读笔记），只在应用界面里渲染，不是网页，open / goto / eval 都不走这类地址。打开用 panel（downloads|history|bookmarks|settings|extensions|notes）；downloads 命令直接返回下载记录数据（文件名、状态、进度、来源站点），要看下载进度用它。
 调试：network（请求列表）/ request（详情，可含响应体）/ console（控制台消息）/ eval（在页面执行 JS）/ initScript（下次导航前注入）/ dialog（处理 alert/confirm/prompt）/ emulate（UA、视口、时区、地理位置、网络限速、CPU 降频、额外请求头）/ reset / headers / cookies / setCookie / clearCookies / storage。
 性能：trace（start|stop，停止后自动分析长任务、布局、LCP、CLS 并返回洞察）/ insight（重新分析）/ screencast（start|stop，逐帧存 PNG）/ logpoint（在指定脚本行打日志断点，不暂停）/ heapSnapshot（堆快照写入文件）。
 橙子播放器：播放网络流（如 m3u8）或本地音视频时用 player，target 填 open，value 填 http(s) 地址或本地绝对路径。控制已打开的播放器时直接用 player，target 填 play、pause、mute、unmute、status、seek（value 填秒数）、volume（0 到 1）或 rate（0.25 到 4），无需重复打开。用 status 核对播放状态。
@@ -476,7 +477,7 @@ export function createBrowserAgent(
     }
     if (name === 'panel') {
       const wanted = pageOf(arg)
-      if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings、extensions，或 chengzi://downloads 这类应用内页面地址')
+      if (!wanted) throw new Error('panel 接受 downloads、history、bookmarks、settings、extensions、notes，或 chengzi://downloads 这类应用内页面地址')
       if (!policy.settings.newTab) throw new Error('当前策略禁止打开新标签')
       select(browser.agentOpenPage(wanted, id), step)
       return { opened: true, page: wanted, title: pageTitles[wanted], address: internalPages[wanted] }

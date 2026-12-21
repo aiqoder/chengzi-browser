@@ -9,7 +9,8 @@ import {
 import { applyEvent, turnPrompt } from '../../../shared/turn'
 import { editMode, MAX_EDIT_REGIONS, type EditRegion, type EditSelection } from '../../../shared/local-edit'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
-import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, mod, model, navigate, notes, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
+import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, mod, model, navigate, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
+import { addNote } from '@/stores/notes'
 import { canSteer, createChatQueue, type Outgoing } from '@/lib/chatQueue'
 import { chats, conversationsReady, defaults, forget, persist, service } from '@/stores/conversations'
 import { IMAGE_TYPES, MAX_IMAGES, imageURL, toAttachment, toThumbnail } from '@/lib/image'
@@ -402,7 +403,7 @@ function clickLink(e: MouseEvent) {
   navigate(link.href, true, false)
 }
 function saveNote(text: string) {
-  notes.value.unshift({ text, time: Date.now() })
+  addNote(text)
   toast('已保存到笔记')
 }
 function stop(turn: Turn) {

@@ -74,8 +74,14 @@ main { display:flex; flex-direction:column; height:100vh }
 .ai-toggle[aria-expanded=true],.ai-toggle:hover { box-shadow:inset 0 0 0 1px var(--focus) }
 .ai-toggle .badge,.ai-panel nav .badge { position:absolute; right:1px; top:1px; width:8px; height:8px; background:var(--danger); border-radius:50%; box-shadow:0 0 0 2px var(--paper) }
 .progress { position:absolute; bottom:-1px; left:0; height:2px; width:36%; background:linear-gradient(90deg,transparent,var(--solid),transparent); animation:load 1.1s linear infinite }
-.finder { background:var(--paper); border-bottom:1px solid var(--line); justify-content:flex-end; padding:4px 14px }
-.finder input { width:230px; padding:6px }
+/* 查找框浮在工具栏右侧：原生网页视图遮不住 CSS，放在工具栏层才能不占页面高度。 */
+.finder { position:absolute; z-index:6; top:8px; right:13px; height:36px; gap:2px; padding:0 4px 0 12px;
+  background:var(--paper); border:1px solid var(--line); border-radius:11px;
+  box-shadow:0 2px 6px #0002,0 12px 32px #0002 }
+.finder>.lucide { width:15px; height:15px; color:var(--muted) }
+.finder input { width:176px; padding:6px 0; font-size:13px }
+.finder small { min-width:34px; text-align:center; white-space:nowrap }
+.finder .ico { width:26px; height:26px; border-radius:50% }
 .workspace { display:flex; flex:1; min-height:0 }
 .side { position:relative; flex:none }
 .handle { position:absolute; top:0; bottom:0; left:0; width:6px; cursor:col-resize; touch-action:none; z-index:3 }

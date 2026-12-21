@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { basicSetup } from 'codemirror'
-import { Compartment, EditorState, type Extension } from '@codemirror/state'
+import { Compartment, EditorState, type Extension, Text } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderExt } from '@codemirror/view'
 import { markdown } from '@codemirror/lang-markdown'
 import { oneDark } from '@codemirror/theme-one-dark'
@@ -15,12 +15,14 @@ const props = defineProps<{
   modelValue: string
   placeholder?: string
   autofocus?: boolean
+  setup?: (doc: Text) => Extension
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   /** ⌘/Ctrl + Enter：外层拿去提交表单 */
   submit: []
+  cursor: [line: number]
 }>()
 
 const theme = useThemeStore()
@@ -60,10 +62,9 @@ function themeExtensions(): Extension[] {
   return theme.isDark ? [oneDark, ecTheme()] : [ecTheme()]
 }
 
-function extensions(): Extension[] {
+function extensions(doc: Text): Extension[] {
   return [
-    basicSetup,
-    markdown(),
+    props.setup?.(doc) ?? [basicSetup, markdown()],
     EditorView.lineWrapping,
     placeholderExt(props.placeholder || ''),
     keymap.of([
@@ -76,6 +77,9 @@ function extensions(): Extension[] {
       }
     ]),
     EditorView.updateListener.of((update) => {
+      if (update.selectionSet || update.docChanged) {
+        emit('cursor', update.state.doc.lineAt(update.state.selection.main.head).number)
+      }
       if (update.docChanged) emit('update:modelValue', update.state.doc.toString())
     }),
     themeSlot.of(themeExtensions())
@@ -84,9 +88,10 @@ function extensions(): Extension[] {
 
 onMounted(() => {
   if (!host.value) return
+  const doc = Text.of(props.modelValue.split(/\r\n?|\n/))
   view = new EditorView({
     parent: host.value,
-    state: EditorState.create({ doc: props.modelValue, extensions: extensions() })
+    state: EditorState.create({ doc, extensions: extensions(doc) })
   })
   if (props.autofocus) void nextTick(() => view?.focus())
 })
@@ -114,7 +119,18 @@ watch(
   }
 )
 
-defineExpose({ focus: () => view?.focus() })
+function jumpToLine(line: number) {
+  if (!view) return
+  const anchor = view.state.doc.line(line).from
+  view.dispatch({ selection: { anchor }, effects: EditorView.scrollIntoView(anchor, { y: 'start', yMargin: 36 }) })
+  view.focus()
+}
+
+defineExpose({
+  focus: () => view?.focus(),
+  cursorLine: () => view?.state.doc.lineAt(view.state.selection.main.head).number,
+  jumpToLine
+})
 </script>
 
 <template>

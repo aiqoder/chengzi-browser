@@ -3,9 +3,10 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
   ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, Plus, Puzzle, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
+  House, LoaderCircle, LockKeyhole, NotebookPen, Plus, Puzzle, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
 import { droppedAddress, isTemporaryPage } from '../../shared/addresses'
+import { internalPage } from '../../shared/browser-extra'
 import { editMode, type EditSelection } from '../../shared/local-edit'
 import type { Shortcut, Site } from '../../shared/types'
 import {
@@ -35,7 +36,7 @@ const address = ref<HTMLInputElement>()
 const url = ref('')
 const editing = ref(false)
 const locationText = computed(() => internalAddress.value || active.value?.url || '')
-const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, settings: Settings }
+const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, notes: NotebookPen, settings: Settings }
 const pinnedExtensions = computed(() => enabledExtensions.value.filter(item => item.pinned && item.action))
 const pinned = computed(() => myBookmarks.value.filter(s => folderOf(s) === barFolder))
 const managementTabs = computed(() => state.value.tabs.filter(tab => tab.page))
@@ -226,12 +227,11 @@ function submit() {
   suggestionIndex.value = -1
   address.value?.blur()
   if (!value) return
-  const page = (Object.keys(internalPages) as (keyof typeof internalPages)[])
-    .find(key => internalPages[key] === value.toLowerCase().replace(/\/$/, ''))
-  if (/^chrome:\/\/extensions\/?$/i.test(value) || page === 'extensions') return manage('extensions')
-  if (page === 'newtab') return active.value?.url || active.value?.page ? void create() : focusAddress()
-  if (page === 'bookmarks' || page === 'history' || page === 'downloads' || page === 'settings') return manage(page)
-  if (page) return manage('settings', page)
+  const normalized = value.toLowerCase().replace(/\/+$/, '')
+  if (normalized === 'chrome://extensions') return manage('extensions')
+  if (normalized === internalPages.newtab) return active.value?.url || active.value?.page ? void create() : focusAddress()
+  const target = internalPage(normalized)
+  if (target) return manage(target.page, target.section)
   navigate(value)
 }
 function pickSuggestion(index: number) {
@@ -395,8 +395,9 @@ onMounted(async () => {
             @blur="editing = false; suggestionsHidden = false; url = locationText">
           <button v-if="active && pageEditMode && !active.error && !active.locked" type="button"
             class="row edit-mode" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker()"
+            :aria-label="picking ? '退出编辑模式' : '编辑模式'"
             :title="picking ? '退出编辑模式 (Esc)' : pageEditMode === 'temporary' ? '让 AI 临时修改页面区块，刷新后恢复' : '选择页面区块，让 AI 修改项目源码'">
-            <SquareDashedMousePointer />{{ picking ? '退出编辑' : '编辑模式' }}
+            <SquareDashedMousePointer />
           </button>
           <TranslationButton v-if="!editing" />
           <button v-if="active?.url && !isTemporaryPage(active.url)" type="button" data-popup="star" class="ico" :class="{ marked: !!marked }"
@@ -440,6 +441,14 @@ onMounted(async () => {
         <i v-if="chatBadge || taskBadge" class="badge" role="status" aria-label="有新结果" />
       </button>
       <button class="ico" title="菜单与设置" data-popup="menu" :aria-expanded="popup === 'menu'" @click="togglePopup('menu')"><EllipsisVertical /></button>
+      <div v-if="finding" class="row finder" role="search">
+        <Search /><input ref="finder" v-model="query" placeholder="在网页中查找" aria-label="在网页中查找"
+          @input="find()" @keydown.enter="find(true, $event.shiftKey)" @keydown.esc="closeFind">
+        <small>{{ matches.index }} / {{ matches.count }}</small>
+        <button class="ico" title="上一个" @click="find(true, true)"><ChevronUp /></button>
+        <button class="ico" title="下一个" @click="find(true)"><ChevronDown /></button>
+        <button class="ico" title="关闭" @click="closeFind"><X /></button>
+      </div>
       <div v-if="active?.loading" class="progress" />
     </nav>
     <nav v-if="showBookmarkBar" class="row bookmark-bar" aria-label="书签栏"
@@ -454,13 +463,6 @@ onMounted(async () => {
       </div>
       <button class="row" @click="manage('bookmarks')"><BookMarked />所有书签</button>
     </nav>
-    <div v-if="finding" class="row finder">
-      <Search /><input ref="finder" v-model="query" placeholder="在网页中查找" @input="find()" @keydown.enter="find(true, $event.shiftKey)" @keydown.esc="closeFind">
-      <small>{{ matches.index }} / {{ matches.count }}</small>
-      <button class="ico" title="上一个" @click="find(true, true)"><ChevronUp /></button>
-      <button class="ico" title="下一个" @click="find(true)"><ChevronDown /></button>
-      <button class="ico" title="关闭" @click="closeFind"><X /></button>
-    </div>
     <div class="workspace">
       <section ref="viewport" class="viewport">
         <LockedTab v-if="active?.locked" :key="active.id" :tab="active" @chat="assistant?.launch()" />
@@ -512,7 +514,7 @@ onMounted(async () => {
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }
-.edit-mode { flex:none; gap:5px; padding:5px 9px; font-size:12px; color:var(--solid); border-radius:14px }
+.edit-mode { flex:none; padding:5px; color:var(--solid); border-radius:50% }
 .edit-mode svg { width:15px; height:15px }
 .edit-mode:hover { background:var(--tint) }
 .edit-mode[aria-pressed=true] { color:var(--ec-on-accent); background:var(--solid) }

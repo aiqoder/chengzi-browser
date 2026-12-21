@@ -6,7 +6,7 @@ import {
   Pin, PinOff, Plus, Puzzle, Search, Settings, Tv, X
 } from 'lucide-vue-next'
 import {
-  act, active, barFolder, bookmarks, dialog, folderOf, folders, justAdded, keys,
+  act, active, barFolder, bookmarks, folderOf, folders, justAdded, keys,
   manage, marked, mod, navigate, popup, toast, type Popup
 } from '@/stores/browser'
 import { enabledExtensions, changeExtension, extensionBusy, runExtension } from '@/stores/extensions'
@@ -126,7 +126,7 @@ onUnmounted(() => clearTimeout(hover))
         <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
         <button class="row option" @click="manage('settings', 'passwords')"><KeyRound />密码管理</button>
-        <button class="row option" @click="dialog = 'notes'"><NotebookPen />阅读笔记</button>
+        <button class="row option" @click="manage('notes')"><NotebookPen />阅读笔记</button>
         <hr>
         <div v-if="!active?.locked" class="row zoom">
           缩放<span class="spacer" />

@@ -10,7 +10,7 @@ export const state = ref<BrowserState>({ tabs: [], groups: [], active: '' })
 export const active = computed(() => state.value.tabs.find(tab => tab.id === state.value.active))
 export const downloads = computed(() => state.value.downloads ?? [])
 export const model = ref<ActiveModel | null>(null)
-export type Dialog = 'notes' | 'links' | ''
+export type Dialog = 'links' | ''
 export const dialog = ref<Dialog>('')
 export type Popup = 'translation' | 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
 export const popup = ref<Popup | ''>('')
@@ -92,8 +92,8 @@ export const engine = saved<keyof typeof engines>('engine', 'Bing')
 export const showBookmarkBar = saved('showBookmarkBar', false)
 export const showHome = saved('showHome', true)
 // 兼容旧版持久记录，不导入临时浏览数据。
-function records<T extends object>(key: string) {
-  const rows = saved<T[]>(key, [])
+export function records<T extends object>(key: string, batchMs = 0) {
+  const rows = saved<T[]>(key, [], batchMs)
   if (!Array.isArray(rows.value)) rows.value = []
   else if (rows.value.some(row => !row || typeof row !== 'object' || 'profile' in row)) {
     rows.value = rows.value.filter(row => row && typeof row === 'object' &&
@@ -105,7 +105,6 @@ function records<T extends object>(key: string) {
 export const history = records<Site>('visits')
 export const bookmarks = records<Site>('bookmarks')
 export const bookmarkFolders = records<{ name: string }>('bookmark-folders')
-export const notes = records<{ text: string; time: number }>('notes')
 export const myBookmarks = bookmarks
 export const myHistory = history
 export const barFolder = '书签栏'
