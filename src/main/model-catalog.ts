@@ -64,22 +64,32 @@ export function lookupModel(id: string, endpoint?: string): CatalogEntry | undef
   return entries.slice().sort((a, b) => rank(a) - rank(b))[0]
 }
 
-/** 连接地址始终取自用户保存的服务，模型能力和档位映射取自 Pi。 */
+function catalogModel(config: ModelConfig) {
+  if (config.provider === 'gateway') {
+    const gatewayModel = getBuiltinModels('vercel-ai-gateway').find(model => model.id === config.model)
+    if (gatewayModel) return gatewayModel
+  }
+  return lookupModel(config.model, config.endpoint)?.model
+}
+
+/** 自定义连接地址取自用户保存的服务，模型能力和档位映射取自 Pi。 */
 export function modelFor(config: ModelConfig, request?: SessionOptions): Model<Api> {
   const { model: id, provider } = config
-  const anthropic = provider === 'anthropic'
+  // Pi 的 Vercel AI Gateway 使用 Anthropic Messages，模型 ID 保留供应商前缀。
+  const gateway = provider === 'gateway'
+  const anthropic = provider === 'anthropic' || gateway
   const api = anthropic ? 'anthropic-messages' as const : 'openai-completions' as const
-  const found = lookupModel(id, config.endpoint)?.model
+  const found = catalogModel(config)
   const endpoint = config.endpoint.replace(/\/+$/, '')
   const custom = !anthropic && URL.parse(endpoint)?.hostname !== 'api.openai.com'
   const window = Math.min(request?.contextWindow ?? found?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     found?.contextWindow ?? Infinity)
   const vision = config.vision ?? found?.input.includes('image') ?? false
   return {
-    id, name: config.name || id, provider: custom ? 'openai-compatible' : provider,
+    id, name: config.name || id, provider: gateway ? 'vercel-ai-gateway' : custom ? 'openai-compatible' : provider,
     api,
     // The Anthropic SDK itself appends /v1/messages.
-    baseUrl: anthropic ? endpoint.replace(/\/v1$/, '') : endpoint,
+    baseUrl: gateway ? 'https://ai-gateway.vercel.sh' : anthropic ? endpoint.replace(/\/v1$/, '') : endpoint,
     input: vision ? ['text', 'image'] : ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: window,
     // 上下文缩小时，输出预算也必须随之收紧。
@@ -98,7 +108,7 @@ export function modelFor(config: ModelConfig, request?: SessionOptions): Model<A
 }
 
 export function modelCapabilities(config: ModelConfig): ModelCapabilities {
-  const found = lookupModel(config.model, config.endpoint)?.model
+  const found = catalogModel(config)
   const model = modelFor(config)
   let levels = getSupportedThinkingLevels(model)
   let thinkingToggle = false
@@ -113,7 +123,7 @@ export function modelCapabilities(config: ModelConfig): ModelCapabilities {
       const enabled = levels.find(level => level !== 'off')
       levels = levels.filter(level => level === 'off' || level === enabled)
     }
-  } else if (config.provider === 'anthropic' && (model.compat as AnthropicMessagesCompat).forceAdaptiveThinking &&
+  } else if (model.api === 'anthropic-messages' && (model.compat as AnthropicMessagesCompat).forceAdaptiveThinking &&
       levels.includes('low') && !model.thinkingLevelMap?.minimal) {
     // Pi 将未单独映射的 minimal 和 low 都发送为 low。
     levels = levels.filter(level => level !== 'minimal')

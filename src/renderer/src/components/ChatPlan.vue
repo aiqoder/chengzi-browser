@@ -54,7 +54,7 @@ const collapsed = ref(true)
   gap: 7px;
   margin-bottom: 10px;
   color: var(--dim);
-  font-size: 11.5px;
+  font-size: 13px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -63,14 +63,7 @@ const collapsed = ref(true)
   overflow: hidden;
   border: 1px solid var(--line-color);
   border-radius: 10px;
-  background: var(--ec-canvas-inset, var(--soft));
-}
-.plan::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: linear-gradient(var(--highlight), color-mix(in srgb, var(--highlight) 25%, transparent));
+  background: var(--chat-input,var(--paper));
 }
 .turn-process .process-head {
   justify-content: flex-start;
@@ -79,16 +72,16 @@ const collapsed = ref(true)
   padding: 0 4px 0 1px;
   border: 0;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 550;
   color: var(--fg);
   outline-offset: -2px;
 }
 .plan .process-head { padding: 8px 10px 8px 11px }
 .process-head:hover:not(:disabled) { background: var(--ec-canvas-inset, var(--hover)); color: var(--fg) }
-.count { font: 9.5px/1.6 var(--mono); color: var(--dim) }
+.count { font: 11px/1.6 var(--mono); color: var(--dim) }
 .plan .count { padding: 0 5px; border-radius: 4px; background: var(--ec-canvas-inset, var(--hover)) }
-.plan-icon { color: var(--highlight) }
+.plan-icon { color: var(--dim) }
 .plan .progress-bar { width: 80px; height: 4px; margin-left: auto; background: var(--line-color) }
 .progress-bar :deep(.fill) { background: var(--ok); transition: width .4s ease }
 .chevron { color: var(--dim); transition: transform .18s }
@@ -121,7 +114,7 @@ const collapsed = ref(true)
 }
 @keyframes rotate-mark { to { transform: rotate(360deg) } }
 .live .todo-text { font-weight: 600; color: var(--fg) }
-.hint { flex: none; font-size: 9.5px; line-height: 17px }
+.hint { flex: none; font-size: 11px; line-height: 17px }
 .todos { max-height: min(28vh, 260px); overflow: auto }
 @media (prefers-reduced-motion: reduce) { .live .mark::after { animation: none } }
 </style>

@@ -10,7 +10,7 @@ export type ManagementPage = keyof typeof pageTitles
 export const internalPages = {
   bookmarks: 'chengzi://bookmarks', history: 'chengzi://history', downloads: 'chengzi://downloads', extensions: 'chengzi://extensions',
   notes: 'chengzi://notes', settings: 'chengzi://settings', appearance: 'chengzi://settings/appearance', search: 'chengzi://settings/search',
-  translation: 'chengzi://settings/translation',
+  privacy: 'chengzi://settings/privacy', translation: 'chengzi://settings/translation',
   passwords: 'chengzi://settings/passwords', tabs: 'chengzi://settings/tabs', model: 'chengzi://settings/model',
   design: 'chengzi://design', about: 'chengzi://about', newtab: 'chengzi://newtab'
 } as const

@@ -623,13 +623,13 @@ export class CdpSession {
       // 所以这里必须限时，超时就退回 Electron 自己的 capturePage
       const shot = await this.send('Page.captureScreenshot', params, 8000)
       const data = typeof shot?.data === 'string' ? shot.data : ''
-      if (data) return Buffer.from(data, 'base64')
+      if (data) return { buffer: Buffer.from(data, 'base64'), format, fullPage: !!options.fullPage }
     } catch (error) {
       if (options.clip) throw error
       // 只有非元素截图才能回退（整页/视口都能用 capturePage 近似）
       const image = await this.wc.capturePage()
       if (image.isEmpty()) throw new Error('截图失败：页面未渲染，请确认标签在前台可见')
-      return image.toPNG()
+      return { buffer: image.toPNG(), format: 'png' as const, fullPage: false }
     }
     throw new Error('截图失败：浏览器未返回图像')
   }

@@ -3,12 +3,12 @@ import { canAssist, droppedAddress } from '../../../shared/addresses'
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, CalendarClock, ChevronDown, Copy, ExternalLink, FileText, FolderOpen, FolderSearch, Globe2, History, ImagePlus, LoaderCircle,
-  ListOrdered, MessageCircle, MessageSquarePlus, MousePointer2, Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText,
+  ListOrdered, MessageCircle, MousePointer2, Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText,
   Pencil, Plus, Trash2, SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent, turnPrompt } from '../../../shared/turn'
 import { editMode, MAX_EDIT_REGIONS, type EditRegion, type EditSelection } from '../../../shared/local-edit'
-import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn } from '../../../shared/types'
+import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn, TurnActivity } from '../../../shared/types'
 import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, mod, model, navigate, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
 import { addNote } from '@/stores/notes'
 import { canSteer, createChatQueue, type Outgoing } from '@/lib/chatQueue'
@@ -22,9 +22,9 @@ import EditorCm from './composer/EditorCm.vue'
 import ModelPicker from './composer/ModelPicker.vue'
 import UiButton from './ui/UiButton.vue'
 import ChatPlan from './ChatPlan.vue'
+import TurnProgress from './TurnProgress.vue'
 import TurnTimeline from './TurnTimeline.vue'
 import AnswerBody from './AnswerBody.vue'
-import orange from '@/assets/orange.svg'
 
 const props = defineProps<{ picking: boolean }>()
 const emit = defineEmits<{ find: [text: string]; addRegion: [selection: EditSelection] }>()
@@ -81,7 +81,7 @@ function deletePair(turn: Turn) {
   persist(owner, true)
 }
 const pending = ref(new Set<string>())
-const progress = ref<Record<string, string>>({})
+const progress = ref<Record<string, TurnActivity>>({})
 const running = computed(() => chat.value?.turns.find(t => pending.value.has(t.id)))
 const queue = createChatQueue()
 const waiting = computed(() => queue.list(current.value))
@@ -133,10 +133,12 @@ const expanded = ref(new Set<string>())
 const unread = ref(false)
 const positions = new Map<string, number>()
 let pinned = true
+const canFold = (text: string) => text.length > 160 || text.split('\n').length > 6
 const time = (stamp: number) => stamp ? new Date(stamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''
 const shorten = (path: string) => recent.value.home && (path === recent.value.home || path.startsWith(recent.value.home + '/') || path.startsWith(recent.value.home + '\\'))
   ? '~' + path.slice(recent.value.home.length) : path
 const usage = computed(() => (chat.value?.turns.at(-1)?.tokens ?? 0) + draft.value.length)
+const usagePercent = computed(() => Math.min(100, Math.round(usage.value / options.value.contextWindow * 100)))
 /** 未显式选目录时的默认工作目录：下载/日期/会话id。新会话还没有 id，先给目录样式。 */
 const defaultWorkspace = computed(() => shorten(`~/.chengzi-browser/downloads/${new Date().toISOString().slice(0, 10)}/${chat.value?.id ?? '<会话id>'}`))
 const names = { open: '打开网址', search: '联网搜索', find: '页内查找' }
@@ -410,6 +412,7 @@ function stop(turn: Turn) {
   const flight = inFlight.get(turn.id)
   if (!flight) return
   flight.pauseQueue = true
+  progress.value[turn.id] = { phase: 'stopping', updated: Date.now() }
   api.stop(turn.id)
 }
 function finish(turn: Turn, owner: Chat) {
@@ -429,9 +432,17 @@ const unsubscribe = api.onChat(event => {
   const flight = inFlight.get(event.id)
   if (!flight) return
   const { turn, owner } = flight
+  const live = progress.value[event.id]
+  if (event.type === 'status') {
+    // 活动信号只更新当前请求，不写会话、不触发滚动或未读提醒。
+    if (live?.phase !== 'stopping') {
+      progress.value[event.id] = { phase: event.value, updated: Date.now(), thinkingChars: event.thinkingChars }
+    }
+    return
+  }
+  if (live && (event.type === 'text' || event.type === 'timeline' || event.type === 'plan')) live.updated = Date.now()
   applyEvent(turn, event)
   if (event.type === 'steering') queue.remove(owner.id, event.messageId)
-  if (event.type === 'status') progress.value[event.id] = event.value
   owner.updated = Date.now()
   persist(owner, event.type === 'end')
   if (event.type === 'end') finish(turn, owner)
@@ -588,34 +599,34 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 </script>
 
 <template>
-  <aside ref="root" class="ai-panel" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
+  <aside ref="root" class="ai-panel" :class="{ chatting }" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
     <header class="row">
-      <img :src="orange" width="25" alt="">
-      <nav class="row" aria-label="助手视图">
-        <button class="row" :aria-pressed="chatting" @click="launch()">
-          <MessageCircle />聊天<i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
-        </button>
-        <button class="row" :aria-pressed="panel === 'tasks'" @click="panel = 'tasks'">
-          <CalendarClock />定时任务<i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
-        </button>
-      </nav>
+      <button v-if="chatting" class="row title" :aria-expanded="menu === 'history'" @click="toggleHistory"
+        :title="chat?.turns[0]?.prompt || '历史对话'">
+        <span class="clip">{{ chat?.schedule?.title || chat?.turns[0]?.prompt || '新对话' }}</span><ChevronDown />
+      </button>
+      <strong v-else class="title">定时任务</strong>
       <span class="spacer" />
-      <template v-if="chatting">
-        <button class="ico" title="新对话" @click="newChat"><MessageSquarePlus /></button>
-        <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
-      </template>
-      <button class="ico" title="收起助手" @click="panel = ''"><PanelRightClose /></button>
+      <nav class="row" aria-label="助手视图">
+        <template v-if="chatting">
+          <button class="ico" title="新对话" @click="newChat"><Plus /></button>
+          <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
+          <button class="ico" title="定时任务" @click="panel = 'tasks'">
+            <CalendarClock /><i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
+          </button>
+        </template>
+        <button v-else class="ico" title="返回聊天" @click="launch()">
+          <MessageCircle /><i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
+        </button>
+        <button class="ico" title="收起助手" @click="panel = ''"><PanelRightClose /></button>
+      </nav>
     </header>
     <ChatHistory v-if="menu === 'history'" class="history-list" :list="list" :current="current" :pending="pending"
       @select="openChat" @close="toggleHistory" @remove="remove" />
     <div v-show="chatting" class="chat-view" :inert="menu === 'history'">
-    <UiButton v-if="chat" class="title" quaternary size="small" @click="toggleHistory">
-      <strong class="clip">{{ chat.turns[0]?.prompt }}</strong><ChevronDown />
-    </UiButton>
     <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
       <div v-if="!chat" class="intro">
-        <img :src="orange" width="48" alt="">
-        <h2>你好，我是橙子</h2>
+        <h2>{{ !model ? '模型设置' : block ? '编辑选区' : page?.url ? '当前网页' : '开始新对话' }}</h2>
         <template v-if="!model">
           <p>请先在下方选择模型，或在设置中添加模型服务。</p>
           <button class="suggest" @click="manage('settings', 'model')"><Settings2 />配置模型服务</button>
@@ -641,56 +652,57 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         </template>
       </div>
       <article v-for="turn in chat?.turns" :key="turn.id">
-        <div v-if="turn.editLabel" class="meta clip">编辑区块 · {{ turn.editLabel }}</div>
-        <div v-if="turn.images?.length" class="asked-shots">
-          <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
-        </div>
-        <div v-if="editing === turn" class="revision">
-          <textarea v-model="revision" class="field" rows="4" maxlength="12000" aria-label="编辑提问" @keydown.esc="editing = undefined" />
-          <div class="row">
-            <span class="spacer" />
-            <UiButton size="small" @click="editing = undefined">取消</UiButton>
-            <UiButton type="primary" size="small" :disabled="!revision.trim() || !!running" @click="send(revision, 'revise', turn)">重新发送</UiButton>
+        <div class="prompt-group">
+          <div v-if="turn.editLabel" class="meta clip">编辑区块 · {{ turn.editLabel }}</div>
+          <div v-if="turn.images?.length" class="asked-shots">
+            <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
+          </div>
+          <div v-if="editing === turn" class="revision">
+            <textarea v-model="revision" class="field" rows="4" maxlength="12000" aria-label="编辑提问" @keydown.esc="editing = undefined" />
+            <div class="row">
+              <span class="spacer" />
+              <UiButton size="small" @click="editing = undefined">取消</UiButton>
+              <UiButton type="primary" size="small" :disabled="!revision.trim() || !!running" @click="send(revision, 'revise', turn)">重新发送</UiButton>
+            </div>
+          </div>
+          <div v-else class="question" :class="{ folded: canFold(turn.prompt) && !expanded.has(turn.id) }">{{ turn.prompt }}</div>
+          <div class="row meta" :class="{ expandable: canFold(turn.prompt) }">
+            <button class="ico" title="复制提问" @click="copy(turnPrompt(turn))"><Copy /></button>
+            <button v-if="!running && editing !== turn" class="ico" title="编辑并重新发送" @click="editTurn(turn)"><Pencil /></button>
+            <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
+            <UiButton v-if="canFold(turn.prompt)" size="tiny" quaternary
+              @click="expanded.has(turn.id) ? expanded.delete(turn.id) : expanded.add(turn.id)">{{ expanded.has(turn.id) ? '收起' : '展开' }}</UiButton>
+            <time>{{ time(turn.started) }}</time>
           </div>
         </div>
-        <div v-else class="question" :class="{ folded: !expanded.has(turn.id) }">{{ turn.prompt }}</div>
-        <div class="row meta">
-          <button class="ico" title="复制提问" @click="copy(turnPrompt(turn))"><Copy /></button>
-          <button v-if="!running && editing !== turn" class="ico" title="编辑并重新发送" @click="editTurn(turn)"><Pencil /></button>
-          <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
-          <UiButton v-if="turn.prompt.length > 160 || turn.prompt.split('\n').length > 6" size="tiny" quaternary
-            @click="expanded.has(turn.id) ? expanded.delete(turn.id) : expanded.add(turn.id)">{{ expanded.has(turn.id) ? '收起' : '展开' }}</UiButton>
-          {{ time(turn.started) }}
-        </div>
-        <div class="row by"><img :src="orange" width="20" alt="">橙子 <span class="muted clip">{{ chat?.name }}</span>
-          <span v-if="turn.tokenRate" class="rate" :title="turn.estimatedRate ? '按流式文本估算' : '最近一次模型调用每秒输出的 token 数，含首字等待'">{{ turn.estimatedRate ? '≈' : '' }}{{ turn.tokenRate.toFixed(1) }} token/s</span>
-        </div>
         <div class="answer">
-        <TurnTimeline :workspace="turn.workspace" :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
-          :collapsed="turn.collapsed"
-          @update:collapsed="collapse(turn, $event)"
-          @toggle="toggleStep(turn, $event)" @retry="send(turnPrompt(turn), 'retry', turn)" />
-        <ChatPlan v-if="turn !== latest && turn.plan?.length && turn.collapsed === false" :turn="turn" :running="false" />
-        <template v-for="(part, index) in answerParts(turn)" :key="index">
-          <AnswerBody v-if="part.text" :workspace="turn.workspace" :text="part.text" :running="!part.prompt && pending.has(turn.id)" @click="clickLink" />
-          <div v-if="part.prompt" class="question interjection"><small>插话</small>{{ part.prompt }}</div>
-        </template>
-        <div v-if="turn.error" class="failure">{{ turn.error }}</div>
-        <div v-if="turn.action" class="action">
-          <b>{{ names[turn.action.type] }}</b><p dir="ltr">{{ turn.action.value }}</p>
-          <button class="primary" @click="execute(turn)">确认执行</button>
-          <button class="plain" @click="turn.action = undefined; chat && persist(chat, true)">取消</button>
-        </div>
-        <div v-if="pending.has(turn.id) && !turn.steps.length && !turn.plan?.length" class="row muted"><LoaderCircle class="spin" />{{ progress[turn.id] || '处理中…' }}</div>
-        <div v-else-if="!pending.has(turn.id)" class="row tools">
-          <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
-          <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
-          <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
-          <button v-if="!running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turnPrompt(turn), 'retry', turn)"><RefreshCw /></button>
-          <span v-if="turn.outputLimit" class="rate" title="最后一次模型调用的输出用量与实际请求上限，可能包含思考。上下文不足时上限会降低">
-            {{ turn.outputTokens == null ? '上限' : turn.outputTokens + ' /' }} {{ turn.outputLimit }} token
-          </span>
-        </div>
+          <TurnTimeline :duration="turn.duration" :workspace="turn.workspace" :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
+            :collapsed="turn.collapsed"
+            @update:collapsed="collapse(turn, $event)"
+            @toggle="toggleStep(turn, $event)" @retry="send(turnPrompt(turn), 'retry', turn)" />
+          <ChatPlan v-if="turn !== latest && turn.plan?.length && turn.collapsed === false" :turn="turn" :running="false" />
+          <template v-for="(part, index) in answerParts(turn)" :key="index">
+            <AnswerBody v-if="part.text" :workspace="turn.workspace" :text="part.text" :running="!part.prompt && pending.has(turn.id)" @click="clickLink" />
+            <div v-if="part.prompt" class="question interjection"><small>插话</small>{{ part.prompt }}</div>
+          </template>
+          <div v-if="turn.error" class="failure">{{ turn.error }}</div>
+          <div v-if="turn.action" class="action">
+            <b>{{ names[turn.action.type] }}</b><p dir="ltr">{{ turn.action.value }}</p>
+            <button class="primary" @click="execute(turn)">确认执行</button>
+            <button class="plain" @click="turn.action = undefined; chat && persist(chat, true)">取消</button>
+          </div>
+          <TurnProgress v-if="pending.has(turn.id) && !turn.error" :turn="turn" :activity="progress[turn.id]" />
+          <div v-else-if="!pending.has(turn.id)" class="row tools">
+            <button v-if="turn.text" class="ico" title="复制回答" @click="copy(turn.text)"><Copy /></button>
+            <button v-if="!running" class="ico" title="删除这轮问答" @click="deletePair(turn)"><Trash2 /></button>
+            <button v-if="turn.text" class="ico" title="保存笔记" @click="saveNote(turn.text)"><NotebookPen /></button>
+            <button v-if="!running" class="ico" title="重新提问（按需读取当前网页）" @click="send(turnPrompt(turn), 'retry', turn)"><RefreshCw /></button>
+            <span class="spacer" />
+            <span v-if="turn.tokenRate" class="rate" :title="turn.estimatedRate ? '按流式文本估算' : '最近一次模型调用每秒输出的 token 数，含首字等待'">{{ turn.estimatedRate ? '≈' : '' }}{{ turn.tokenRate.toFixed(1) }} token/s</span>
+            <span v-if="turn.outputLimit" class="rate" title="最后一次模型调用的输出用量与实际请求上限，可能包含思考。上下文不足时上限会降低">
+              {{ turn.outputTokens == null ? '上限' : turn.outputTokens + ' /' }} {{ turn.outputLimit }} token
+            </span>
+          </div>
         </div>
       </article>
     </div>
@@ -743,7 +755,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         <Globe2 /><span class="clip muted">{{ handoff.title }}</span>
         <span class="row watch-link">接手页面<MousePointer2 /></span>
       </button>
-      <div class="composer" @paste.capture="paste">
+      <div class="composer" @paste.capture="paste" @click.self="focus">
         <template v-if="block">
           <div class="row region-actions">
             <SquareDashedMousePointer />
@@ -782,28 +794,33 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             <button type="button" class="rm" title="移除图片" @click="shots.splice(index, 1)"><X /></button>
           </figure>
         </div>
-        <div class="row attachments">
-          <UiButton v-if="tools && !block" size="tiny" class="folder" quaternary :disabled="!!running"
-            :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
-            <FolderOpen /><span class="clip">{{ options.workspace ? shorten(options.workspace) : '默认目录' }}</span>
-          </UiButton>
-          <UiButton size="tiny" quaternary class="vision" :loading="uploading"
-            :disabled="!vision || shots.length >= MAX_IMAGES"
-            :title="vision ? '添加图片（也可粘贴或拖入）' : '当前模型不支持图片输入'"
-            @click="pickFiles">
-            <ImagePlus /><span v-if="shots.length" class="clip">{{ shots.length }}/{{ MAX_IMAGES }}</span>
-          </UiButton>
-          <input ref="fileInput" type="file" :accept="IMAGE_TYPES.join(',')" multiple hidden @change="pickedFiles" />
-        </div>
+        <button v-if="tools && !block && options.workspace" class="row target" :title="options.workspace" :disabled="!!running"
+          @click="menu = menu === 'workspace' ? '' : 'workspace'">
+          <FolderOpen /><span class="clip">{{ shorten(options.workspace) }}</span><ChevronDown />
+        </button>
         <EditorCm :key="current + service" ref="input" v-model="draft" :skills="model ? skills : []"
           @focus="menu = ''" @selected="selectedSkills = $event" @submit="send(draft, $event ? 'steer' : 'send')" />
-        <div class="row controls">
+        <div class="row controls" :class="{ queuing }">
           <ModelPicker :open="menu === 'model'" :disabled="!!running"
             v-model:thinking="options.thinking" v-model:context-window="options.contextWindow"
             v-model:max-output="options.maxOutput"
             @update:open="menu = $event ? 'model' : ''" />
           <span class="spacer" />
-          <small v-if="usage > options.contextWindow * .8" class="high" title="上一轮 token 用量与输入估算 / 上下文窗口">≈{{ (usage/1000).toFixed(1) }}/{{ options.contextWindow/1000 }}K</small>
+          <span v-if="model" class="context-meter" role="meter" aria-label="上下文占用估算"
+            :aria-valuenow="usagePercent" :class="{ high: usagePercent >= 80 }"
+            :style="{ '--used': usagePercent + '%' }"
+            :title="`上下文占用约 ${usagePercent}% · ${usage.toLocaleString()} / ${options.contextWindow.toLocaleString()} token`" />
+          <UiButton v-if="tools && !block" size="tiny" class="folder" aria-label="工作目录" quaternary :disabled="!!running"
+            :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+            <FolderOpen />
+          </UiButton>
+          <UiButton size="tiny" quaternary class="vision" aria-label="添加图片" :loading="uploading"
+            :disabled="!vision || shots.length >= MAX_IMAGES"
+            :title="vision ? '添加图片（也可粘贴或拖入）' : '当前模型不支持图片输入'"
+            @click="pickFiles">
+            <ImagePlus />
+          </UiButton>
+          <input ref="fileInput" type="file" :accept="IMAGE_TYPES.join(',')" multiple hidden @change="pickedFiles" />
           <template v-if="queuing">
             <UiButton v-if="running" size="small" class="queue-action" :disabled="disabled || !textOnly"
               :title="textOnly ? `在下一步补充当前任务（${mod}Enter）` : '插话仅支持纯文字，图片或技能请用排队发送'"
@@ -823,51 +840,72 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 </template>
 
 <style scoped>
-.ai-panel { height:100%; display:grid; grid-template: auto minmax(0,1fr) / minmax(0,1fr); min-width:0; outline:none; overflow:hidden;
+.ai-panel { --gutter:14px; --measure:840px; height:100%; display:grid; grid-template: auto minmax(0,1fr) / minmax(0,1fr); min-width:0; outline:none; overflow:hidden;
   background:var(--paper); border-left:1px solid var(--line); container-type:inline-size }
-header { flex:none; padding:9px 12px 9px 16px; border-bottom:1px solid var(--line); gap:3px }
-nav { margin-left:6px; gap:2px }
-nav button { position:relative; padding:7px 10px; gap:5px; font-size:13px; color:var(--secondary); border-radius:9px; white-space:nowrap }
-nav button:hover { background:var(--hover) }
-nav button[aria-pressed=true] { background:var(--tint); color:var(--accent); font-weight:600 }
-nav svg { width:15px; height:15px }
-@container (width < 370px) { nav button { padding:7px } header { padding-inline:9px } }
+.ai-panel.chatting {
+  --paper:#141414; --chat-input:#191919; --ink:#f5f5f5; --chat-link:#8fbfff;
+  --secondary:color-mix(in srgb,var(--ink) 76%,transparent);
+  --muted:color-mix(in srgb,var(--ink) 60%,transparent);
+  --line:color-mix(in srgb,var(--ink) 12%,transparent);
+  --edge:color-mix(in srgb,var(--ink) 20%,transparent);
+  --soft:color-mix(in srgb,var(--ink) 5%,transparent);
+  --hover:color-mix(in srgb,var(--ink) 8%,transparent);
+  --ec-canvas:var(--chat-input); --ec-canvas-subtle:var(--paper); --ec-canvas-inset:var(--soft);
+  --ec-fg:var(--ink); --ec-fg-muted:var(--muted); --ec-border:var(--line);
+  color:var(--ink); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;
+}
+:global(html[data-theme="github-light"] .ai-panel.chatting) {
+  --paper:#fcfcfc; --chat-input:white; --ink:#1c1c1c; --chat-link:#085ab2;
+}
+header { height:42px; padding:0 10px 0 14px; gap:4px }
+.title { font-size:16px; font-weight:590; line-height:24px; letter-spacing:-.32px; gap:5px; text-align:left }
+.title svg { width:13px; color:var(--muted) }
+.title:hover svg { color:var(--ink) }
+nav { flex:none; gap:2px }
+nav .ico { position:relative; width:26px; height:26px; border-radius:5px }
+nav button[aria-expanded=true] { background:var(--hover); color:var(--ink) }
+nav svg { width:16px; height:16px; stroke-width:1.65 }
 .history-list { grid-area:2/1; z-index:2; background:var(--paper) }
 .chat-view { grid-area:2/1; display:flex; flex-direction:column; min-width:0; min-height:0 }
-.title { align-self:flex-start; max-width:calc(100% - 24px); margin:8px 12px 0; font-size:13px }
-.title svg { width:13px }
-.flow { flex:1; padding:22px clamp(16px,4cqw,36px); overflow:auto; user-select:text; overflow-wrap:anywhere }
-.intro { max-width:400px; margin:clamp(0px,calc(24vh - 145px),92px) auto 0; text-align:center }
-.suggest:hover { background:var(--soft) }
-.intro h2 { font-size:22px; margin:13px 0 9px }
-.intro p,.action p { color:var(--muted); line-height:1.8; margin:6px 0 20px }
-.page-context { justify-content:center; font-size:12px; color:var(--secondary); margin:0 2px 12px }
-.page-context::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--accent); flex:none }
-.suggest { display:flex; align-items:center; width:100%; padding:13px; gap:10px; font-size:13px; border:1px solid var(--line); margin-top:9px; border-radius:12px }
-.suggest svg { color:var(--accent) }
-article { max-width:800px; margin:0 auto 26px }
-.question { white-space:pre-wrap; width:fit-content; max-width:88%; margin-left:auto; padding:9px 13px; background:var(--tint); border-radius:12px 12px 4px; line-height:1.65 }
+.flow { flex:1; min-height:0; padding:8px var(--gutter) 0; overflow:auto; user-select:text; overflow-wrap:anywhere }
+.flow:has(.intro) { display:flex; flex-direction:column }
+.intro { width:100%; max-width:var(--measure); margin:auto auto 10px; font-size:13px }
+.intro h2 { margin:0 6px 6px; font-size:12px; font-weight:500; color:var(--muted) }
+.intro p,.action p { color:var(--secondary); line-height:1.6; margin:6px 6px 10px }
+.page-context { font-size:13px; color:var(--secondary); margin:0 6px 6px }
+.suggest { display:flex; align-items:center; text-align:left; width:100%; padding:7px 6px; gap:8px; color:var(--secondary); border-radius:6px }
+.suggest:hover { background:var(--hover); color:var(--ink) }
+.suggest svg { color:var(--muted); width:15px; height:15px }
+article { max-width:var(--measure); margin:0 auto 20px }
+.question { white-space:pre-wrap; padding:8px 12px; background:var(--chat-input); border:1px solid var(--line);
+  border-radius:10px; font-size:15px; line-height:24px; transition:border-color .15s }
+.prompt-group:hover .question { border-color:var(--edge) }
 .interjection { margin-block:14px }
 .interjection small { color:var(--accent); margin-right:8px; font-weight:600 }
 .folded { display:-webkit-box; -webkit-line-clamp:6; -webkit-box-orient:vertical; overflow:hidden }
-.asked-shots { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-end; max-width:88%; margin-left:auto; margin-bottom:6px }
+.asked-shots { display:flex; flex-wrap:wrap; gap:6px; justify-content:flex-start; margin-bottom:6px }
 .asked-shots img { width:96px; height:96px; object-fit:cover; border-radius:10px; border:1px solid var(--ec-border) }
 .revision textarea { resize:vertical; width:100%; max-height:40vh; padding:10px; line-height:1.6; margin-bottom:6px }
-.rate { margin-left:auto; white-space:nowrap; font-variant-numeric:tabular-nums }
-.meta .ico { width:24px; height:24px }
-.meta svg { width:14px; height:14px }
-.meta { justify-content:flex-end; gap:3px; text-align:right; margin-top:4px; color:var(--muted); font-size:10px }
-.by { margin:16px 0 8px; font-weight:600; font-size:13px }
-.by span,.tools,.tip { font-size:11px; color:var(--muted); font-weight:400 }
-.answer :deep(.answer-body) { font-size:14px; line-height:1.8; color:var(--secondary) }
-.tools { gap:2px; margin-top:10px; border-top:1px dashed var(--line); padding-top:3px }
-.tools svg { width:15px }
+.rate { margin-left:6px; white-space:nowrap; font-variant-numeric:tabular-nums }
+.meta,.tools { color:var(--muted); font-size:11px; gap:2px; min-height:24px }
+.meta { justify-content:flex-end; text-align:right; margin:1px 0 3px }
+.meta time { padding:0 2px 0 6px }
+.meta .ico,.tools .ico { width:24px; height:24px; border-radius:5px; color:inherit }
+.meta svg,.tools svg { width:14px; height:14px }
+.tools { margin:6px 0 0 -4px }
+@media (hover:hover) {
+  .prompt-group:not(:hover,:focus-within) .row.meta:not(.expandable),
+  .prompt-group:not(:hover,:focus-within) .meta.expandable :is(.ico,time),
+  article:not(:last-child,:hover,:focus-within) .tools { opacity:0 }
+  .meta,.tools { transition:opacity .12s }
+}
+@container (width < 370px) { .tools .rate + .rate { display:none } }
 .action { background:var(--soft); padding:14px; margin:12px 0; border-radius:13px }
 .action pre { max-height:220px; overflow:auto; white-space:pre-wrap; font-size:12px }
 .action .ui-btn + .ui-btn { margin-left:8px }
-footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,36px) 18px; position:relative }
-.floating-plan { flex:none; margin:0 min(4cqw,36px); box-shadow:var(--shadow); border-radius:10px }
-.queue { flex:none; margin:6px min(4cqw,36px) 0; padding:5px 9px; font-size:12px; border-radius:12px; background:var(--soft) }
+footer { width:100%; max-width:calc(var(--measure) + 2 * var(--gutter)); margin-inline:auto; padding:6px var(--gutter) 12px; position:relative }
+.floating-plan,.queue { flex:none; width:min(calc(100% - 2 * var(--gutter)),var(--measure)); margin-inline:auto }
+.queue { margin-top:6px; padding:5px 9px; font-size:12px; border-radius:8px; background:var(--soft) }
 .queue-head,.queue .number,.queue .count { color:var(--muted); font-variant-numeric:tabular-nums }
 .queue-head { min-height:24px; font-weight:550 }
 .queue svg { width:14px; height:14px }
@@ -878,18 +916,20 @@ footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,3
 .queue .ico { width:22px; height:22px }
 .queue button:not(.ico),.queue .steering { color:var(--accent); display:flex; align-items:center; gap:5px; font-size:12px }
 .queue button:not(.ico):hover { text-decoration:underline }
-.queue-action.ui-btn { flex:none; padding-inline:9px; font-size:12px; border-radius:9px }
+.controls .queue-action.ui-btn { flex:none; min-height:24px; padding:0 6px; font-size:12px; border-radius:5px; color:var(--secondary); border-color:var(--line); background:var(--soft) }
+.controls .queue-action.ui-btn:hover:not(:disabled) { background:var(--hover) }
 .unread.ui-btn { position:absolute; right:16px; bottom:100%; box-shadow:var(--shadow); background:var(--paper) }
-.watch-task { background:linear-gradient(110deg,var(--tint),var(--soft)); padding:11px 14px; border-radius:12px;
+.watch-task { background:var(--soft); padding:6px 10px; border-radius:8px;
   width:100%; margin-bottom:8px; gap:12px; font-size:12px; text-align:left }
 .watch-task:hover { box-shadow:inset 0 0 0 1px var(--accent) }
 .watch-task .agent-status { flex:none; max-width:65% }
 .watch-link { flex:none; margin-left:auto; color:var(--accent); font-weight:550; gap:4px }
 .watch-link svg { width:14px; height:14px }
 @container (width < 450px) { .watch-task .muted { display:none } }
-.composer { background:var(--paper); border:1px solid var(--edge); padding:8px; border-radius:15px; font-size:12px }
-.target { width:fit-content; max-width:100%; margin-bottom:6px; padding:3px 5px 3px 9px; border-radius:8px;
-  background:var(--tint); color:var(--accent); min-height:28px }
+.composer { background:var(--chat-input); border:1px solid var(--edge); padding:8px 10px 6px; border-radius:10px;
+  font-size:12px; box-shadow:0 1px 3px #00000008; transition:border-color .15s }
+.target { width:fit-content; max-width:100%; margin-bottom:6px; padding:3px 5px 3px 9px; border-radius:5px;
+  background:var(--soft); color:var(--secondary); min-height:22px }
 .region-actions { margin:0 3px 5px; color:var(--secondary); min-height:24px }
 .region-actions button { font-size:12px; flex:none }
 .region-actions svg { width:14px; height:14px }
@@ -905,25 +945,31 @@ footer { width:100%; max-width:872px; margin-inline:auto; padding:8px min(4cqw,3
 .edit-hint button:hover { text-decoration:underline }
 .target svg { width:14px; height:14px }
 .target .ico { width:22px; height:22px; color:inherit }
-.composer:focus-within,.composer:has([aria-expanded=true]) { border-color:var(--focus); box-shadow:0 0 0 3px var(--tint) }
-.composer-menu { position:absolute; bottom:calc(100% - 3px); left:12px; right:12px; max-height:245px; overflow:auto; background:var(--paper); border:1px solid var(--line); box-shadow:var(--shadow); padding:12px; border-radius:14px; font-size:13px; z-index:1; display:flex; flex-direction:column; gap:2px }
+.composer:focus-within,.composer:has([aria-expanded=true]) { border-color:color-mix(in srgb,var(--ink) 38%,transparent) }
+.composer-menu { position:absolute; bottom:calc(100% - 3px); left:12px; right:12px; max-height:245px; overflow:auto; background:var(--paper); border:1px solid var(--line); box-shadow:var(--shadow); padding:5px; border-radius:8px; font-size:13px; z-index:1; display:flex; flex-direction:column; gap:2px }
 .composer-menu .ui-btn.active { color:var(--accent); background:var(--tint) }
 .composer-menu svg { width:14px; height:14px; flex:none }
-.folder.ui-btn { min-width:0; padding:3px; max-width:38%; color:var(--ec-success) }
-.folder svg { width:14px; height:14px }
-.vision.ui-btn { min-width:0; padding:3px; color:var(--ec-fg-muted); gap:4px; font-size:11px }
-.vision svg { width:14px; height:14px }
+.controls :is(.folder,.vision).ui-btn { flex:none; width:24px; height:24px; padding:0; color:var(--muted); border-radius:5px }
+.controls :is(.folder,.vision) svg { width:15px; height:15px }
 .shots { flex-wrap:wrap; gap:6px; padding:2px 2px 6px }
 .shots figure { position:relative; margin:0; width:56px; height:56px; border-radius:9px; overflow:hidden; border:1px solid var(--ec-border) }
 .shots img { width:100%; height:100%; object-fit:cover; display:block }
 .shots .rm { position:absolute; top:1px; right:1px; width:16px; height:16px; border-radius:50%; display:grid; place-items:center; background:var(--ec-overlay); color:#fff }
 .shots .rm svg { width:10px; height:10px; stroke-width:2.6 }
-.controls,.attachments { gap:4px }
-.controls small { font:10px ui-monospace,monospace; white-space:nowrap }
+.controls { gap:3px; min-height:26px; margin-inline:-3px }
+.context-meter { width:14px; height:14px; margin:0 5px; flex:none; color:var(--muted);
+  background:conic-gradient(currentColor var(--used),var(--edge) 0); border-radius:50%;
+  mask:radial-gradient(circle closest-side,transparent 68%,black 75%) }
 .high { color:var(--ec-attention) }
-.submit.ui-btn { border-radius:50%; width:28px; height:28px; min-height:0; padding:0; flex:none }
-.stop.ui-btn { color:var(--ec-danger); border-color:currentColor }
-.stop svg { width:12px; height:12px }
-.tip { text-align:center; margin-top:7px; font-size:10px }
-@container (width < 380px) { .controls small { display:none } .attachments { gap:2px } }
+.controls .submit.ui-btn { border-radius:50%; width:24px; height:24px; min-height:0; padding:0; flex:none;
+  border:none; background:var(--ink); color:var(--chat-input); margin-left:3px }
+.controls .submit.ui-btn:not(:disabled):hover { background:color-mix(in srgb,var(--ink) 85%,var(--paper)) }
+.controls .submit:disabled { opacity:.26 }
+.submit svg { width:16px; height:16px; stroke-width:2.25 }
+.stop svg { width:10px; height:10px }
+@container (width < 390px) {
+  .controls.queuing { gap:1px }
+  .queuing .context-meter:not(.high) { display:none }
+  .controls .queue-action.ui-btn { padding-inline:4px }
+}
 </style>

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
   ArrowLeft, ArrowRight, BookMarked, ChevronDown, ChevronUp, Code, Download, EllipsisVertical, Globe2, History,
-  House, LoaderCircle, LockKeyhole, NotebookPen, Plus, Puzzle, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
+  House, LoaderCircle, LockKeyhole, SlidersHorizontal, NotebookPen, Plus, Puzzle, RotateCw, SquareDashedMousePointer, Search, Settings, Star, TriangleAlert, VolumeX, X
 } from 'lucide-vue-next'
 import { droppedAddress, isTemporaryPage } from '../../shared/addresses'
 import { internalPage } from '../../shared/browser-extra'
@@ -390,6 +390,11 @@ onMounted(async () => {
           <small v-if="internalAddress && !editing" class="internal">应用内页面</small>
           <Search v-else-if="!active?.url || editing" />
           <Code v-else-if="active.url.startsWith('view-source:')" />
+          <button v-else-if="state.siteOrigin" type="button" class="ico site-controls" data-popup="site"
+            :class="{ insecure: state.siteOrigin.startsWith('http:') }" :aria-expanded="popup === 'site'"
+            title="查看网站信息和权限" aria-label="网站信息和权限" @click="togglePopup('site')">
+            <TriangleAlert v-if="state.siteOrigin.startsWith('http:')" /><SlidersHorizontal v-else />
+          </button>
           <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
           <TriangleAlert v-else />
           <input ref="address" :readonly="active?.locked" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
@@ -520,6 +525,9 @@ onMounted(async () => {
 .internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }
+.omnibox .site-controls { width:26px; height:26px; margin-left:-9px; margin-right:-3px; background:var(--paper); color:var(--ink) }
+.site-controls svg { width:15px; height:15px }
+.omnibox .site-controls.insecure { color:var(--danger) }
 .edit-mode { flex:none; padding:5px; color:var(--solid); border-radius:50% }
 .edit-mode svg { width:15px; height:15px }
 .edit-mode:hover { background:var(--tint) }

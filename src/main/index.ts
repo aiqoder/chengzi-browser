@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, type WebContents } from 'electron'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -197,7 +197,7 @@ async function start() {
         if (/^login-accounts-p_[a-z0-9_]{1,64}\.json(?:\.tmp)?$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }
-        if (/^(?:tabs|profiles|schedules|providers|translation|model|permissions|workspace-recent|deletion)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
+        if (/^(?:tabs|profiles|schedules|providers|translation|model|permissions|privacy|workspace-recent|deletion)\.json(?:\.[\da-f-]+)?(?:\.tmp)?$|^workspace-audit-\d{4}-\d\d-\d\d\.jsonl$/.test(file.name)) {
           rmSync(join(directory, file.name))
         }
       }
@@ -242,6 +242,11 @@ async function start() {
   handle('steer', (id, messageId, prompt) => assistant.steer(id, messageId, prompt))
   ipcMain.on('stop', (event, id) => { if (trusted(event)) assistant.stop(id) })
   ipcMain.on('bounds', (event, rect) => { if (trusted(event)) browser.bounds(rect) })
+  ipcMain.on('themeSource', (event, source: unknown) => {
+    if (trusted(event) && (source === 'system' || source === 'dark' || source === 'light')) {
+      nativeTheme.themeSource = source
+    }
+  })
   shell.on('did-start-navigation', event => {
     if (event.isMainFrame) {
       assistant.stop()

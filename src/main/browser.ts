@@ -14,6 +14,7 @@ import { Downloads } from './browser-downloads'
 import type { Providers } from './providers'
 import { Translations } from './translation'
 import { PageTranslator } from './page-translation'
+import { SitePrivacy } from './site-privacy'
 import { LoginAccounts } from './login-accounts'
 import { bindHttpAuth } from './http-auth'
 import { readPage } from './browser-page'
@@ -88,6 +89,7 @@ export class Browser {
   private cleaning?: Promise<void>
   private readonly muted = new Set<string>()
   private readonly downloads: Downloads
+  private readonly privacy: SitePrivacy
   private readonly accounts: LoginAccounts
   private readonly translations: Translations
   private readonly limit: number
@@ -110,6 +112,7 @@ export class Browser {
   ) {
     this.file = join(directory, 'tabs.json')
     this.translations = new Translations(directory, providers)
+    this.privacy = new SitePrivacy(directory)
     this.accounts = new LoginAccounts(win, directory)
     this.downloads = new Downloads(join(directory, 'downloads'), () => {
       for (const id of this.deferredClose) {
@@ -205,8 +208,18 @@ export class Browser {
     }, cleanShutdown)
   }
 
+  private siteOrigin() {
+    const { tab, partition, lockedBy, agent, pending, view } = this.active
+    if (partition !== webPartition || lockedBy || agent || pending || tab.error || !view ||
+      view.webContents.isDestroyed() || !httpUrl(tab.url) || view.webContents.getURL() !== tab.url) return
+    const origin = new URL(tab.url).origin
+    return view.webContents.mainFrame.origin === origin ? origin : undefined
+  }
+
   state(): BrowserState {
     return {
+      privacy: this.privacy.settings,
+      siteOrigin: this.siteOrigin(),
       httpAuth: this.active.httpAuth?.prompt,
       translation: this.translations.settings,
       groups: [...this.groups.values()].map(g => ({ ...g })),
@@ -251,10 +264,34 @@ export class Browser {
           throw new Error('网页已切换，请重试')
         }
         return
-      case 'clear-site-data':
+      case 'remember-history':
+        this.privacy.rememberHistory(action.enabled)
+        this.publish()
+        return
+      case 'reset-permissions':
+        this.privacy.reset(action.origin)
+        this.publish()
+        return
+      case 'site-permission':
+      case 'clear-origin':
+        if (!action.origin || action.origin !== this.siteOrigin() || action.documentId !== entry.doc) {
+          throw new Error('网页已切换，请重试')
+        }
+        if (action.type === 'site-permission') {
+          this.privacy.change(action.origin, action.permission, action.enabled)
+          this.publish()
+          return
+        }
+        // fall through
+      case 'clear-browsing-data':
         if (action.confirmed !== true) throw new Error('请先确认操作')
         if (this.runs.size || this.downloads.busy()) throw new Error('请先结束 AI 任务和下载')
-        this.cleaning = this.clearSiteData()
+        if (action.type === 'clear-browsing-data') {
+          if (action.data === 'passwords') return this.accounts.clear()
+          if (action.data === 'cache') return this.sessionFor(webPartition).clearCache()
+          if (action.data !== 'storage') throw new Error('未知的数据类型')
+        }
+        this.cleaning = this.clearSiteData(action.type === 'clear-origin' ? action.origin : undefined)
         try { await this.cleaning } finally {
           this.cleaning = undefined
           if (!this.disposed) this.activate(this.active)
@@ -742,7 +779,7 @@ export class Browser {
     await mkdir(dir, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
     const name = label === '整页截图' ? 'full' : label === '元素截图' ? 'element' : 'viewport'
-    const path = join(dir, `${name}-${stamp}.${format === 'jpeg' ? 'jpg' : format}`)
+    const path = join(dir, `${name}-${stamp}-${randomUUID().slice(0, 8)}.${format === 'jpeg' ? 'jpg' : format}`)
     await writeFile(path, buffer)
     return path
   }
@@ -860,6 +897,10 @@ export class Browser {
     const existing = this.sessions.get(id)
     if (existing) return existing.ses
     const ses = partition(id)
+    if (id === webPartition) {
+      this.privacy.bind(ses, wc => !this.disposed && !this.cleaning && this.entries.some(e =>
+        e.view?.webContents === wc && !e.lockedBy && !e.agent && !e.tab.error && e.partition === webPartition))
+    }
     const detach = this.downloads.attach(ses, () => !this.disposed && !this.cleaning)
     this.sessions.set(id, { ses, detach })
     return ses
@@ -880,22 +921,26 @@ export class Browser {
     return this.accounts.settings(change)
   }
 
-  private async clearSiteData() {
-    this.sessionFor(webPartition)
+  private async clearSiteData(origin?: string) {
+    const ses = this.sessionFor(webPartition)
     for (const entry of this.entries) {
+      if (entry.partition !== webPartition) continue
+      const url = entry.tab.url
+      if (origin ? site(url) !== origin : !site(url) && !isTemporaryPage(url)) continue
       this.destroy(entry)
       if (isTemporaryPage(entry.tab.url)) Object.assign(entry.tab, { url: '', title: '新标签页', favicon: undefined })
       Object.assign(entry.tab, { back: false, forward: false, loading: false, error: undefined })
     }
     this.publish()
-    this.accounts.clear()
-    for (const { ses } of this.sessions.values()) {
+    if (!origin) {
       await ses.closeAllConnections()
-      await ses.clearStorageData()
-      await ses.clearCache()
       await ses.clearAuthCache()
-      await ses.clearData()
     }
+    await ses.clearStorageData({ ...(origin && { origin }), storages: ['cachestorage'] })
+    await ses.clearData({
+      dataTypes: ['cookies', 'fileSystems', 'indexedDB', 'localStorage', 'serviceWorkers', 'webSQL', 'backgroundFetch'],
+      ...(origin && { origins: [origin], originMatchingMode: 'origin-in-all-contexts' })
+    })
   }
 
   dispose(reset = false): Promise<void> {
@@ -1082,7 +1127,7 @@ export class Browser {
   private remove(index: number, remember = true): Entry {
     const [entry] = this.entries.splice(index, 1)
     const { url, title, favicon, page } = entry.tab
-    if (remember && entry.partition === webPartition && !isTemporaryPage(url)) {
+    if (remember && this.privacy.settings.rememberHistory && entry.partition === webPartition && !isTemporaryPage(url)) {
       this.closed.push({ index, tab: { ...newTab(url), title, favicon, page } })
       if (this.closed.length > 25) this.closed.shift()
     }
@@ -1265,7 +1310,7 @@ export class Browser {
       tab.forward = wc.navigationHistory.canGoForward()
     }
     const visit = () => {
-      if (entry.partition === webPartition && !tab.error && tab.url && !isSource(tab.url) && !isTemporaryPage(tab.url) && tab.url === wc.getURL()) {
+      if (this.privacy.settings.rememberHistory && entry.partition === webPartition && !tab.error && tab.url && !isSource(tab.url) && !isTemporaryPage(tab.url) && tab.url === wc.getURL()) {
         this.send('visit', {
           title: tab.title, url: tab.url, time: Date.now(), favicon: tab.favicon
         })
@@ -1390,14 +1435,18 @@ export class Browser {
       }
       this.fail(entry, '网页已关闭，请重新加载')
     })
+    const openLink = (url: string | undefined) => {
+      if (!url || !live()) return
+      void this.act({ type: 'open', url }).catch(error =>
+        dialog.showMessageBox(this.win, { message: error.message }))
+    }
+    // 开发者工具的「Open in new tab」由被检查的页面接收，不经过 window.open。
+    wc.on('devtools-open-url', (_event, url) => openLink(httpUrl(url)))
     wc.on('context-menu', (_event, params) => {
       if (!live() || this.visible !== view) return
       const items: MenuItemConstructorOptions[] = []
       const link = httpUrl(params.linkURL)
-      if (link) items.push({ label: '在新标签页中打开链接', click: () => {
-        if (live()) void this.act({ type: 'open', url: link }).catch(error =>
-          dialog.showMessageBox(this.win, { message: error.message }))
-      } })
+      if (link) items.push({ label: '在新标签页中打开链接', click: () => openLink(link) })
       if (params.isEditable) items.push({ label: '剪切', role: 'cut', enabled: params.editFlags.canCut })
       if (params.editFlags.canCopy) items.push({ label: '复制', role: 'copy' })
       if (entry.translator?.state && params.selectionText.trim() && !params.isEditable && params.frame === wc.mainFrame) {

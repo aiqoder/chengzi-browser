@@ -55,16 +55,16 @@ function date(stamp: number) {
 
 <style scoped>
 aside { display:flex; flex-direction:column; min-height:0 }
-header { height:56px; flex:none; padding:0 12px 0 18px }
-.search { flex:none; margin:0 12px 12px; padding:0 9px; height:34px; border-radius:9px; background:var(--soft); color:var(--muted) }
-.search:focus-within { box-shadow:0 0 0 1px var(--focus) }
+header { height:32px; flex:none; padding:0 12px 0 16px; font-size:13px }
+.search { flex:none; margin:6px 12px 8px; padding:0 8px; height:30px; border-radius:6px; border:1px solid var(--line); background:var(--chat-input); color:var(--muted) }
+.search:focus-within { border-color:var(--edge) }
 .search input { flex:1; height:100%; color:var(--ink); font-size:13px }
 .search svg,.entry svg { width:14px; height:14px }
 .entries { overflow:auto; padding:0 8px 12px }
 p { text-align:center; margin:24px 0 }
-.entry { position:relative; padding:0 10px; height:39px; color:var(--secondary); border-radius:8px }
+.entry { position:relative; padding:0 8px; height:32px; color:var(--secondary); border-radius:5px }
 .entry:hover { background:var(--hover) }
-.selected,.selected:hover { background:var(--tint); color:var(--accent); font-weight:550 }
+.selected,.selected:hover { background:var(--hover); color:var(--ink); font-weight:550 }
 .entry .clip { flex:1; text-align:left; font-size:13px; height:100% }
 time { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums }
 .ico.delete,.search .ico { width:24px; height:24px }

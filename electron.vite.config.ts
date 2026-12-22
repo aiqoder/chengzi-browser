@@ -6,9 +6,12 @@ export default defineConfig({
   main: {
     build: {
       outDir: 'dist/main',
+      // Pi only exports ESM. Bundle static subpaths into the CJS main process
+      // and keep the two SDK entry points below as dynamic imports.
+      externalizeDeps: { exclude: ['@earendil-works/pi-ai'] },
       rollupOptions: {
         input: { index: resolve('src/main/index.ts') },
-        external: [/^@(?:google|aws-sdk|smithy)\//],
+        external: ['@earendil-works/pi-coding-agent', '@earendil-works/pi-ai', /^@(?:google|aws-sdk|smithy)\//],
         output: { format: 'cjs', entryFileNames: '[name].cjs', chunkFileNames: 'chunks/[name]-[hash].cjs' }
       }
     }

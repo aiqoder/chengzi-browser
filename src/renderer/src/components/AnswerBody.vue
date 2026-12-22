@@ -35,18 +35,18 @@ function answerClick(event: MouseEvent) {
 <style scoped>
 .answer-body {
   --mono: ui-monospace, 'SFMono-Regular', Consolas, monospace;
-  --body: color-mix(in srgb, var(--ec-fg) 42%, var(--ec-fg-muted));
+  --body: var(--ec-fg);
   min-width: 0;
   color: var(--body);
-  font-size: 12.5px;
-  line-height: 1.72;
+  font-size: 15px;
+  line-height: 24px;
   user-select: text;
   overflow-wrap: anywhere;
 }
-.answer-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px }
+.answer-text { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px }
 .answer-block :deep(:is(p, ul, ol, blockquote, pre, h1, h2, h3, h4, h5, h6)) { margin: 0 }
 .answer-block :deep(:is(h1, h2, h3, h4, h5, h6)) {
-  font-size: 13px;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.45;
   color: var(--ec-fg);
@@ -60,7 +60,7 @@ function answerClick(event: MouseEvent) {
 .answer-block :deep(li + li),
 .answer-block :deep(:is(li, blockquote) > * + *) { margin-top: 4px }
 .answer-block :deep(hr) { margin: 0; border: 0; border-top: 1px solid var(--ec-border) }
-.answer-block :deep(a) { color: var(--ec-accent); text-decoration: underline; text-underline-offset: 3px }
+.answer-block :deep(a) { color: var(--chat-link,var(--ec-accent)); text-decoration: underline; text-underline-offset: 3px }
 .answer-block :deep([data-reveal]) {
   display: inline;
   color: var(--ec-accent);
@@ -77,7 +77,7 @@ function answerClick(event: MouseEvent) {
   border-left: 2px solid var(--ec-accent);
   border-radius: 0 7px 7px 0;
   background: color-mix(in srgb, var(--ec-accent) 7%, transparent);
-  font-size: 11px;
+  font-size: 13px;
   color: var(--body);
 }
 .answer-block :deep(code) {
@@ -85,7 +85,7 @@ function answerClick(event: MouseEvent) {
   border: 0;
   border-radius: 4px;
   background: color-mix(in srgb, var(--ec-fg) 10%, transparent);
-  font: 10.5px/1.65 var(--mono);
+  font: 12.5px/1.6 var(--mono);
 }
 .answer-block :deep(.md-table),
 .answer-block :deep(.md-code) {
@@ -101,7 +101,7 @@ function answerClick(event: MouseEvent) {
   border-bottom: 1px solid var(--ec-border);
   background: var(--ec-canvas-inset);
   color: var(--ec-fg-muted);
-  font: 9px/1.6 var(--mono);
+  font: 11px/1.6 var(--mono);
 }
 .answer-block :deep(.md-code-bar > span) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
 .answer-block :deep([data-copy-code]) {
@@ -111,7 +111,7 @@ function answerClick(event: MouseEvent) {
   flex: none;
   padding: 2px 5px;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 11px;
   user-select: none;
 }
 .answer-block :deep([data-copy-code]:hover) { background: var(--ec-canvas-inset); color: var(--ec-fg) }
@@ -122,7 +122,7 @@ function answerClick(event: MouseEvent) {
   background: var(--ec-canvas);
   color: var(--ec-fg);
   overflow-x: auto;
-  font: 10.5px/1.65 var(--mono);
+  font: 12.5px/1.6 var(--mono);
   white-space: pre;
   tab-size: 2;
 }
@@ -137,7 +137,7 @@ function answerClick(event: MouseEvent) {
   width: 100%;
   min-width: calc(var(--fixed) + var(--minimum));
   border-collapse: collapse;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.55;
 }
 .answer-block :deep(:is(th, td)) {
@@ -152,7 +152,7 @@ function answerClick(event: MouseEvent) {
   padding-block: 5px;
   background: color-mix(in srgb, var(--ec-fg) 4%, transparent);
   color: var(--ec-fg-muted);
-  font-size: 9.5px;
+  font-size: 12px;
   font-weight: 500;
 }
 .answer-block :deep(tr:last-child td) { border-bottom: 0 }
@@ -172,7 +172,7 @@ function answerClick(event: MouseEvent) {
   gap: 5px;
   margin-top: 9px;
   color: var(--ec-fg-muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 .references a {
   display: inline-flex;
@@ -196,10 +196,10 @@ function answerClick(event: MouseEvent) {
   content: '';
   display: inline-block;
   width: 6px;
-  height: 12px;
+  height: 14px;
   margin-left: 3px;
   vertical-align: -1px;
-  background: var(--ec-accent);
+  background: var(--ec-fg);
   animation: blink 1s step-end infinite;
 }
 @keyframes blink { 50% { opacity: 0 } }

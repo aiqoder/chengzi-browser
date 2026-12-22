@@ -18,6 +18,7 @@ const bridge: Bridge = {
   state: () => ipcRenderer.invoke('state'),
   act: action => ipcRenderer.invoke('act', action),
   bounds: rect => ipcRenderer.send('bounds', rect),
+  setThemeSource: source => ipcRenderer.send('themeSource', source),
   preview: id => ipcRenderer.invoke('preview', id),
   pickBlock: (id, existing) => ipcRenderer.invoke('pickBlock', id, existing),
   taskPreview: id => ipcRenderer.invoke('taskPreview', id),

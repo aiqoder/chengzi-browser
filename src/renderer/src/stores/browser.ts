@@ -12,7 +12,7 @@ export const downloads = computed(() => state.value.downloads ?? [])
 export const model = ref<ActiveModel | null>(null)
 export type Dialog = 'links' | ''
 export const dialog = ref<Dialog>('')
-export type Popup = 'translation' | 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
+export type Popup = 'site' | 'translation' | 'menu' | 'star' | 'history' | 'bookmarks' | 'downloads' | 'extensions'
 export const popup = ref<Popup | ''>('')
 export const keys = {
   bookmarks: mac ? '⌥⌘B' : 'Ctrl+Shift+O', history: mac ? '⌘Y' : 'Ctrl+H',
@@ -22,6 +22,9 @@ export const keys = {
 export function togglePopup(id: Popup) {
   popup.value = popup.value === id ? '' : id
 }
+watch([() => state.value.siteOrigin, () => active.value?.documentId], () => {
+  if (popup.value === 'site') popup.value = ''
+})
 watch(dialog, value => { if (value) popup.value = '' })
 watch(() => [active.value?.id, active.value?.url] as const, ([id, url], [old, previous]) => {
   if (id !== old || url !== previous) popup.value = ''

@@ -93,7 +93,7 @@ const preview = computed(() => {
 .event {
   --state: var(--dim);
   --blue: var(--ec-icon-blue, var(--highlight));
-  --node: 19px;
+  --node: 16px;
   --axis: color-mix(in srgb, var(--fg) 12%, transparent);
   position: relative;
   display: grid;
@@ -118,10 +118,8 @@ const preview = computed(() => {
   place-items: center;
   width: var(--node);
   height: var(--node);
-  margin-top: 3px;
+  margin-top: 5px;
   color: var(--state);
-  background: color-mix(in srgb, currentColor 10%, transparent);
-  border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
   border-radius: 50%;
   transition: color .18s, background .18s, border-color .18s;
 }
@@ -144,7 +142,7 @@ const preview = computed(() => {
   border: 0;
   border-radius: 6px;
   color: var(--dim);
-  font: 10px/1.4 var(--mono);
+  font: 12px/1.5 var(--mono);
   outline-offset: -2px;
   text-align: left;
 }
@@ -153,11 +151,11 @@ const preview = computed(() => {
   flex: 0 1 auto;
   min-width: min(4em, 30%);
   color: var(--fg);
-  font: 550 11.5px/1.4 system-ui, sans-serif;
+  font: 400 14px/24px system-ui, sans-serif;
 }
 .args { flex: 1 2 auto }
 .preview { flex: 0 2 auto; max-width: 34%; margin-left: auto; font-size: 9.5px }
-.duration { margin-left: auto; font-size: 9.5px; font-variant-numeric: tabular-nums }
+.duration { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums }
 .preview + .duration, .task-state + .duration { margin-left: 0 }
 .chevron { transition: transform .18s }
 [aria-expanded="true"] .chevron { transform: rotate(180deg) }
@@ -167,17 +165,17 @@ const preview = computed(() => {
 .running > .event-body > .summary .duration,
 .task-state, .output { color: var(--state) }
 .failed > .event-body > .summary .preview { max-width: 50%; flex-shrink: 1 }
-.details { padding: 0 4px 4px 2px }
+.details { margin: 4px 0 8px; padding: 8px 10px; border-radius:8px; background:var(--chat-input); border:1px solid var(--line-color) }
 .detail {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
+  grid-template-columns: 32px minmax(0, 1fr);
   gap: 5px;
-  border-top: 1px dashed var(--line-color);
-  font-size: 9.5px;
+  font-size: 11px;
   line-height: 19px;
 }
+.detail + .detail { margin-top:6px }
 .detail code {
-  font: 10px/19px var(--mono);
+  font: 12px/19px var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 190px;
@@ -212,7 +210,7 @@ const preview = computed(() => {
   margin: 7px 0;
   border-left: 2px solid color-mix(in srgb, var(--blue) 45%, transparent);
   padding-left: 7px;
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.6;
 }
 .description b { color: var(--fg) }
@@ -225,7 +223,7 @@ const preview = computed(() => {
 }
 .nested .event { --node: 15px; --axis: color-mix(in srgb, var(--blue) 32%, transparent); gap: 6px }
 .nested .summary { min-height: 21px }
-.nested .name { font-size: 10.5px; font-weight: 500 }
+.nested .name { font-size: 12px; font-weight: 500 }
 .task-foot { margin-top: 6px; padding-top: 5px; border-top: 1px dashed var(--line-color); font-size: 9.5px }
 @container (width < 380px) {
   .task > .event-body > .summary { padding-inline: 4px; gap: 4px }

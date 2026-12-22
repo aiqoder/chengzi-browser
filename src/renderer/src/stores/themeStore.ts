@@ -46,6 +46,10 @@ export const useThemeStore = defineStore('theme', () => {
   const resolved = computed(() => resolveTheme(current.value, systemDark.value))
   const isDark = computed(() => themes[resolved.value].dark)
 
+  // 从固定主题切回跟随系统时，当前颜色可能没变，也要解除网页的配色覆盖。
+  watch(current, id => {
+    window.chengzi.setThemeSource(id === 'system' ? 'system' : themes[id].dark ? 'dark' : 'light')
+  }, { immediate: true })
   watch(resolved, (id) => applyDocumentTheme(id), { immediate: true })
 
   function setTheme(id: AppearanceId): void {

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { Bot, ChevronRight, ExternalLink, Github, Heart, Info, KeyRound, Languages, Palette, Search, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
+import { Bot, ChevronRight, ExternalLink, Github, Heart, Info, KeyRound, Languages, Palette, Search, ShieldCheck, Star, Trash2, PanelsTopLeft, Workflow } from 'lucide-vue-next'
 import { version } from '../../../../package.json'
 import {
-  act, api, engine, engines, keys, model, navigate, toast, settingsSection as section,
+  api, engine, engines, keys, model, navigate, toast, settingsSection as section,
   showBookmarkBar, showHome, state, type SettingsSection
 } from '@/stores/browser'
 import { appearanceList } from '@/theme/github'
@@ -13,6 +13,7 @@ import wechatQr from '@/assets/wechat-qr.jpg'
 import UiSwitch from './ui/UiSwitch.vue'
 import TranslationSettings from './TranslationSettings.vue'
 import Settings from './Settings.vue'
+import PrivacySettings from './PrivacySettings.vue'
 import PasswordManager from './PasswordManager.vue'
 
 const props = defineProps<{ query: string }>()
@@ -34,7 +35,8 @@ async function trashSetting(enabled?: boolean) {
 void trashSetting()
 const scroll = ref<HTMLElement>()
 const sections = {
-  tabs: { icon: PanelsTopLeft, label: '标签页与文件', detail: '手动分组、AI 自动分组、网站数据、删除文件、废纸篓和回收站' },
+  tabs: { icon: PanelsTopLeft, label: '标签页与文件', detail: '手动分组、AI 自动分组、删除文件、废纸篓和回收站' },
+  privacy: { icon: ShieldCheck, label: '隐私与安全', detail: '网站权限、位置信息、摄像头、麦克风、通知、剪贴板、历史记录、清除浏览数据、Cookie、网站数据、缓存和密码' },
   passwords: { icon: KeyRound, label: '密码管理', detail: '登录账号、记住密码、保存密码和自动填充' },
   appearance: { icon: Palette, label: '外观', detail: '主题、深色模式、主页按钮和书签栏' },
   search: { icon: Search, label: '搜索引擎', detail: `地址栏与助手共用 · ${Object.keys(engines).join('、')}` },
@@ -46,10 +48,6 @@ const sections = {
 const ids = Object.keys(sections) as SettingsSection[]
 const matches = computed(() => ids.filter(id =>
   `${sections[id].label} ${sections[id].detail}`.toLowerCase().includes(props.query.trim().toLowerCase())))
-async function clearSiteData() {
-  if (!window.confirm('清除所有网站数据和已保存的账号及密码？清除后需要重新登录。')) return
-  if (await act({ type: 'clear-site-data', confirmed: true })) toast('已清除网站数据')
-}
 function select(id: SettingsSection) {
   emit('clear')
   section.value = id
@@ -97,6 +95,7 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
             <select v-model="engine" class="field"><option v-for="(_, key) in engines" :key="key">{{ key }}</option></select>
           </label>
           <TranslationSettings v-else-if="section === 'translation' && state.translation" :settings="state.translation" />
+          <PrivacySettings v-else-if="section === 'privacy' && state.privacy" :settings="state.privacy" />
           <PasswordManager v-else-if="section === 'passwords'" />
           <div v-else-if="section === 'about'">
             <div class="row setting"><img :src="orange" width="44" alt="">
@@ -150,7 +149,6 @@ watch([section, () => props.query], () => scroll.value?.scrollTo(0, 0))
               <p>AI 优先复用同站点的已有标签，保留原分组。新开的页面按会话分组，任务结束后自动关闭整组。需要你登录、确认或继续操作时，整组会保留。</p>
               <strong>整理标签页</strong>
               <p>右键标签可新建组、加入手动组或移出组。点击组名可以折叠或展开。移出 AI 组的页面由你手动关闭。</p>
-              <button class="plain reset" @click="clearSiteData">清除网站数据…</button>
             </template>
             <Settings v-else />
           </div>

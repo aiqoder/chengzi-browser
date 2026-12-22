@@ -27,7 +27,12 @@
     "mac": {
       "category": "public.app-category.productivity",
       "target": "dmg",
-      "identity": "-"
+      "identity": "-",
+      "extendInfo": {
+        "NSCameraUsageDescription": "允许已获你授权的网站使用摄像头。",
+        "NSMicrophoneUsageDescription": "允许已获你授权的网站使用麦克风。",
+        "NSLocationUsageDescription": "允许已获你授权的网站获取位置。"
+      }
     },
     "win": {
       "target": "nsis"
@@ -58,6 +63,8 @@
   },
   "dependencies": {
     "@ai-sdk/gateway": "^4.0.167",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "ai": "^7.1.5",
     "fast-xml-parser": "^5.12.1",
     "yauzl": "^3.4.0",
@@ -71,7 +78,6 @@
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.44.3",
     "@earendil-works/pi-agent-core": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
     "@earendil-works/pi-schema": "1.10.0",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.8",

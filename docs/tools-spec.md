@@ -149,6 +149,8 @@ system prompt 里给一份压缩清单，**只有名字 + 一句话**：
 | 深度诊断 | `screencast` `logpoint` `heapSnapshot` |
 | 媒体 | `media` / `download` / `diagnostics` |
 
+Pi 的 `browser` 工具接受结构化截图参数。省略范围截取当前视口，`target` 可选 `full` 或 `element:ref`。也可以直接传 CSS 选择器，例如 `{"action":"screenshot","selector":"main :is(#chart, .plot)"}`，等价于 `{"action":"screenshot","target":"selector:main :is(#chart, .plot)"}`。工具截取首个匹配元素。选择器无效、无匹配或首个元素不可见时返回错误。原图保存在本地，支持图片的模型通过独立图片内容块接收预览，纯文本模型收到路径和提示。
+
 ### 2.1.2 内置 ffmpeg（媒体命令）
 
 `ffmpeg` 是第二个参数不固定的能力：第一个参数是命令，后跟位置参数与可选选项对象。

@@ -11,6 +11,7 @@ import {
 } from '@/stores/browser'
 import { enabledExtensions, changeExtension, extensionBusy, runExtension } from '@/stores/extensions'
 import DownloadsPanel from './DownloadsPanel.vue'
+import SitePopup from './SitePopup.vue'
 import TranslationPopup from './TranslationPopup.vue'
 import QuickSites from './QuickSites.vue'
 import UiCombobox from './ui/UiCombobox.vue'
@@ -21,7 +22,7 @@ const root = ref<HTMLElement>()
 const main = ref<HTMLElement>()
 const flyout = ref<HTMLElement>()
 const sub = ref<'history' | 'bookmarks'>()
-const position = ref({ right: '12px', top: '92px' })
+const position = ref<{ top: string; right?: string; left?: string }>({ right: '12px', top: '92px' })
 const zoom = computed(() => active.value?.zoom ?? 100)
 const site = marked.value
 const name = ref(site?.title || '')
@@ -101,8 +102,11 @@ useEventListener(window, 'resize', () => { popup.value = '' })
 useEventListener(window, 'blur', () => { popup.value = '' })
 onMounted(() => {
   const rect = anchor?.getBoundingClientRect()
-  if (rect) position.value = {
-    right: `${Math.max(10, window.innerWidth - rect.right)}px`, top: `${rect.bottom + 6}px`
+  if (rect) {
+    const top = `${rect.bottom + 6}px`
+    const left = Math.max(10, Math.min(rect.left - 5, window.innerWidth - (main.value?.offsetWidth ?? 0) - 10))
+    position.value = props.kind === 'site' ? { left: `${left}px`, top }
+      : { right: `${Math.max(10, window.innerWidth - rect.right)}px`, top }
   }
   const field = main.value?.querySelector('input')
   if (field) { field.focus(); field.select() }
@@ -174,6 +178,7 @@ onUnmounted(() => clearTimeout(hover))
         <hr>
         <button class="row option all" @click="manage('extensions')">管理扩展程序<ArrowRight /></button>
       </template>
+      <SitePopup v-else-if="kind === 'site'" @dismiss="dismiss" />
       <TranslationPopup v-else-if="kind === 'translation'" />
       <QuickSites v-else :kind="kind" />
     </div>
@@ -190,6 +195,7 @@ onUnmounted(() => clearTimeout(hover))
   max-height:calc(100vh - 108px); overflow:auto; overscroll-behavior:contain; outline:none;
   box-shadow:0 2px 6px #0002,0 12px 32px #0002; transform-origin:top right; animation:unfold .12s ease-out }
 @keyframes unfold { from { opacity:0; transform:scale(.975) translateY(-3px) } }
+.site { width:344px; transform-origin:top left }
 .menu { width:294px }
 .downloads { width:386px }
 .star { width:340px; padding:22px }

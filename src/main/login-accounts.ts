@@ -70,7 +70,7 @@ export class LoginAccounts {
 
   clear() {
     const file = this.file()
-    rmSync(file, { force: true })
+    write(file, { ...read(file), accounts: [] })
     rmSync(`${file}.tmp`, { force: true })
   }
 

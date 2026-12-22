@@ -4,7 +4,7 @@ import type { AgentTarget } from '../shared/types'
 export type PageAction =
   | 'snapshot' | 'elements' | 'query' | 'find' | 'get' | 'inspect' | 'styles' | 'box' | 'state'
   | 'click' | 'dblclick' | 'hover' | 'focus' | 'fill' | 'fillForm' | 'select' | 'check' | 'uncheck'
-  | 'scroll' | 'scrollIntoView' | 'media' | 'download' | 'diagnostics' | 'tag' | 'untag'
+  | 'scroll' | 'scrollIntoView' | 'media' | 'download' | 'diagnostics' | 'tag' | 'untag' | 'screenshotBox'
 
 export interface Command {
   action: PageAction
@@ -53,7 +53,7 @@ function operate({ action, argument, value, turn, since, expires }: Command, vis
   const LIMIT = 26_000
   const clean = (input: string, size = 120) =>
     input.replace(/[\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim().slice(0, size)
-  const visible = (el: HTMLElement) => {
+  const visible = (el: Element) => {
     if (!el.isConnected || el.ownerDocument !== document) return false
     if (el.closest('[hidden],[inert],[aria-hidden=true],iframe,object')) return false
     if (!el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false
@@ -195,6 +195,29 @@ function operate({ action, argument, value, turn, since, expires }: Command, vis
       playlistHints: hls, segmentHints: segments,
       forms: document.forms.length, frames: window.frames.length
     } }
+  }
+  if (action === 'screenshotBox') {
+    // 不调用 query 或 tag，避免替换已有 ref 或在截图前修改网页。
+    let node: Element | undefined | null
+    if (value === 'ref') {
+      node = resolve(argument)
+      if (!node) return { error: '截图目标已变化，请重新 snapshot 获取 ref' }
+    } else {
+      try {
+        node = document.querySelector(argument)
+      } catch {
+        return { error: '截图 CSS 选择器无效' }
+      }
+      if (!node) return { error: '没有匹配该选择器的元素，请用 query 核对' }
+      if (!visible(node)) return { error: '选择器匹配的首个元素不可见或尺寸为零，请指定可见元素' }
+    }
+    const rect = node.getBoundingClientRect()
+    const x = Math.max(0, Math.floor(rect.left + scrollX))
+    const y = Math.max(0, Math.floor(rect.top + scrollY))
+    const width = Math.ceil(rect.right + scrollX) - x
+    const height = Math.ceil(rect.bottom + scrollY) - y
+    if (width <= 0 || height <= 0) return { error: '截图目标位于页面范围外' }
+    return { data: { x, y, width, height } }
   }
   if (action === 'query') {
     const prefix = crypto.getRandomValues(new Uint32Array(1))[0].toString(36)

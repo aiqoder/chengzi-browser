@@ -1,10 +1,12 @@
 // node --experimental-strip-types --test tests/agent.test.ts
 import { strict as assert } from 'node:assert'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import {
   fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall as call
 } from '@earendil-works/pi-ai/providers/faux'
 import { runAgent, runWithProvider } from '../src/main/agent.ts'
+import { BrowserScreenshot } from '../src/main/browser-agent.ts'
 import { modelCapabilities } from '../src/main/model-catalog.ts'
 import type { ChatEvent } from '../src/shared/types.ts'
 
@@ -23,7 +25,7 @@ function fixture() {
     send: event => events.push(event),
     host: { guard() {}, call: async () => '脚本输出' }
   }
-  const snapshot = () => events.map(event => {
+  const snapshot = () => events.filter(event => event.type !== 'status').map(event => {
     if (event.type === 'plan') return event.todos.map(item => item.status).join(',')
     if (event.type === 'timeline') return `${event.step.title}:${event.step.status}`
     if (event.type === 'text') return event.value
@@ -56,6 +58,9 @@ test('M3-80: pi 循环、计划推进、正文流和用量', async () => {
   await run()
   assert.deepEqual(trace, [['system', 'assistant', 'user'], null, 's', ['read', { file_path: 'a.txt' }, false, undefined], true])
   assert.deepEqual(snapshot(), ['usage', 'in_progress', 'usage', 'completed', '完毕', '。', 'usage'])
+  const phases = events.flatMap(event => event.type === 'status' ? [event.value] : [])
+  assert.deepEqual(phases, ['waiting', 'preparing', 'executing', 'waiting', 'preparing', 'executing', 'waiting', 'thinking', 'answering'])
+  assert.doesNotMatch(JSON.stringify(events), /私有内容|隐藏/)
   assert.ok(events.every(event => event.type !== 'usage' || event.tokens > 0))
 })
 
@@ -168,7 +173,60 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
   assert.deepEqual(openai.tools.map((tool: { function: { name: string } }) => tool.function.name),
     ['read', 'find', 'grep', 'write', 'edit', 'rm', 'bash', 'background', 'ffmpeg', 'plan', 'task'])
   assert.equal(anthropic.thinking.display, 'omitted')
+  options.config = { provider: 'gateway', endpoint: '', model: 'anthropic/claude-sonnet-4.6', hasKey: true }
+  options.request.prompt = '搜索'
+  options.browser = { async run() { return '' }, async close() {} }
+  options.schedule = () => []
+  await assert.rejects(runAgent(options), /HTTP 401.*ai-gateway\.vercel\.sh/)
+  const gateway = captured[2]
+  const { origin, pathname } = new URL(gateway.url)
+  assert.equal(origin + pathname, 'https://ai-gateway.vercel.sh/v1/messages')
+  assert.equal(gateway.redirect, 'error')
+  assert.equal(gateway.headers.get('x-api-key'), options.key)
+  const body = await gateway.json()
+  assert.equal(body.model, options.config.model)
+  assert.deepEqual(body.tools.map((tool: { name: string }) => tool.name), ['browser', 'propose', 'schedule'])
   assert.doesNotMatch(JSON.stringify(events), /private/)
+})
+
+test('选择器截图以独立图片发送给视觉模型，文本模型只收到文件信息', async t => {
+  const { options, events } = fixture()
+  const png = readFileSync('icon.png')
+  const data = png.toString('base64')
+  assert.ok(data.length > 20000)
+  const args = { action: 'screenshot', selector: 'main :is(#chart, .plot)' }
+  const seen: unknown[] = []
+  options.browser = {
+    async run(input) {
+      seen.push(input)
+      return new BrowserScreenshot('/test/chart.png', 'PNG', false, png)
+    },
+    async close() {}
+  }
+  const requests: { messages: { role: string; content: unknown }[] }[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const body = await new Request(input, init).json()
+    requests.push(body)
+    const first = requests.length % 2 === 1
+    const delta = first ? { tool_calls: [{ id: 'shot', index: 0, type: 'function',
+      function: { name: 'browser', arguments: JSON.stringify(args) } }] } : { content: '完成' }
+    const chunk = { choices: [{ delta, finish_reason: first ? 'tool_calls' : 'stop' }] }
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+  })
+  for (const vision of [true, false]) {
+    options.config.vision = vision
+    await runAgent(options)
+  }
+  assert.deepEqual(seen, [args, args])
+  const messages = requests[1].messages
+  const text = String(messages.find(m => m.role === 'tool')?.content)
+  assert.match(text, /chart\.png/)
+  assert.ok(!text.includes(data.slice(0, 64)))
+  const images = messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image_url') : [])
+  assert.equal(images.length, 1)
+  assert.ok(images[0].image_url.url === 'data:image/png;base64,' + data)
+  assert.match(JSON.stringify(requests[3].messages), /当前模型不支持图片输入/)
+  assert.ok(!JSON.stringify([events, requests[3]]).includes(data.slice(0, 64)))
 })
 
 test('模型拒绝工具声明时仅重试一次普通问答', async t => {

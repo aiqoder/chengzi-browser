@@ -1,4 +1,12 @@
-# 橙子browser · Agent 底座选型：pi 生态
+# 橙子浏览器的 Agent 运行时
+
+聊天、定时任务和只读子任务统一通过 `@earendil-works/pi-coding-agent@1.10.0` 的 `createAgentSession` 运行。Pi 负责模型调用、工具循环、插话、停止和自动压缩。每次任务使用独立的内存会话，主任务从浏览器导入对话历史，子任务只接收分配的内容。
+
+`src/main/agent.ts` 按任务注册浏览器允许的工具，将 Pi 事件转换成聊天进度。模型使用浏览器配置的服务和密钥，技能由浏览器提供。会话不自动加载工作目录中的 Pi 扩展。上下文压缩使用同一模型服务，可能产生额外请求。
+
+## 历史选型记录
+
+以下为早期方案和验证记录，依赖与执行流程以当前实现为准。
 
 > 状态：已选型并实测（`@earendil-works/pi-agent-core@1.10.0` + `pi-ai@1.10.0` + `pi-codemode@1.10.0`，均 MIT）
 > 结论：**采纳 pi-agent-core + pi-ai + pi-codemode 三个包，不采纳 pi-durable / pi-tui / chord。**

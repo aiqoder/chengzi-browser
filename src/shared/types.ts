@@ -58,6 +58,8 @@ export type HttpAuthCredentials =
   | { username: string; useSaved: true }
 
 export interface BrowserState {
+  privacy?: import('./privacy').PrivacySettings
+  siteOrigin?: string
   httpAuth?: HttpAuthPrompt
   translation?: import('./translation').TranslationSettings
   tabs: Tab[]
@@ -82,7 +84,7 @@ export type BrowserAction =
   | { type: 'group-tab'; id: string; groupId?: string }
   | { type: 'ungroup-tab'; id: string }
   | { type: 'close-group'; groupId: string }
-  | { type: 'clear-site-data'; confirmed: true }
+  | import('./privacy').PrivacyAction
   | { type: 'move'; id: string; index: number }
   | { type: 'find'; text: string; next?: boolean; backwards?: boolean }
   | { type: 'zoom'; delta: number }
@@ -183,13 +185,20 @@ export interface Chat {
   settings: SessionOptions; updated: number
   schedule?: { id: string; title: string }
 }
+export type ModelPhase = 'waiting' | 'thinking' | 'preparing' | 'executing' | 'compacting' | 'answering'
+export interface TurnActivity {
+  phase: ModelPhase | 'stopping'
+  updated: number
+  thinkingChars?: number
+}
 export type ChatEvent =
   | { id: string; type: 'steering'; messageId: string; prompt: string }
   | { id: string; type: 'workspace'; value: string }
   | { id: string; type: 'timeline'; step: TimelineStep }
   | { id: string; type: 'plan'; todos: TodoItem[] }
   | { id: string; type: 'usage'; tokens: number; rate?: number; outputLimit?: number; outputTokens?: number }
-  | { id: string; type: 'text' | 'step' | 'error' | 'status'; value: string }
+  | { id: string; type: 'status'; value: ModelPhase; thinkingChars?: number }
+  | { id: string; type: 'text' | 'step' | 'error'; value: string }
   | { id: string; type: 'proposal'; action: Proposal }
   | { id: string; type: 'end' }
 
@@ -245,6 +254,7 @@ export interface Bridge {
   state(): Promise<BrowserState>
   act(action: BrowserAction): Promise<void>
   bounds(rect: Rect | null): void
+  setThemeSource(source: 'system' | 'dark' | 'light'): void
   preview(id: string): Promise<string>
   pickBlock(id: string | null, existing?: import('./local-edit').RegionId[]): Promise<import('./local-edit').EditSelection | null>
   taskPreview(id: string): Promise<{ image?: string; text?: string }>

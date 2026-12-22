@@ -144,16 +144,16 @@ const outputOptions = computed(() => sizes.value?.outputs.map(size =>
 </template>
 
 <style scoped>
-.trigger { max-width:60%; min-width:0; height:32px; padding:0 10px; border-radius:8px; font-size:13px; color:var(--secondary) }
+.trigger { max-width:60%; min-width:0; height:24px; padding:0 5px; gap:4px; border-radius:5px; font-size:12px; color:var(--secondary) }
 .trigger:hover,.trigger[aria-expanded=true] { color:var(--ink); background:var(--hover) }
-.trigger .mark { width:16px; height:16px }
-.arrow { width:14px; height:14px; color:var(--muted) }
-.picker { width:300px; font-size:14px; line-height:1.4 }
+.trigger .mark { width:14px; height:14px; flex:none }
+.arrow { width:12px; height:12px; color:var(--muted) }
+.picker { width:min(300px,90vw); font-size:13px; line-height:1.4 }
 .fallback { display:block; padding:5px 12px }
 .models,.settings,.configure { padding:4px }
 .models { max-height:224px; overflow:auto; overscroll-behavior:contain }
 .settings,.configure { border-top:1px solid var(--line) }
-.item { width:100%; height:36px; padding:0 10px; text-align:left; border-radius:8px; gap:8px }
+.item { width:100%; height:30px; padding:0 8px; text-align:left; border-radius:5px; gap:8px }
 .item:where(:hover:not(:disabled)) { background:var(--hover) }
 .item[aria-pressed=true] { color:var(--accent); background:var(--tint) }
 .item:focus-visible { outline:2px solid var(--focus); outline-offset:-2px }

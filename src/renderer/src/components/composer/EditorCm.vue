@@ -100,7 +100,7 @@ function createState(value: string) {
       skillChips,
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ 'aria-label': '消息，输入 / 选择技能', 'aria-multiline': 'true' }),
-      placeholder('问问橙子，或输入 / 调用技能…'),
+      placeholder('描述任务，输入 / 使用技能'),
       EditorView.clipboardInputFilter.of((text, state) => {
         const { from, to } = state.selection.main
         return limitText(text, maxLength - state.doc.length + to - from)
@@ -160,18 +160,19 @@ defineExpose({ focus: () => view?.focus() })
 </template>
 
 <style scoped>
-.editor { position: relative; min-width: 0; margin: 6px 0 }
-.editor :deep(.cm-editor) { outline: none; color: var(--ec-fg); font-size: 14px }
+.editor { position: relative; min-width: 0; margin: 0 0 6px }
+.editor :deep(.cm-editor) { outline: none; color: var(--ec-fg); font-size: 15px }
 .editor :deep(.cm-scroller) {
   font: inherit;
   line-height: 1.6;
   max-height: min(220px, 30vh);
-  min-height: 3.2em;
+  min-height: 48px;
   overflow: auto;
   scrollbar-width: none;
   overscroll-behavior: contain;
 }
-.editor :deep(.cm-content) { caret-color: var(--ec-fg); user-select: text }
+.editor :deep(.cm-line) { padding:0 }
+.editor :deep(.cm-content) { padding:0; caret-color: var(--ec-fg); user-select: text }
 .editor :deep(.cm-placeholder) { color: var(--ec-fg-muted) }
 .editor :deep(.skill-label) {
   display: inline-flex;
