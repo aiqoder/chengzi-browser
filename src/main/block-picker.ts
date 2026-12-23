@@ -1,23 +1,23 @@
 import type { WebContents } from 'electron'
-import type { EditRegion, RegionId } from '../shared/local-edit'
+import type { SelectedElement, RegionId } from '../shared/element-selection'
 
-export type PickerWorld = Window & {
+type PickerWorld = Window & {
   cancelPicker?: () => void
   selectedRegions?: Map<string, WeakRef<Element>>
 }
 
-export function runInPicker(wc: WebContents, code: string) {
+function runInPicker(wc: WebContents, code: string) {
   return wc.executeJavaScriptInIsolatedWorld(1003, [{ code }])
 }
 
 // 序列化到独立 JS 世界。遮罩拦截真实点击，不给页面暴露 IPC 或文件能力。
-function installPicker(url: string, temporary: boolean, existing: RegionId[], ids: string[]): Promise<EditRegion[] | null> | null {
+function installPicker(url: string, includeSource: boolean, existing: RegionId[], ids: string[]): Promise<SelectedElement[] | null> | null {
   if (location.href !== url || !document.body) return null
   const world = window as PickerWorld
   world.cancelPicker?.()
   // 在确认时才替换原有绑定，取消连选不会破坏聊天框里的草稿。
   const selected = new Map<string, WeakRef<Element>>()
-  const additions: EditRegion[] = []
+  const additions: SelectedElement[] = []
   let nextNumber = 1
   const cover = document.createElement('div')
   cover.popover = 'manual'
@@ -53,7 +53,7 @@ function installPicker(url: string, temporary: boolean, existing: RegionId[], id
   }
   const hint = document.createElement('div')
   hint.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);max-width:94vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#252525;color:white;padding:7px 12px;border-radius:8px;font:13px/1.5 system-ui;box-shadow:0 2px 8px #0003;pointer-events:none'
-  const instruction = () => (temporary ? '刷新后恢复 · ' : '') + (additions.length ? '已选 ' + selected.size + ' 个 · Enter 完成' : '单击选定') +
+  const instruction = () => (additions.length ? '已选 ' + selected.size + ' 个 · Enter 完成' : '单击指定元素') +
     ' · Shift + 单击连选 · ↑ ↓ 切换层级 · Esc 取消'
   hint.textContent = instruction()
   shadow.append(outline, hint)
@@ -74,11 +74,11 @@ function installPicker(url: string, temporary: boolean, existing: RegionId[], id
     if (testId && testId.length <= 80) return name + '[data-testid="' + CSS.escape(testId) + '"]'
     return name + Array.from(el.classList).filter(c => c.length <= 48).slice(0, 3).map(c => '.' + CSS.escape(c)).join('')
   }
-  function collect(el: Element, selectionId: string, number: number): EditRegion {
+  function collect(el: Element, selectionId: string, number: number): SelectedElement {
     const parts: string[] = []
     let source = ''
     for (let node: Element | null = el; node && parts.length < 8; node = node.parentElement) {
-      if (!temporary) source ||= node.getAttribute('data-v-inspector') || node.getAttribute('data-source-location') ||
+      if (includeSource) source ||= node.getAttribute('data-v-inspector') || node.getAttribute('data-source-location') ||
         node.getAttribute('data-inspector-relative-path') || node.getAttribute('data-component-file') || ''
       let part = describe(node)
       if (!node.id && node !== document.body && node.parentElement && node.parentElement.childElementCount > 1) {
@@ -110,17 +110,9 @@ function installPicker(url: string, temporary: boolean, existing: RegionId[], id
     const events = new AbortController()
     const options = { capture: true, signal: events.signal }
     let x = -1, y = -1, depth = 0
-    function finish(result: EditRegion[] | null) {
-      if (result) {
-        // 同页再次选区后，先前提问仍可重发。旧绑定不参与本次编号和数量计算。
-        if (temporary && world.selectedRegions) {
-          for (const [id, ref] of world.selectedRegions) {
-            const element = ref.deref()
-            if (element && document.body?.contains(element)) selected.set(id, ref)
-          }
-        }
-        world.selectedRegions = selected
-      }
+    function finish(result: SelectedElement[] | null) {
+      // 仅在同一份草稿追加元素时需要这些引用。
+      if (result) world.selectedRegions = selected
       events.abort()
       cover.remove()
       delete world.cancelPicker
@@ -192,14 +184,14 @@ function installPicker(url: string, temporary: boolean, existing: RegionId[], id
   })
 }
 
-export async function pickBlock(wc: WebContents, url: string, signal: AbortSignal, temporary: boolean, existing: RegionId[], ids: string[]): Promise<EditRegion[] | null> {
+export async function pickBlock(wc: WebContents, url: string, signal: AbortSignal, includeSource: boolean, existing: RegionId[], ids: string[]): Promise<SelectedElement[] | null> {
   // 跨文档导航或销毁视图后，旧 JS 世界的 Promise 可能永远没有结果。
   const cancelled = new Promise<null>(resolve => signal.addEventListener('abort', () => {
     resolve(null)
     if (!wc.isDestroyed()) void runInPicker(wc, 'window.cancelPicker?.()').catch(() => {})
   }, { once: true }))
   wc.focus()
-  const args = [url, temporary, existing, ids].map(arg => JSON.stringify(arg)).join(',')
+  const args = [url, includeSource, existing, ids].map(arg => JSON.stringify(arg)).join(',')
   const code = `(${installPicker.toString()})(${args})`
-  return Promise.race([runInPicker(wc, code) as Promise<EditRegion[] | null>, cancelled])
+  return Promise.race([runInPicker(wc, code) as Promise<SelectedElement[] | null>, cancelled])
 }

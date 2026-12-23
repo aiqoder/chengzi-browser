@@ -149,7 +149,9 @@ system prompt 里给一份压缩清单，**只有名字 + 一句话**：
 | 深度诊断 | `screencast` `logpoint` `heapSnapshot` |
 | 媒体 | `media` / `download` / `diagnostics` |
 
-Pi 的 `browser` 工具接受结构化截图参数。省略范围截取当前视口，`target` 可选 `full` 或 `element:ref`。也可以直接传 CSS 选择器，例如 `{"action":"screenshot","selector":"main :is(#chart, .plot)"}`，等价于 `{"action":"screenshot","target":"selector:main :is(#chart, .plot)"}`。工具截取首个匹配元素。选择器无效、无匹配或首个元素不可见时返回错误。原图保存在本地，支持图片的模型通过独立图片内容块接收预览，纯文本模型收到路径和提示。
+执行页面脚本时传 `{"action":"eval","target":"document.title"}`。多步脚本可用立即执行的异步函数，返回可序列化的数据。若只传 `value`，按脚本执行一次。两者同时提供时，`target` 是函数体，`value` 可传 JSON 数组字符串，参数按字符串传入，用 `arguments[0]` 等读取并显式 `return`。脚本执行失败后不会自动重跑。
+
+Pi 的 `browser` 工具接受结构化截图参数。省略范围截取当前视口，`target` 可选 `full` 或 `element:ref`。也可以直接传 CSS 选择器，例如 `{"action":"screenshot","selector":"main :is(#chart, .plot)"}`，等价于 `{"action":"screenshot","target":"selector:main :is(#chart, .plot)"}`。工具截取首个匹配元素。选择器无效、无匹配或首个元素不可见时返回错误。截图默认仅在内存中处理，返回 `saved: false`，时间线不附文件。支持图片的模型通过独立图片内容块接收预览，纯文本模型收到未发送图片的提示。仅当用户明确要求保存截图文件时传入 `"save": true`，原图写入应用数据目录的 `screenshots` 文件夹，并返回实际路径。
 
 ### 2.1.2 内置 ffmpeg（媒体命令）
 

@@ -6,7 +6,7 @@ export type Outgoing = Omit<ChatRequest, 'history'>
 export type QueuedMessage = Outgoing & { steering?: boolean }
 
 export function canSteer(message: Outgoing) {
-  return !message.images?.length && !message.skills.length && !message.editBlock
+  return !message.images?.length && !message.skills.length && !message.selectedElements
 }
 
 export function createChatQueue() {

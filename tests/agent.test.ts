@@ -1,12 +1,16 @@
 // node --experimental-strip-types --test tests/agent.test.ts
 import { strict as assert } from 'node:assert'
 import { readFileSync } from 'node:fs'
+import { Session } from 'node:inspector/promises'
 import { test } from 'node:test'
 import {
   fauxAssistantMessage as reply, fauxProvider, fauxText, fauxThinking, fauxToolCall as call
 } from '@earendil-works/pi-ai/providers/faux'
 import { runAgent, runWithProvider } from '../src/main/agent.ts'
-import { BrowserScreenshot } from '../src/main/browser-agent.ts'
+import { browserInput, createBrowserAgent } from '../src/main/browser-agent.ts'
+import { CdpSession } from '../src/main/browser-cdp.ts'
+import type { Browser } from '../src/main/browser.ts'
+import type { Policy } from '../src/main/permissions.ts'
 import { modelCapabilities } from '../src/main/model-catalog.ts'
 import type { ChatEvent } from '../src/shared/types.ts'
 
@@ -189,27 +193,78 @@ test('两种协议的请求路径、重定向保护和错误脱敏（模拟 fetc
   assert.doesNotMatch(JSON.stringify(events), /private/)
 })
 
-test('选择器截图以独立图片发送给视觉模型，文本模型只收到文件信息', async t => {
+test('eval 兼容仅传 value 的脚本，保留显式传参和其他命令的语义', () => {
+  const target = '(() => document.title)()'
+  for (const action of ['eval', 'evaluate', 'evaluateScript', 'script']) {
+    assert.deepEqual(browserInput.parse({ action, value: target }), { action: 'eval', target })
+    assert.deepEqual(browserInput.parse({ action, target: '  ', value: target }), { action: 'eval', target })
+  }
+  const args = { action: 'eval', target: 'return arguments[0]', value: '["hello"]' }
+  assert.deepEqual(browserInput.parse(args), args)
+  const fill = { action: 'fill', target: 'e1', value: 'hello' }
+  assert.deepEqual(browserInput.parse(fill), fill)
+  const long = ' '.repeat(4096) + target
+  assert.equal(browserInput.parse({ action: 'eval', target: long }).target, long)
+  assert.equal(browserInput.safeParse({ action: 'goto', target: long }).success, false)
+})
+
+test('eval 等待 Promise 并保留对象结果，失败时不重跑脚本', async t => {
+  // 用 V8 自带的调试通道验证 CDP 行为，只运行下方固定的测试表达式。
+  const inspector = new Session()
+  inspector.connect()
+  t.after(() => inspector.disconnect())
+  const commands: string[] = []
+  const channel = new CdpSession({
+    isDestroyed: () => false,
+    debugger: {
+      isAttached: () => true,
+      sendCommand(method: string, params: object) {
+        commands.push(method)
+        return inspector.post(method, params)
+      }
+    }
+  } as unknown as Electron.WebContents)
+  const evaluate = (script: string, args?: string[]) =>
+    channel.evaluate(script, { awaitPromise: true, returnByValue: true, timeoutMs: 3000, args })
+  assert.deepEqual((await evaluate('(async () => ({ n: 42 }))()')).value, { n: 42 })
+  assert.deepEqual((await evaluate('({ a: [1, null] })')).value, { a: [1, null] })
+  assert.equal((await evaluate('await Promise.resolve(23)')).value, 23)
+  assert.equal((await evaluate('return await Promise.resolve(arguments[0]) // end', ['ok'])).value, 'ok')
+  await assert.rejects(evaluate('Promise.reject(new Error("failed once"))'), /failed once/)
+  await assert.rejects(evaluate('const n = 1;\nreturn n + ;', ['arg']), /第 2 行.*SyntaxError/)
+  assert.equal(commands.filter(method => method === 'Runtime.evaluate').length, 6)
+  assert.equal(commands.filter(method => method === 'Runtime.releaseObjectGroup').length, 6)
+})
+
+test('选择器截图默认只发送预览，明确保存时才返回文件路径', async t => {
   const { options, events } = fixture()
   const png = readFileSync('icon.png')
   const data = png.toString('base64')
   assert.ok(data.length > 20000)
   const args = { action: 'screenshot', selector: 'main :is(#chart, .plot)' }
-  const seen: unknown[] = []
-  options.browser = {
-    async run(input) {
-      seen.push(input)
-      return new BrowserScreenshot('/test/chart.png', 'PNG', false, png)
-    },
-    async close() {}
-  }
+  let callArgs: typeof args & { save?: boolean } = args
+  const box = { x: 0, y: 0, width: 120, height: 80 }
+  const wc = { executeJavaScriptInIsolatedWorld: async () => ({ data: box }) }
+  t.mock.method(CdpSession.prototype, 'attach', async () => {})
+  t.mock.method(CdpSession.prototype, 'capture', async ({ clip }: { clip: unknown }) => {
+    assert.deepEqual(clip, box)
+    return { buffer: png, format: 'png', fullPage: true }
+  })
+  const save = t.mock.fn(async () => '/test/chart.png')
+  const browser = {
+    agentTarget: () => ({ wc, doc: 'doc', url: 'https://example.test', ready: true }),
+    lockAgentTab() {}, agentStep() {}, finishAgentRun() {}, saveAgentScreenshot: save
+  } as unknown as Browser
+  options.browser = createBrowserAgent(browser, { id: 'tab' }, {} as Policy, options.request.id,
+    options.signal, options.send, process.cwd())
+  t.after(() => options.browser!.close())
   const requests: { messages: { role: string; content: unknown }[] }[] = []
   t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const body = await new Request(input, init).json()
     requests.push(body)
     const first = requests.length % 2 === 1
     const delta = first ? { tool_calls: [{ id: 'shot', index: 0, type: 'function',
-      function: { name: 'browser', arguments: JSON.stringify(args) } }] } : { content: '完成' }
+      function: { name: 'browser', arguments: JSON.stringify(callArgs) } }] } : { content: '完成' }
     const chunk = { choices: [{ delta, finish_reason: first ? 'tool_calls' : 'stop' }] }
     return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
   })
@@ -217,15 +272,23 @@ test('选择器截图以独立图片发送给视觉模型，文本模型只收�
     options.config.vision = vision
     await runAgent(options)
   }
-  assert.deepEqual(seen, [args, args])
+  assert.equal(save.mock.callCount(), 0)
+  assert.ok(events.every(e => e.type !== 'timeline' || !e.step.output))
+  callArgs = { ...args, save: true }
+  options.request.prompt = options.content = '请保存图表截图'
+  await runAgent(options)
+  assert.equal(save.mock.callCount(), 1)
+  assert.ok(events.some(e => e.type === 'timeline' && e.step.output?.path === '/test/chart.png'))
   const messages = requests[1].messages
   const text = String(messages.find(m => m.role === 'tool')?.content)
-  assert.match(text, /chart\.png/)
+  assert.match(text, /"saved":false/)
+  assert.doesNotMatch(text, /"path"|已保存/)
   assert.ok(!text.includes(data.slice(0, 64)))
   const images = messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(b => b.type === 'image_url') : [])
   assert.equal(images.length, 1)
   assert.ok(images[0].image_url.url === 'data:image/png;base64,' + data)
-  assert.match(JSON.stringify(requests[3].messages), /当前模型不支持图片输入/)
+  assert.match(JSON.stringify(requests[3].messages), /未保存到本地，当前模型不支持图片输入/)
+  assert.match(JSON.stringify(requests[5].messages), /chart\.png/)
   assert.ok(!JSON.stringify([events, requests[3]]).includes(data.slice(0, 64)))
 })
 

@@ -7,7 +7,7 @@ import {
   Pencil, Plus, Trash2, SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent, turnPrompt } from '../../../shared/turn'
-import { editMode, MAX_EDIT_REGIONS, type EditRegion, type EditSelection } from '../../../shared/local-edit'
+import { isLocalProject, MAX_SELECTED_ELEMENTS, type SelectedElement, type ElementSelection } from '../../../shared/element-selection'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn, TurnActivity } from '../../../shared/types'
 import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, mod, model, navigate, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
 import { addNote } from '@/stores/notes'
@@ -27,7 +27,7 @@ import TurnTimeline from './TurnTimeline.vue'
 import AnswerBody from './AnswerBody.vue'
 
 const props = defineProps<{ picking: boolean }>()
-const emit = defineEmits<{ find: [text: string]; addRegion: [selection: EditSelection] }>()
+const emit = defineEmits<{ find: [text: string]; addRegion: [selection: ElementSelection] }>()
 const tools = computed(() => model.value?.provider === 'openai' || model.value?.provider === 'anthropic')
 const inFlight = new Map<string, { turn: Turn; owner: Chat; pauseQueue: boolean }>()
 const list = computed(() => chats.value.slice().sort((a,b) => b.updated - a.updated))
@@ -38,11 +38,11 @@ watch(current, id => { if (id) lastChat.value = id })
 // 标签绑定只在本次浏览器会话内有效，不随历史对话写盘。
 const targets = ref(new Map<string, string>())
 // 仅供原提问重发，不把定位资料写入历史，也不影响下一条草稿。
-const turnSelections = new WeakMap<Turn, EditSelection>()
-const block = shallowRef<EditSelection>()
-const temporaryEdit = computed(() => block.value && editMode(block.value.url) === 'temporary')
+const turnSelections = new WeakMap<Turn, ElementSelection>()
+const block = shallowRef<ElementSelection>()
+const showSource = computed(() => tools.value && block.value && isLocalProject(block.value.url))
 function sourcePath(url: string) { return decodeURIComponent(new URL(url).pathname) }
-function blockLabel(selection: EditRegion) {
+function blockLabel(selection: SelectedElement) {
   return selection.selector.split(' > ').at(-1)
 }
 const targetId = computed(() => block.value?.tabId ?? targets.value.get(current.value))
@@ -50,12 +50,12 @@ function pageFor(id?: string) {
   return id ? state.value.tabs.find(tab => tab.id === id) : active.value
 }
 const page = computed(() => pageFor(targetId.value))
-function checkTarget(id: string | undefined, selection?: EditSelection) {
+function checkTarget(id: string | undefined, selection?: ElementSelection) {
   if (!id) return ''
   const tab = pageFor(id)
   if (!tab) return '目标标签已关闭'
   if (tab.error || !canAssist(tab.url)) return '目标网页不可用'
-  if (selection && (tab.url !== selection.url || tab.documentId !== selection.documentId)) return '页面已变化，请重新选择区块'
+  if (selection && (tab.url !== selection.url || tab.documentId !== selection.documentId)) return '页面已变化，请重新指定元素'
   if (selection && tab.loading) return '目标网页正在加载'
   return tab.locked && !running.value ? '目标网页正忙' : ''
 }
@@ -119,14 +119,7 @@ const foldersReady = api.recent().then(folders => {
   fresh.value.workspace = folders.selected ?? null
 }).catch(error => toast(cleanError(error)))
 const options = computed(() => chat.value?.settings ?? fresh.value)
-function checkEdit(selection?: EditSelection) {
-  if (!selection || editMode(selection.url) === 'temporary') return ''
-  if (!tools.value) return '请选择支持文件工具的 OpenAI 兼容或 Anthropic 模型'
-  if (!selection.url.startsWith('file:') && !options.value.workspace) return '请选择该项目的源码目录'
-  return ''
-}
-const editHint = computed(() => checkEdit(block.value))
-const disabled = computed(() => props.picking || !model.value || !!targetError.value || !!editHint.value ||
+const disabled = computed(() => props.picking || !model.value || !!targetError.value ||
   (!draft.value.trim() && (!!block.value || !shots.value.length)) || uploading.value)
 const textOnly = computed(() => !shots.value.length && !selectedSkills.value.length && !block.value)
 const expanded = ref(new Set<string>())
@@ -283,7 +276,7 @@ function newChat() {
   menu.value = ''
   if (panel.value === 'chat') focus()
 }
-function targetPage(id: string, selection?: EditSelection) {
+function targetPage(id: string, selection?: ElementSelection) {
   if (running.value) {
     // 不打断原任务，保留用户刚输入的内容。
     remember()
@@ -295,7 +288,7 @@ function targetPage(id: string, selection?: EditSelection) {
   if (!selection) targets.value.set(current.value, id)
   launch()
 }
-function editBlock(selection: EditSelection, previous?: EditSelection) {
+function selectElements(selection: ElementSelection, previous?: ElementSelection) {
   if (!previous) return targetPage(selection.tabId, selection)
   if (block.value !== previous || targetError.value || selection.tabId !== previous.tabId ||
       selection.documentId !== previous.documentId || selection.url !== previous.url) return
@@ -324,7 +317,7 @@ function resume(id: string) {
   if (!selected) return
   openChat(selected)
 }
-defineExpose({ launch, resume, targetPage, editBlock })
+defineExpose({ launch, resume, targetPage, selectElements })
 // 启动时模型、目录和历史异步载入。用户已开始新对话或指定目标时，不能抢走焦点。
 let firstOpen = true
 async function resumeLast() {
@@ -496,14 +489,12 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
   if (!revise && retry && (retry.editLabel || block.value)) {
     if (!draft.value) draft.value = turnPrompt(retry)
     focus()
-    return toast(block.value ? '请核对区块和修改要求后发送' : '请在编辑模式重新选择区块后发送')
+    return toast(block.value ? '请核对指定元素和提问后发送' : '请重新指定元素后发送')
   }
   const text = value.trim()
   const selection = block.value ?? (revise && retry ? turnSelections.get(retry) : undefined)
-  if (revise && retry?.editLabel && !selection) return toast('原选区已失效，请在编辑模式重新选择区块')
-  if (selection && !text) return toast('请描述要修改的内容')
-  const hint = checkEdit(selection)
-  if (hint) return toast(hint)
+  if (revise && retry?.editLabel && !selection) return toast('原选区已失效，请重新指定元素')
+  if (selection && !text) return toast('请输入问题或操作要求')
   const images = (retry ? retry.images : shots.value)?.map(image => ({ ...image }))
   const hasImages = !!images?.length
   // 只发图片也允许；此时给模型一句默认指令。
@@ -540,7 +531,7 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
   }
   const message: Outgoing = {
     ...c.settings, id: crypto.randomUUID(), sessionId: c.id, service: service.value, prompt, images,
-    targetTabId, editBlock: selection, skills: [...(retry?.skills ?? selectedSkills.value)],
+    targetTabId, selectedElements: selection, skills: [...(retry?.skills ?? selectedSkills.value)],
     engine: engines[engine.value]
   }
   editing.value = undefined
@@ -562,7 +553,7 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
 }
 
 async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
-  const { id, prompt, images, editBlock: selection, skills } = message
+  const { id, prompt, images, selectedElements: selection, skills } = message
   const completed = c.turns.filter(t => !t.error && t.text && t !== retry)
   const history: ChatRequest['history'] = completed.slice(-6)
     .flatMap(t => [{ role: 'user' as const, content: turnPrompt(t).slice(0, 6000) },
@@ -626,7 +617,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
     <div v-show="chatting" class="chat-view" :inert="menu === 'history'">
     <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
       <div v-if="!chat" class="intro">
-        <h2>{{ !model ? '模型设置' : block ? '编辑选区' : page?.url ? '当前网页' : '开始新对话' }}</h2>
+        <h2>{{ !model ? '模型设置' : block ? '指定元素' : page?.url ? '当前网页' : '开始新对话' }}</h2>
         <template v-if="!model">
           <p>请先在下方选择模型，或在设置中添加模型服务。</p>
           <button class="suggest" @click="manage('settings', 'model')"><Settings2 />配置模型服务</button>
@@ -635,9 +626,8 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
           <p>{{ targetError }}，请重新选择或移除目标。</p>
         </template>
         <template v-else-if="block">
-          <p v-if="block.regions.length > 1">可以说「把这些区域都删掉」，或「让区域 {{ block.regions[0].number }} 的样式和区域 {{ block.regions[1].number }} 一致」。</p>
-          <p v-else>告诉我想怎么改，也可以继续添加同一页面的区域。</p>
-          <button v-if="!temporaryEdit && tools && !options.workspace && !block.url.startsWith('file:')" class="suggest" @click.stop="workspace()"><FolderOpen />选择项目源码目录…</button>
+          <p v-if="block.regions.length > 1">可以按编号提问，例如「区域 {{ block.regions[0].number }} 和区域 {{ block.regions[1].number }} 的样式有什么区别？」</p>
+          <p v-else>可以询问这个元素的内容、样式或行为，也可以告诉我需要执行的操作。</p>
         </template>
         <template v-else-if="page?.url && !page.error && !page.locked">
           <div v-if="!targetId" class="row page-context"><span class="clip">{{ page.title }}</span></div>
@@ -653,7 +643,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
       </div>
       <article v-for="turn in chat?.turns" :key="turn.id">
         <div class="prompt-group">
-          <div v-if="turn.editLabel" class="meta clip">编辑区块 · {{ turn.editLabel }}</div>
+          <div v-if="turn.editLabel" class="meta clip">指定元素 · {{ turn.editLabel }}</div>
           <div v-if="turn.images?.length" class="asked-shots">
             <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
           </div>
@@ -761,8 +751,8 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             <SquareDashedMousePointer />
             <span class="clip" :class="{ invalid: targetError }">{{ targetError || '已选 ' + block.regions.length + ' 个区域' }}</span>
             <span class="spacer" />
-            <button v-if="!targetError && block.regions.length < MAX_EDIT_REGIONS" class="row add-region"
-              :disabled="picking" :title="`添加同页区域，最多 ${MAX_EDIT_REGIONS} 个。按住 Shift 可连续选择`" @click="emit('addRegion', block)">
+            <button v-if="!targetError && block.regions.length < MAX_SELECTED_ELEMENTS" class="row add-region"
+              :disabled="picking" :title="`添加同页区域，最多 ${MAX_SELECTED_ELEMENTS} 个。按住 Shift 可连续选择`" @click="emit('addRegion', block)">
               <Plus />添加区域
             </button>
             <button v-if="block.regions.length > 1" :disabled="picking" @click="block = undefined; focus()">清空选区</button>
@@ -780,13 +770,11 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
           <Globe2 /><span class="clip">{{ targetError || '操作网页 · ' + page?.title }}</span>
           <button v-if="!running" class="ico" title="移除指定网页" @click="targets.delete(current); focus()"><X /></button>
         </div>
-        <div v-if="block && !targetError" class="edit-hint">
-          <span v-if="temporaryEdit">仅临时修改当前网页，刷新后恢复<span v-if="vision">。会将选区截图发给模型核对效果</span></span>
-          <span v-else-if="tools && block.url.startsWith('file:')">本地源码 · {{ sourcePath(block.url) }}</span>
-          <button v-else-if="tools" class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
-            <FolderOpen />{{ options.workspace ? '源码目录 · ' + shorten(options.workspace) : editHint }}<ChevronDown />
+        <div v-if="block && !targetError && showSource" class="edit-hint">
+          <span v-if="block.url.startsWith('file:')">本地源码 · {{ sourcePath(block.url) }}</span>
+          <button v-else class="row" @click="menu = menu === 'workspace' ? '' : 'workspace'">
+            <FolderOpen />{{ options.workspace ? '源码目录 · ' + shorten(options.workspace) : '选择源码目录（可选）' }}<ChevronDown />
           </button>
-          <span v-else>{{ editHint }}</span>
         </div>
         <div v-if="shots.length" class="row shots">
           <figure v-for="(image, index) in shots" :key="index">
@@ -794,7 +782,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             <button type="button" class="rm" title="移除图片" @click="shots.splice(index, 1)"><X /></button>
           </figure>
         </div>
-        <button v-if="tools && !block && options.workspace" class="row target" :title="options.workspace" :disabled="!!running"
+        <button v-if="tools && !showSource && options.workspace" class="row target" :title="options.workspace" :disabled="!!running"
           @click="menu = menu === 'workspace' ? '' : 'workspace'">
           <FolderOpen /><span class="clip">{{ shorten(options.workspace) }}</span><ChevronDown />
         </button>
@@ -810,7 +798,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             :aria-valuenow="usagePercent" :class="{ high: usagePercent >= 80 }"
             :style="{ '--used': usagePercent + '%' }"
             :title="`上下文占用约 ${usagePercent}% · ${usage.toLocaleString()} / ${options.contextWindow.toLocaleString()} token`" />
-          <UiButton v-if="tools && !block" size="tiny" class="folder" aria-label="工作目录" quaternary :disabled="!!running"
+          <UiButton v-if="tools && !showSource" size="tiny" class="folder" aria-label="工作目录" quaternary :disabled="!!running"
             :title="options.workspace || `默认工作目录：${defaultWorkspace}`" @click="menu = menu === 'workspace' ? '' : 'workspace'">
             <FolderOpen />
           </UiButton>

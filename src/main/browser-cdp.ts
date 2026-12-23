@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { WebContents } from 'electron'
 
@@ -244,12 +245,13 @@ export class CdpSession {
     // CDP 在页面被对话框、断点或导航阻塞时会永不回包，必须限时
     const call = this.dbg.sendCommand(method, params)
     if (!timeoutMs) return call
-    return Promise.race([
-      call,
-      delay(timeoutMs).then(() => {
-        throw new Error(`${method} 超时（${timeoutMs}ms）。页面可能被对话框、断点或导航阻塞`)
-      })
-    ])
+    let timer: NodeJS.Timeout | undefined
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(
+        `${method} 超时（${timeoutMs}ms）。页面可能被对话框、断点或导航阻塞`
+      )), timeoutMs)
+    })
+    return Promise.race([call, timeout]).finally(() => clearTimeout(timer))
   }
 
   // ---------- 网络 ----------
@@ -367,33 +369,47 @@ export class CdpSession {
     awaitPromise: boolean; returnByValue: boolean; timeoutMs: number; args?: string[]
   }) {
     const args = options.args ?? []
-    const response = args.length
-      // 有参数时按函数体执行，表达式里用 arguments[0] 取参数
-      ? await this.send('Runtime.evaluate', {
-        expression: `(function(){ ${expression} }).apply(null, ${JSON.stringify(args)})`,
-        awaitPromise: options.awaitPromise,
-        returnByValue: options.returnByValue,
-        userGesture: true,
-        timeout: options.timeoutMs,
-        replMode: true
-      })
-      : await this.send('Runtime.evaluate', {
-        expression,
-        awaitPromise: options.awaitPromise,
-        returnByValue: options.returnByValue,
-        userGesture: true,
-        timeout: options.timeoutMs,
-        replMode: true
-      })
-    if (response?.exceptionDetails) {
-      const detail = response.exceptionDetails
-      throw new Error(clip(detail.exception?.description ?? detail.text ?? '脚本异常', 1600))
+    // 带参脚本作为函数体执行。换行避免末尾的 // 注释吞掉包装代码。
+    const source = args.length
+      ? `(${options.awaitPromise ? 'async ' : ''}function() {\n${expression}\n}).apply(null, ${JSON.stringify(args)})`
+      : expression
+    // replMode 支持顶层 await，但返回值本身是 Promise 时，直接按值取回会得到 {}。
+    // 先拿句柄再等待或序列化，任何情况下都不重跑用户脚本。
+    const objectGroup = randomUUID()
+    try {
+      let response = await this.send('Runtime.evaluate', {
+        expression: source, objectGroup, returnByValue: false,
+        awaitPromise: options.awaitPromise, userGesture: true, timeout: options.timeoutMs, replMode: true
+      }, options.timeoutMs)
+      const remote = response.result
+      if (!response.exceptionDetails && remote?.objectId) {
+        if (remote.subtype === 'promise' && options.awaitPromise) {
+          response = await this.send('Runtime.awaitPromise', {
+            promiseObjectId: remote.objectId, returnByValue: options.returnByValue
+          }, options.timeoutMs)
+        } else if (options.returnByValue) {
+          response = await this.send('Runtime.callFunctionOn', {
+            objectId: remote.objectId, functionDeclaration: 'function () { return this }',
+            objectGroup, returnByValue: true
+          }, options.timeoutMs)
+        }
+      }
+      if (response.exceptionDetails) {
+        const detail = response.exceptionDetails
+        const message = detail.exception?.description ?? detail.exception?.value ?? detail.text ?? '脚本异常'
+        // CDP 位置从 0 开始，带参时减去函数包装占用的一行。
+        const position = detail.exception?.className === 'SyntaxError' &&
+          Number.isInteger(detail.lineNumber) && Number.isInteger(detail.columnNumber)
+          ? `第 ${Math.max(1, detail.lineNumber + (args.length ? 0 : 1))} 行第 ${detail.columnNumber + 1} 列：` : ''
+        throw new Error(clip(position + message, 1600))
+      }
+      const result = response.result
+      if (!result || result.type === 'undefined') return { value: undefined }
+      const value = options.returnByValue ? result.unserializableValue ?? result.value : result.description ?? result.value
+      return { value, type: result.type }
+    } finally {
+      await this.send('Runtime.releaseObjectGroup', { objectGroup }, 1000).catch(() => {})
     }
-    const result = response?.result
-    if (!result) return { value: undefined }
-    if (result.type === 'undefined') return { value: undefined }
-    if (options.returnByValue) return { value: result.value, type: result.type }
-    return { value: result.description ?? result.value, type: result.type }
   }
 
   /** 在新文档创建前注入脚本，用于下一次导航。 */

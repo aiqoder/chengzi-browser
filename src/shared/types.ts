@@ -138,7 +138,7 @@ export interface ChatRequest extends SessionOptions {
   targetTabId?: string
   /** 排队时的活动标签，不改变显式指定网页的锁定策略。 */
   initialTabId?: string
-  editBlock?: import('./local-edit').EditSelection
+  selectedElements?: import('./element-selection').ElementSelection
   service: string
   skills: string[]
   prompt: string
@@ -256,7 +256,7 @@ export interface Bridge {
   bounds(rect: Rect | null): void
   setThemeSource(source: 'system' | 'dark' | 'light'): void
   preview(id: string): Promise<string>
-  pickBlock(id: string | null, existing?: import('./local-edit').RegionId[]): Promise<import('./local-edit').EditSelection | null>
+  pickBlock(id: string | null, existing?: import('./element-selection').RegionId[]): Promise<import('./element-selection').ElementSelection | null>
   taskPreview(id: string): Promise<{ image?: string; text?: string }>
   settings(): Promise<ActiveModel | null>
   providers(): Promise<ModelConfig[]>

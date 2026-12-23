@@ -7,7 +7,7 @@ import {
 } from 'lucide-vue-next'
 import { droppedAddress, isTemporaryPage } from '../../shared/addresses'
 import { internalPage } from '../../shared/browser-extra'
-import { editMode, type EditSelection } from '../../shared/local-edit'
+import { canPickElements, type ElementSelection } from '../../shared/element-selection'
 import type { Shortcut, Site } from '../../shared/types'
 import {
   act, active, address as resolveAddress, api, bookmark, bookmarkDialog, cleanError, dialog, downloads, engine, faviconOf, mac,
@@ -46,8 +46,8 @@ const viewport = ref<HTMLElement>()
 const tabs = ref<HTMLElement>()
 const assistant = ref<InstanceType<typeof ChatPanel>>()
 const picking = ref(false)
-const pageEditMode = computed(() => active.value && editMode(active.value.url))
-async function togglePicker(target?: EditSelection) {
+const canPickElement = computed(() => !!active.value && canPickElements(active.value.url))
+async function togglePicker(target?: ElementSelection) {
   const tab = active.value
   if (!tab) return
   if (target && (tab.id !== target.tabId || tab.documentId !== target.documentId || tab.url !== target.url)) {
@@ -61,7 +61,7 @@ async function togglePicker(target?: EditSelection) {
     picking.value = true
     const existing = target?.regions.map(({ number, selectionId }) => ({ number, selectionId }))
     const block = await api.pickBlock(tab.id, existing)
-    if (block && active.value?.id === block.tabId) assistant.value?.editBlock(block, target)
+    if (block && active.value?.id === block.tabId) assistant.value?.selectElements(block, target)
   } catch (error) { toast(cleanError(error)) }
   finally { picking.value = false }
 }
@@ -403,10 +403,10 @@ onMounted(async () => {
             @input="suggestionsHidden = false"
             @keydown="addressKey" @keydown.esc="addressEscape"
             @blur="editing = false; suggestionsHidden = false; url = locationText">
-          <button v-if="active && pageEditMode && !active.error && !active.locked" type="button"
-            class="row edit-mode" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker()"
-            :aria-label="picking ? '退出编辑模式' : '编辑模式'"
-            :title="picking ? '退出编辑模式 (Esc)' : pageEditMode === 'temporary' ? '让 AI 临时修改页面区块，刷新后恢复' : '选择页面区块，让 AI 修改项目源码'">
+          <button v-if="active && canPickElement && !active.error && !active.locked" type="button"
+            class="row element-picker" :aria-pressed="picking" :disabled="active.loading" @click="togglePicker()"
+            :aria-label="picking ? '取消指定元素' : '指定元素'"
+            :title="picking ? '取消指定元素 (Esc)' : '指定元素'">
             <SquareDashedMousePointer />
           </button>
           <TranslationButton v-if="!editing" />
@@ -528,10 +528,10 @@ onMounted(async () => {
 .omnibox .site-controls { width:26px; height:26px; margin-left:-9px; margin-right:-3px; background:var(--paper); color:var(--ink) }
 .site-controls svg { width:15px; height:15px }
 .omnibox .site-controls.insecure { color:var(--danger) }
-.edit-mode { flex:none; padding:5px; color:var(--solid); border-radius:50% }
-.edit-mode svg { width:15px; height:15px }
-.edit-mode:hover { background:var(--tint) }
-.edit-mode[aria-pressed=true] { color:var(--ec-on-accent); background:var(--solid) }
+.element-picker { flex:none; padding:5px; color:var(--solid); border-radius:50% }
+.element-picker svg { width:15px; height:15px }
+.element-picker:hover { background:var(--tint) }
+.element-picker[aria-pressed=true] { color:var(--ec-on-accent); background:var(--solid) }
 .suggestions { position:absolute; z-index:5; top:calc(100% + 6px); left:0; right:0; max-height:min(360px,60vh); overflow:auto;
   padding:6px; border:1px solid var(--line); border-radius:14px; background:var(--paper);
   box-shadow:0 2px 6px #0002,0 12px 32px #0002; font-size:13px }

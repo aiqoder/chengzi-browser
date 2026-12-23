@@ -19,7 +19,7 @@ import { LoginAccounts } from './login-accounts'
 import { bindHttpAuth } from './http-auth'
 import { readPage } from './browser-page'
 import { pickBlock } from './block-picker'
-import { editMode, MAX_EDIT_REGIONS, type EditSelection, type RegionId } from '../shared/local-edit'
+import { canPickElements, isLocalProject, MAX_SELECTED_ELEMENTS, type ElementSelection, type RegionId } from '../shared/element-selection'
 import { httpUrl, isSource, newTab, pageUrl, restoreTabs, saveTabs, urlTitle, webPageUrl, webPartition } from './browser-store'
 
 // 只有真实浏览上下文可以访问临时地址，地址栏、会话恢复和 AI 导航仍走各自的校验。
@@ -485,19 +485,18 @@ export class Browser {
     return `data:image/jpeg;base64,${preview.toJPEG(this.active.lockedBy ? 82 : 90).toString('base64')}`
   }
 
-  async pickBlock(id: string | null, existing: RegionId[] = []): Promise<EditSelection | null> {
+  async pickBlock(id: string | null, existing: RegionId[] = []): Promise<ElementSelection | null> {
     this.picker?.abort()
     if (id === null) return null
     const { wc, ready, visible, active, url, doc } = this.agentTarget(id)
-    const mode = editMode(url)
-    if (!wc || !active || !visible || !ready || !mode) {
-      throw new Error('请在加载完成的网页或本地 HTML 中选择区块')
+    if (!wc || !active || !visible || !ready || !canPickElements(url)) {
+      throw new Error('请在加载完成的网页或本地 HTML 中指定元素')
     }
     const controller = this.picker = new AbortController()
     try {
-      if (existing.length >= MAX_EDIT_REGIONS) throw new Error('选区数量已达上限')
-      const ids = Array.from({ length: MAX_EDIT_REGIONS - existing.length }, () => randomUUID())
-      const regions = await pickBlock(wc, url, controller.signal, mode === 'temporary', existing, ids)
+      if (existing.length >= MAX_SELECTED_ELEMENTS) throw new Error('选区数量已达上限')
+      const ids = Array.from({ length: MAX_SELECTED_ELEMENTS - existing.length }, () => randomUUID())
+      const regions = await pickBlock(wc, url, controller.signal, isLocalProject(url), existing, ids)
       if (controller.signal.aborted) return null
       this.win.webContents.focus()
       if (!regions?.length || this.active.doc !== doc || this.active.tab.url !== url || wc.getURL() !== url) return null
@@ -773,7 +772,7 @@ export class Browser {
     else wc.reload()
   }
 
-  /** Screenshots are written straight to the data directory, no dialog. */
+  /** 用户明确要求保存时，将截图原图写入数据目录。 */
   async saveAgentScreenshot(buffer: Buffer, label: string, format: 'png' | 'jpeg' | 'webp' = 'png') {
     const dir = join(this.directory, 'screenshots')
     await mkdir(dir, { recursive: true })

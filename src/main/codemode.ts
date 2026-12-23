@@ -22,7 +22,7 @@ const format = (value: unknown) => typeof value === 'string' ? value : JSON.stri
 
 export function capabilities(request: ChatRequest) {
   return `直接调用工具完成操作。browser 操作网页和发起 HTTP/HTTPS 请求，read、find、grep、write、edit 处理文本，rm 删除文件，bash 在工作目录执行命令，ffmpeg 处理本地音视频和图片，plan 维护多步计划，task 委派独立只读分析。简单问题直接回答。
-正常编写和修改代码（含网络请求逻辑）、构建项目、运行项目测试和启动服务不受影响。开发中需要你访问页面或直接请求接口验证时，仍必须用 browser，不得编写或运行脚本代替。
+用户要求本地开发时，可以编写和修改代码（含网络请求逻辑）、构建项目、运行项目测试和启动服务。开发中需要你访问页面或直接请求接口验证时，仍必须用 browser，不得编写或运行脚本代替。
 当前系统 ${process.platform}，bash 工具实际运行 ${shellName}。启动服务、监听或用户要求后台执行时，bash 传 run_in_background=true，不要用 &、nohup、start 或其他脱离进程树的方式。启动仅说明进程已创建，用 background 的 output 核对日志和状态。跨轮先 list 查本对话的任务，再按 id 查看或停止。
 多步骤工作先用 plan 提交整份可执行计划，第一项 in_progress，其余 pending。每项对应一次工具批次，成功后自动完成，再按原文把下一项改为 in_progress。失败先核对原因，不虚报完成。
 可独立的只读分析用 task 并行委派给子 Agent，每轮最多 4 个，description 写明分工，prompt 给足上下文。网页分析先由主任务 get text。核对各份摘要后统一答复。简单问题无需规划或委派。
