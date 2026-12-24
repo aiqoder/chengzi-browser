@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { WebContents } from 'electron'
+import { withTimeout } from './with-timeout'
 
 export interface NetworkEntry {
   id: string
@@ -239,19 +240,14 @@ export class CdpSession {
     if (this.consoles.length > limit) this.consoles.shift()
   }
 
-  private async send(method: string, params?: any, timeoutMs = 20_000): Promise<any> {
+  private async send(method: string, params?: any, timeoutMs = 20_000, signal?: AbortSignal): Promise<any> {
     if (this.disposed || this.wc.isDestroyed()) throw new Error('网页已关闭')
     if (!this.dbg.isAttached()) throw new Error('调试通道已断开，请重新加载页面')
     // CDP 在页面被对话框、断点或导航阻塞时会永不回包，必须限时
-    const call = this.dbg.sendCommand(method, params)
-    if (!timeoutMs) return call
-    let timer: NodeJS.Timeout | undefined
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(
-        `${method} 超时（${timeoutMs}ms）。页面可能被对话框、断点或导航阻塞`
-      )), timeoutMs)
-    })
-    return Promise.race([call, timeout]).finally(() => clearTimeout(timer))
+    const call = () => this.dbg.sendCommand(method, params)
+    if (!timeoutMs) return call()
+    return withTimeout(call, timeoutMs,
+      `${method} 超时（${timeoutMs}ms）。页面可能被对话框、断点或导航阻塞`, signal)
   }
 
   // ---------- 网络 ----------
@@ -624,7 +620,7 @@ export class CdpSession {
   /** Capture beyond the viewport, which capturePage() cannot do. */
   async capture(options: {
     fullPage?: boolean; clip?: { x: number; y: number; width: number; height: number }
-    format?: 'png' | 'jpeg' | 'webp'; quality?: number
+    format?: 'png' | 'jpeg' | 'webp'; quality?: number; signal?: AbortSignal
   }) {
     const format = options.format ?? 'png'
     const params: Record<string, unknown> = {
@@ -637,17 +633,19 @@ export class CdpSession {
     try {
       // 页面未渲染（后台标签、窗口被遮挡）时 fromSurface 截图会永不回包，
       // 所以这里必须限时，超时就退回 Electron 自己的 capturePage
-      const shot = await this.send('Page.captureScreenshot', params, 8000)
+      const shot = await this.send('Page.captureScreenshot', params, options.fullPage ? 8000 : 3000, options.signal)
       const data = typeof shot?.data === 'string' ? shot.data : ''
-      if (data) return { buffer: Buffer.from(data, 'base64'), format, fullPage: !!options.fullPage }
+      if (!data) throw new Error('截图失败：浏览器未返回图像')
+      return { buffer: Buffer.from(data, 'base64'), format, fullPage: !!options.fullPage }
     } catch (error) {
-      if (options.clip) throw error
-      // 只有非元素截图才能回退（整页/视口都能用 capturePage 近似）
-      const image = await this.wc.capturePage()
+      options.signal?.throwIfAborted()
+      if (options.clip || this.disposed || this.wc.isDestroyed()) throw error
+      // 备用路径也依赖合成帧，后台页面可能一直不返回。元素截图不能回退到整个视口。
+      const image = await withTimeout(() => this.wc.capturePage(), 2000,
+        '截图超时，页面未返回图像。请改用 snapshot 或 get 读取页面内容。', options.signal)
       if (image.isEmpty()) throw new Error('截图失败：页面未渲染，请确认标签在前台可见')
       return { buffer: image.toPNG(), format: 'png' as const, fullPage: false }
     }
-    throw new Error('截图失败：浏览器未返回图像')
   }
 
   async startScreencast(options: { format?: 'jpeg' | 'png'; quality?: number; maxWidth?: number; maxHeight?: number; everyNthFrame?: number }) {

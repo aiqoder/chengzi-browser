@@ -13,6 +13,39 @@ interface Transfer {
   path?: string
 }
 
+function downloadHost(item: DownloadItem): string | undefined {
+  const url = item.getURL()
+  const chain = item.getURLChain()
+  if (httpUrl(url) && chain.every(httpUrl)) return new URL(url).hostname
+
+  // 网页生成的文件没有 HTTP 请求。只接受发起源自己的 Blob，不允许重定向绕过协议检查。
+  const inner = url.startsWith('blob:') && httpUrl(url.slice(5))
+  if (!inner || chain.some(step => step !== url)) return
+  const { origin, hostname } = new URL(inner)
+  if (origin === item.getInitiatorOrigin()) return hostname
+}
+
+// 移动「下载/打印」用 window.open 打开内联 PDF 或页面生成的 Blob。
+// 让原文档发起同源下载，保留登录态和 Blob 的访问权限。
+export function downloadInvoice(wc: WebContents, target: string): boolean {
+  const origin = 'https://shop.10086.cn'
+  const blob = target.startsWith(`blob:${origin}/`)
+  const pdf = target.startsWith(`${origin}/i/invoice/`) && /\.pdf$/i.test(new URL(target).pathname)
+  if (!blob && !pdf) return false
+  const page = URL.parse(wc.getURL())
+  if (page?.origin !== origin || page.pathname !== '/i/' ||
+      page.searchParams.get('f') !== 'myinvoice') return false
+  const code = `(() => {
+    if (location.href !== ${JSON.stringify(page.href)}) return
+    const link = document.createElement('a')
+    link.href = ${JSON.stringify(target)}
+    link.download = ${JSON.stringify(blob ? '电子发票.pdf' : '')}
+    link.click()
+  })()`
+  void wc.executeJavaScriptInIsolatedWorld(1004, [{ code }]).catch(() => console.warn('无法触发发票下载'))
+  return true
+}
+
 // Paths never come from the renderer. Downloads land straight in the data
 // directory; a native Save As would interrupt whatever the user is doing.
 export class Downloads {
@@ -39,7 +72,8 @@ export class Downloads {
 
   attach(ses: Session, allowed: () => boolean) {
     const start = (event: Electron.Event, item: DownloadItem, source?: WebContents) => {
-      if (!allowed() || !httpUrl(item.getURL()) || item.getURLChain().some(url => !httpUrl(url))) {
+      const host = allowed() && downloadHost(item)
+      if (!host) {
         event.preventDefault()
         return
       }
@@ -55,7 +89,7 @@ export class Downloads {
         // 目录不可写时没有更好的选择，只能让 Electron 退回默认行为
       }
       const info: Download = {
-        time: Date.now(), host: new URL(item.getURL()).hostname,
+        time: Date.now(), host,
         id: randomUUID(), name, status: 'progressing', received: 0, total: item.getTotalBytes()
       }
       const transfer: Transfer = { info, item, path, source: source?.id, session: ses }

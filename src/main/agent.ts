@@ -17,6 +17,7 @@ import type { Host, HostName } from './codemode'
 import { mediaCommands } from './ffmpeg-args'
 import { modelStream } from './model-stream'
 import { modelFor } from './model-catalog'
+import { withTimeout } from './with-timeout'
 
 export type Steer = (id: string, prompt: string) => void
 
@@ -43,6 +44,7 @@ const maxTasks = 4
 const maxTodos = 20
 // 由 SDK 在单次模型调用内退避重试，避免重跑已执行的工具或重复输出正文。
 const maxModelRetries = 2
+const stopGraceMs = 1000
 
 function history(request: ChatRequest, model: Model): Message[] {
   const timestamp = Date.now()
@@ -219,7 +221,9 @@ function browserTool(browser: BrowserAgent, host: Host, fallback: AbortSignal, v
         host.guard()
         const data = await browser.run(args, stop, parent)
         if (!(data instanceof BrowserScreenshot)) return external(data)
-        const image = vision ? await data.image().catch(() => undefined) : undefined
+        const image = vision
+          ? await withTimeout(() => data.image(), 5000, '生成截图预览超时', stop).catch(() => undefined)
+          : undefined
         stop.throwIfAborted()
         if (!image) {
           const status = data.saved ? '截图已保存' : '截图未保存到本地'
@@ -374,11 +378,15 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     ...provider,
     streamSimple: (target, context, stream) => provider.streamSimple(target, collapseSystemMessages(context), {
       ...stream, maxTokens: Math.min(stream?.maxTokens ?? maxOutput, maxOutput), cacheRetention: 'none',
+      signal: stream?.signal ? AbortSignal.any([signal, stream.signal]) : signal,
       identity: { attribution: null, userAgent: { custom: 'ChengziBrowser' } },
       fetch: (input, init) => {
+        signal.throwIfAborted()
         modelStart = performance.now()
         status = 0
-        return fetch(input, { ...init, redirect: 'error' })
+        const transport = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+        return fetch(input, { ...init, redirect: 'error',
+          signal: transport ? AbortSignal.any([signal, transport]) : signal })
       },
       onResponse: response => { status = response.status },
       onPayload: payload => {
@@ -400,9 +408,10 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     name: tool.name, label: tool.label, description: tool.description, executionMode: tool.executionMode,
     parameters: tool.parameters,
     async execute(callId, args, abort) {
+      if (signal.aborted) return result('已停止', true)
       if (tool.name === 'task' && ++tasks > maxTasks) return result('每轮最多 4 个子任务', true)
       if (++steps > maxSteps) return result('已达到工具执行上限', true)
-      return tool.execute(callId, args, abort)
+      return tool.execute(callId, args, abort ? AbortSignal.any([signal, abort]) : signal)
     }
   }))
   const { session } = await createAgentSession({
@@ -420,7 +429,15 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     }
   })
   const steering = new Map<string, string>()
-  const stop = () => { void session.abort() }
+  // 只在停止后计时。模型流或工具可能不响应取消，prompt 和 waitForIdle 共用一次清理期限。
+  let release!: () => void
+  const stopped = new Promise<void>(resolve => { release = resolve })
+  let stopTimer: NodeJS.Timeout | undefined
+  const stop = () => {
+    if (stopTimer) return
+    stopTimer = setTimeout(release, stopGraceMs)
+    void session.abort().catch(() => console.warn('中止 AI 会话失败'))
+  }
   let started = false
   session.subscribe(event => {
     if (signal.aborted) return
@@ -486,7 +503,10 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
-    await session.prompt(content, { images: parent ? undefined : images, expandPromptTemplates: false })
+    await Promise.race([
+      session.prompt(content, { images: parent ? undefined : images, expandPromptTemplates: false }),
+      stopped
+    ])
     signal.throwIfAborted()
     if (limit) throw new AgentLimitError(limit)
     const last = session.messages.findLast(message => message.role === 'assistant')
@@ -502,9 +522,13 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
     }
     return { summary: answer.trim().slice(0, 4000), steps, usage }
   } finally {
-    signal.removeEventListener('abort', stop)
-    await session.waitForIdle()
-    session.dispose()
+    try {
+      await Promise.race([session.waitForIdle(), stopped])
+    } finally {
+      signal.removeEventListener('abort', stop)
+      clearTimeout(stopTimer)
+      session.dispose()
+    }
   }
 }
 

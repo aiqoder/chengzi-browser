@@ -850,7 +850,7 @@ export function createBrowserAgent(
             throw new Error('无法获取截图元素的范围')
           }
         }
-        const shot = await session.capture({ fullPage: full || !!clip, clip, format, quality })
+        const shot = await session.capture({ fullPage: full || !!clip, clip, format, quality, signal: abort })
         const current = alive(abort)
         if (current.wc !== wc || current.doc !== live.doc) throw new Error('截图时网页已变化，请重新核对页面')
         const { buffer } = shot

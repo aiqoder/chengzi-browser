@@ -10,7 +10,7 @@ import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } 
 import { pageTitles, type ManagementPage } from '../shared/browser-extra'
 import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, LoginChange, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
 import { bindPlayer } from './player'
-import { Downloads } from './browser-downloads'
+import { downloadInvoice, Downloads } from './browser-downloads'
 import type { Providers } from './providers'
 import { Translations } from './translation'
 import { PageTranslator } from './page-translation'
@@ -60,6 +60,16 @@ const configured = new WeakSet<Session>()
 function partition(name: string): Session {
   const ses = session.fromPartition(name)
   if (!configured.has(ses)) {
+    if (name === webPartition) {
+      // Electron 会把中文应用名放进 UA，网页直接用 btoa 编码时会抛错。
+      // 首次创建普通标签前统一为 Chromium 的简化 UA，沿用当前平台和内核主版本。
+      const original = ses.getUserAgent()
+      const ua = original.replace(
+        /\(KHTML, like Gecko\) (?:\S+\/\S+ )?Chrome\/(\d+)(?:\.\d+){3} Electron\/\S+(?= Safari\/)/,
+        '(KHTML, like Gecko) Chrome/$1.0.0.0'
+      )
+      if (ua !== original) ses.setUserAgent(ua)
+    }
     ses.setPermissionCheckHandler(() => false)
     ses.setPermissionRequestHandler((_wc, _permission, respond) => respond(false))
     ses.setDevicePermissionHandler(() => false)
@@ -1279,8 +1289,9 @@ export class Browser {
       const target = webPageUrl(url || 'about:blank')
       const run = entry.lockedBy
       const allowed = () => live() && !this.cleaning && run === entry.lockedBy &&
-        (!run || this.runs.get(run)?.partition === entry.partition) && this.entries.length < this.limit
+        (!run || this.runs.get(run)?.partition === entry.partition)
       if (!target || player || !allowed()) return { action: 'deny' }
+      if (downloadInvoice(wc, target) || this.entries.length >= this.limit) return { action: 'deny' }
       return {
         action: 'allow',
         outlivesOpener: true,
@@ -1288,7 +1299,7 @@ export class Browser {
         createWindow: (options: Electron.WebContentsViewConstructorOptions) => {
           // Electron 要求返回原生创建的同一个 WebContents。容量变化时不得淘汰其他标签。
           const child = options.webContents!
-          if (!allowed() || child.session !== ses) {
+          if (!allowed() || this.entries.length >= this.limit || child.session !== ses) {
             child.setWindowOpenHandler(() => ({ action: 'deny' }))
             setImmediate(() => { if (!child.isDestroyed()) child.close({ waitForBeforeUnload: false }) })
             return child

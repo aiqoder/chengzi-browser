@@ -105,6 +105,8 @@ export class Assistant {
       forward?.(key, value)
     }
     const send = (event: ChatEvent) => {
+      // 超过停止等待时间后，旧工具仍可能回报进度，不能再写入已结束的对话。
+      if (this.running.get(id)?.controller !== controller) return
       if (event.type === 'steering') {
         if (delivered.has(event.messageId)) return
         delivered.add(event.messageId)
@@ -236,7 +238,7 @@ ${this.skills.prompt(request.skills)}`
       await pageAgent?.close(handoff || keep).catch(() => console.warn('AI 任务资源未完全清理'))
       this.sessions.delete(request.sessionId)
       this.running.delete(id)
-      send({ id, type: 'end' })
+      emit({ id, type: 'end' })
     }
   }
 }
