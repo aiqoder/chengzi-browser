@@ -907,9 +907,9 @@ footer { width:100%; max-width:calc(var(--measure) + 2 * var(--gutter)); margin-
 .controls .queue-action.ui-btn { flex:none; min-height:24px; padding:0 6px; font-size:12px; border-radius:5px; color:var(--secondary); border-color:var(--line); background:var(--soft) }
 .controls .queue-action.ui-btn:hover:not(:disabled) { background:var(--hover) }
 .unread.ui-btn { position:absolute; right:16px; bottom:100%; box-shadow:var(--shadow); background:var(--paper) }
-.watch-task { background:var(--soft); padding:6px 10px; border-radius:8px;
+.watch-task { padding:6px 4px; border-radius:6px;
   width:100%; margin-bottom:8px; gap:12px; font-size:12px; text-align:left }
-.watch-task:hover { box-shadow:inset 0 0 0 1px var(--accent) }
+.watch-task:hover .watch-link { text-decoration:underline; text-underline-offset:3px }
 .watch-task .agent-status { flex:none; max-width:65% }
 .watch-link { flex:none; margin-left:auto; color:var(--accent); font-weight:550; gap:4px }
 .watch-link svg { width:14px; height:14px }

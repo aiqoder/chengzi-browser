@@ -43,6 +43,7 @@ interface Entry {
   agent?: string // 本轮新建、结束时可回收
   activity?: AgentActivity
   lockedBy?: string // 当前任务独占，接手保留与操作锁相互独立
+  fixedViewport?: boolean // 本轮任务通过 resize 或 emulate 指定了视口
   /**
    * 文档代号：跨文档导航（含刷新）才换，同文档路由变化不换。
    * Agent 用它确认「还是我发起任务时的那一份文档」，ref 也只在这份文档里有效。
@@ -623,6 +624,7 @@ export class Browser {
     const entry = this.entries.find(e => e.tab.id === id)
     if (!entry?.view || !entry.lockedBy) throw new Error('任务标签不可用')
     entry.view.setBounds({ x: -width - 1, y: 0, width, height })
+    entry.fixedViewport = true
     return { requested: { width, height }, content: entry.view.getBounds() }
   }
 
@@ -657,6 +659,7 @@ export class Browser {
     for (const entry of this.entries) {
       if (entry.lockedBy !== run) continue
       delete entry.lockedBy
+      delete entry.fixedViewport
       delete entry.activity
       delete entry.agent
       entry.translator?.initialize()
@@ -1015,8 +1018,8 @@ export class Browser {
     if (!next || !this.area) return
     if (this.active.lockedBy) {
       this.picker?.abort()
-      // 分离的视图没有合成帧。让 Chromium 在窗口左侧之外渲染，保持任务原有视口。
-      const { width, height } = next.getBounds()
+      // 离屏渲染仍跟随网页区域，避免侧栏开合或调整窗口后预览出现留白。
+      const { width, height } = this.active.fixedViewport ? next.getBounds() : this.area
       next.setBounds({ x: -width - 1, y: 0, width, height })
       if (next.webContents.isFocused()) this.win.webContents.focus()
     } else next.setBounds(this.area)
