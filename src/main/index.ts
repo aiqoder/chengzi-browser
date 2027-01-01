@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, type WebContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, WebContentsView, type WebContents } from 'electron'
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Chat, ScheduledTask, Shortcut, Turn } from '../shared/types'
+import type { Chat, Rect, ScheduledTask, Shortcut, Turn } from '../shared/types'
 import { sessionOptions } from '../shared/context-window'
 import { applyEvent } from '../shared/turn'
 import { Schedules } from './schedules'
@@ -34,7 +34,7 @@ const shortcuts: Record<string, Shortcut> = {
 async function start() {
   await app.whenReady()
   const icon = join(app.isPackaged ? process.resourcesPath : app.getAppPath(), 'icon.png')
-  if (mac && !app.isPackaged) app.dock?.setIcon(icon)
+  if (mac && !app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'resources/icon-mac.png'))
   Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([
     { role: 'appMenu' }, { role: 'editMenu' },
     { label: '窗口', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { role: 'togglefullscreen' }] }
@@ -79,7 +79,35 @@ async function start() {
     })
   }
   bind(shell)
-  shell.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // 只允许外壳创建一个同源空白文档，Vue 将现有聊天组件挂到这个原生视图。
+  let panelView: WebContentsView | undefined
+  function disposePanel() {
+    const view = panelView
+    panelView = undefined
+    if (!view) return
+    if (!win.isDestroyed()) win.contentView.removeChildView(view)
+    if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
+  }
+  win.once('closed', disposePanel)
+  shell.setWindowOpenHandler(({ url, frameName }) => {
+    if (panelView || url !== 'about:blank' || frameName !== 'chengzi-assistant') return { action: 'deny' }
+    return {
+      action: 'allow',
+      createWindow(options: Electron.WebContentsViewConstructorOptions) {
+        const view = new WebContentsView({ webContents: options.webContents })
+        const child = view.webContents
+        child.setWindowOpenHandler(() => ({ action: 'deny' }))
+        child.on('will-navigate', event => event.preventDefault())
+        bind(child)
+        view.setVisible(false)
+        view.setBackgroundColor('#00000000')
+        view.setBorderRadius(12)
+        win.contentView.addChildView(view)
+        panelView = view
+        return child
+      }
+    }
+  })
   shell.on('will-navigate', event => event.preventDefault())
   shell.on('context-menu', (_event, { formControlType, isEditable, editFlags }) => {
     // 地址栏等普通文本框属于主窗口，网页视图有独立的右键菜单。
@@ -242,6 +270,21 @@ async function start() {
   handle('steer', (id, messageId, prompt) => assistant.steer(id, messageId, prompt))
   ipcMain.on('stop', (event, id) => { if (trusted(event)) assistant.stop(id) })
   ipcMain.on('bounds', (event, rect) => { if (trusted(event)) browser.bounds(rect) })
+  ipcMain.on('panelBounds', (event, rect: Rect | null) => {
+    if (!trusted(event) || !panelView || win.isDestroyed()) return
+    if (!rect) {
+      panelView.setVisible(false)
+      return
+    }
+    if (![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return
+    const [w, h] = win.getContentSize()
+    const width = Math.min(w, Math.max(1, Math.round(rect.width)))
+    const height = Math.min(h, Math.max(1, Math.round(rect.height)))
+    const x = Math.max(0, Math.min(w - width, Math.round(rect.x)))
+    const y = Math.max(0, Math.min(h - height, Math.round(rect.y)))
+    panelView.setBounds({ x, y, width, height })
+    if (!panelView.getVisible()) panelView.setVisible(true)
+  })
   ipcMain.on('themeSource', (event, source: unknown) => {
     if (trusted(event) && (source === 'system' || source === 'dark' || source === 'light')) {
       nativeTheme.themeSource = source
@@ -249,11 +292,12 @@ async function start() {
   })
   shell.on('did-start-navigation', event => {
     if (event.isMainFrame) {
+      disposePanel()
       assistant.stop()
       browser.bounds(null)
     }
   })
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => { win.maximize(); win.show() })
   let flushed = false
   win.on('close', event => {
     if (flushed) return

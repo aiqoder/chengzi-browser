@@ -379,3 +379,25 @@ test('子 Agent 只获得指定工具，浏览器收到只读子任务标识', a
   assert.ok(parentId)
   assert.ok(events.some(e => e.type === 'timeline' && e.step.task && e.step.id === parentId))
 })
+
+test('最大输出默认 16K，大上下文额度按剩余空间收紧', async t => {
+  const { sessionOptions } = await import('../src/shared/context-window.ts')
+  const { modelCapabilities } = await import('../src/main/model-catalog.ts')
+  const kimiCaps = modelCapabilities({ provider: 'openai', model: 'kimi-k3', hasKey: false, endpoint: 'https://api.moonshot.cn/v1' })
+  assert.equal(kimiCaps.maxOutput, 1_048_576)
+  assert.equal(sessionOptions(kimiCaps).maxOutput, 16_384)
+  assert.equal(sessionOptions(kimiCaps, { maxOutput: 384_000 }).maxOutput, 384_000)
+
+  const { options } = fixture()
+  options.config = { provider: 'openai', model: 'kimi-k3', hasKey: false, endpoint: 'http://localhost:11434/v1' }
+  options.request.maxOutput = 16_384
+  options.content = '汉'.repeat(30_000)
+  const captured: Request[] = []
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    captured.push(new Request(input, init))
+    return Response.json({ error: { message: 'stop after capture' } }, { status: 400 })
+  })
+  await assert.rejects(runAgent(options))
+  const body = await captured[0].json()
+  assert.ok(body.max_tokens > 0 && body.max_tokens < options.request.maxOutput)
+})

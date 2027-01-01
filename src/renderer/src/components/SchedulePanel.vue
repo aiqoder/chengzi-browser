@@ -2,7 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { ChevronLeft, Clock3, LoaderCircle, Pause, Pencil, Play, Plus, Sparkles, Square, Trash2 } from 'lucide-vue-next'
 import type { ScheduledTask, TaskChange, TaskSpec } from '../../../shared/types'
-import { act, api, cleanError, panel, state, toast } from '@/stores/browser'
+import { act, api, cleanError, state, toast } from '@/stores/browser'
 import { chats, persist } from '@/stores/conversations'
 import ScheduleForm from './ScheduleForm.vue'
 import ScheduleResults from './ScheduleResults.vue'
@@ -125,7 +125,7 @@ async function change(input: TaskChange) {
             <span class="spacer" />
             <UiButton size="tiny" quaternary @click="emit('compose', selected)"><Sparkles />让 AI 修改</UiButton>
           </div>
-          <button v-if="retained" class="takeover" @click="panel = ''; act({ type: 'switch', id: retained.id })">打开待接手的标签页组 ↗</button>
+          <button v-if="retained" class="takeover" @click="act({ type: 'switch', id: retained.id })">打开待接手的标签页组 ↗</button>
         </div>
         <ScheduleResults :tasks="tasks" :filter="filter" @result="emit('result', $event)" />
       </template>

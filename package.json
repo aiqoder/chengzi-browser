@@ -25,6 +25,7 @@
     "icon": "icon.png",
     "artifactName": "chengzi-browser-${version}-${os}-${arch}.${ext}",
     "mac": {
+      "icon": "resources/icon-mac.png",
       "category": "public.app-category.productivity",
       "target": "dmg",
       "identity": "-",

@@ -59,7 +59,7 @@ watch(() => props.running && visible.value.length > 0 && props.steps.some(step =
 </script>
 
 <template>
-  <div v-if="plan?.length || steps.length" class="turn-process">
+  <div v-if="plan?.length || steps.length" class="turn-process" role="group" aria-label="执行时间线">
     <UiButton block quaternary size="tiny" class="process-head overview" :aria-expanded="expanded"
       :title="summary" @click="emit('update:collapsed', expanded)">
       <span class="clip label">{{ summary }}</span>
@@ -92,7 +92,11 @@ watch(() => props.running && visible.value.length > 0 && props.steps.some(step =
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
-  margin-bottom: 10px;
+  margin: 4px 0 16px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--soft);
   color: var(--dim);
   font-size: 13px;
   line-height: 1.5;
@@ -113,7 +117,7 @@ watch(() => props.running && visible.value.length > 0 && props.steps.some(step =
 .process-head:hover:not(:disabled) { background: var(--ec-canvas-inset, var(--hover)); color: var(--fg) }
 .count { font-size: 11px; color: var(--dim) }
 .chevron { color: var(--dim); transition: transform .18s }
-.events { margin: 0; padding: 0; list-style: none }
+.events { margin: 0; border-top: 1px solid var(--line); padding: 8px 0 2px; list-style: none }
 .failed { font-size: 11px; color: var(--bad) }
 .overview .label { text-align: left }
 .overview > svg { flex: none; width: 14px; height: 14px; color: var(--dim) }

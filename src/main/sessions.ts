@@ -26,7 +26,7 @@ export class Sessions {
             (chat.profile !== undefined && !/^p_[a-z0-9_]+$/.test(chat.profile))) continue
         delete chat.profile
         if ('mode' in chat.settings) delete chat.settings.mode
-        // 旧会话没有最大输出设置，按当时的默认 8K 补上。
+        // 旧会话没有最大输出设置时补上当前默认上限。
         if (!Number.isInteger(chat.settings.maxOutput)) chat.settings.maxOutput = DEFAULT_MAX_OUTPUT
         for (const turn of chat.turns) {
           if (turn.duration === undefined) {

@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { useIntervalFn, useResizeObserver } from '@vueuse/core'
 import { ArrowUp, ChevronDown, Globe2, NotebookPen, Pencil, Plus, Search, Sparkles, Tv, X } from 'lucide-vue-next'
 import { siBilibili, siGithub, siNotion, siYoutube, siZhihu, siWikipedia, siDouban, siBaidu } from 'simple-icons'
-import { act, engine, engines, manage, model, navigate, saved, state } from '@/stores/browser'
+import { act, engine, engines, manage, model, navigate, state } from '@/stores/browser'
 import { chats } from '@/stores/conversations'
 import { internalPages } from '../../../shared/browser-extra'
 import { playerHome } from '../../../shared/addresses'
@@ -20,7 +20,7 @@ const greeting = computed(() => {
   const h = now.value.getHours()
   return h < 6 ? '夜深了' : h < 11 ? '早上好' : h < 14 ? '中午好' : h < 18 ? '下午好' : '晚上好'
 })
-const ai = saved('home-ai', false)
+const ai = ref(true)
 const text = ref('')
 const field = ref<HTMLTextAreaElement>()
 const icons: Record<string, typeof siGithub> = {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { useElementSize, useResizeObserver } from '@vueuse/core'
+import { useResizeObserver } from '@vueuse/core'
 import { LockKeyhole, MessageCircle, MousePointer2 } from 'lucide-vue-next'
 import type { Tab } from '../../../shared/types'
 import { api } from '@/stores/browser'
@@ -12,7 +12,6 @@ defineEmits<{ chat: [] }>()
 const preview = ref<{ image?: string; text?: string }>({})
 const viewport = ref<HTMLElement>()
 const frame = ref<HTMLElement>()
-const frameSize = useElementSize(frame)
 const ratio = ref(1)
 const activity = computed(() => props.tab.activity)
 // done 只是单步完成，下一步开始前仍由同一任务持有页面。
@@ -34,9 +33,6 @@ const marker = computed(() => {
   if (x >= 1 || y >= 1 || x + width <= 0 || y + height <= 0) return
   return {
     nearBottom: y + height > .8,
-    // 以截图中心为原点，判断目标到提示文字的距离，兼容手机预览的留白。
-    nearCenter: Math.max(x - .5, .5 - x - width) * frameSize.width.value < 150 &&
-      Math.max(y - .5, .5 - y - height) * frameSize.height.value < 40,
     style: { left: x * 100 + '%', top: y * 100 + '%', width: width * 100 + '%', height: height * 100 + '%' }
   }
 })
@@ -113,7 +109,7 @@ onUnmounted(() => {
       <LockKeyhole /><strong class="clip">{{ tab.title }}</strong>
       <span class="muted">{{ tab.error || (tab.url ? '正在获取页面画面…' : '任务结束后自动解锁') }}</span>
     </div>
-    <MeteorShower v-if="operating" :avoid-center="!!preview.image && marker?.nearCenter" />
+    <MeteorShower v-if="operating" />
     <div class="row banner" :class="{ above: preview.image && marker?.nearBottom }">
       <span class="row privacy"><LockKeyhole />只读预览</span>
       <AgentStatus :activity="activity" />

@@ -50,6 +50,7 @@ const openRef = computed({
   get: () => props.open,
   set: (value: boolean) => emit('update:open', value)
 })
+const owner = computed(() => props.anchor?.ownerDocument ?? document)
 const anchorRef = computed<HTMLElement | null>(() => props.anchor)
 
 const { style: popStyle, prepare } = useAnchoredPop(
@@ -76,7 +77,7 @@ watch(
 )
 
 useEventListener(
-  document,
+  owner,
   'pointerdown',
   (event: PointerEvent) => {
     if (!props.open || !props.autoClose) return
@@ -88,7 +89,7 @@ useEventListener(
     const el = target instanceof Element ? target : target.parentElement
     const hit = el?.closest('.ui-popover')
     if (hit && popRef.value) {
-      const stack = [...document.querySelectorAll('.ui-popover')]
+      const stack = [...owner.value.querySelectorAll('.ui-popover')]
       if (stack.indexOf(hit) > stack.indexOf(popRef.value)) return
     }
     emit('update:open', false)
@@ -100,7 +101,7 @@ defineExpose({ popRef })
 </script>
 
 <template>
-  <Teleport to="body">
+  <Teleport :to="owner.body">
     <div v-if="open" ref="popRef" class="ui-popover" :style="popStyle" @pointerdown.stop>
       <slot />
     </div>

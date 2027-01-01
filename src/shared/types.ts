@@ -254,6 +254,7 @@ export interface Bridge {
   state(): Promise<BrowserState>
   act(action: BrowserAction): Promise<void>
   bounds(rect: Rect | null): void
+  panelBounds(rect: Rect | null): void
   setThemeSource(source: 'system' | 'dark' | 'light'): void
   preview(id: string): Promise<string>
   pickBlock(id: string | null, existing?: import('./element-selection').RegionId[]): Promise<import('./element-selection').ElementSelection | null>

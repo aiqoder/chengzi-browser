@@ -20,7 +20,7 @@ export function useAnchoredPop(
     position: 'fixed',
     zIndex
   })
-  let listening = false
+  let listening: Window | undefined
   let observer: ResizeObserver | null = null
 
   function sizeStyle(rect: DOMRect): Pick<CSSProperties, 'minWidth' | 'width' | 'maxWidth'> {
@@ -39,6 +39,7 @@ export function useAnchoredPop(
     const trigger = anchor.value
     if (!trigger) return
     const rect = trigger.getBoundingClientRect()
+    const viewport = trigger.ownerDocument.defaultView ?? window
     const node = pop.value
     const margin = 8
     const height = node?.offsetHeight ?? 0
@@ -46,15 +47,15 @@ export function useAnchoredPop(
     const width = matchWidth()
       ? rect.width
       : Math.min(compact ? naturalWidth : Math.max(rect.width, naturalWidth), capWidth)
-    const spaceBelow = window.innerHeight - rect.bottom - margin
+    const spaceBelow = viewport.innerHeight - rect.bottom - margin
     const spaceAbove = rect.top - margin
     const openUp = height > 0 && spaceBelow < height && spaceAbove > spaceBelow
     const available = Math.max(120, openUp ? spaceAbove - gap : spaceBelow - gap)
     let top = openUp ? rect.top - gap - height : rect.bottom + gap
-    const maxTop = Math.max(margin, window.innerHeight - margin - height)
+    const maxTop = Math.max(margin, viewport.innerHeight - margin - height)
     top = Math.min(Math.max(margin, top), maxTop)
     let left = rect.left
-    if (left + width > window.innerWidth - margin) left = window.innerWidth - margin - width
+    if (left + width > viewport.innerWidth - margin) left = viewport.innerWidth - margin - width
     left = Math.max(margin, left)
     style.value = {
       position: 'fixed',
@@ -83,7 +84,7 @@ export function useAnchoredPop(
   function onKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || !open.value || !pop.value) return
     // 只让最上层（后打开的）浮层响应 Esc，避免二级弹窗连同父层一起关掉。
-    const top = [...document.querySelectorAll('.ui-popover')].at(-1)
+    const top = [...pop.value.ownerDocument.querySelectorAll('.ui-popover')].at(-1)
     if (top && top !== pop.value) return
     event.preventDefault()
     event.stopPropagation()
@@ -92,10 +93,10 @@ export function useAnchoredPop(
 
   function bind(): void {
     if (listening) return
-    listening = true
-    window.addEventListener('scroll', place, true)
-    window.addEventListener('resize', place)
-    window.addEventListener('keydown', onKeydown, true)
+    listening = anchor.value?.ownerDocument.defaultView ?? window
+    listening.addEventListener('scroll', place, true)
+    listening.addEventListener('resize', place)
+    listening.addEventListener('keydown', onKeydown, true)
     if (pop.value) {
       observer = new ResizeObserver(() => place())
       observer.observe(pop.value)
@@ -104,12 +105,12 @@ export function useAnchoredPop(
 
   function unbind(): void {
     if (!listening) return
-    listening = false
     observer?.disconnect()
     observer = null
-    window.removeEventListener('scroll', place, true)
-    window.removeEventListener('resize', place)
-    window.removeEventListener('keydown', onKeydown, true)
+    listening.removeEventListener('scroll', place, true)
+    listening.removeEventListener('resize', place)
+    listening.removeEventListener('keydown', onKeydown, true)
+    listening = undefined
   }
 
   watch(

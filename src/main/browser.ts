@@ -1024,7 +1024,7 @@ export class Browser {
       if (next.webContents.isFocused()) this.win.webContents.focus()
     } else next.setBounds(this.area)
     if (this.attached !== next) {
-      this.win.contentView.addChildView(next)
+      this.win.contentView.addChildView(next, 0) // 网页始终位于浮动助手下方
       next.setVisible(true)
       this.attached = next
     }

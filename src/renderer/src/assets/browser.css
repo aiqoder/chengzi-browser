@@ -84,7 +84,10 @@ main { display:flex; flex-direction:column; height:100vh }
 .finder small { min-width:34px; text-align:center; white-space:nowrap }
 .finder .ico { width:26px; height:26px; border-radius:50% }
 .workspace { display:flex; flex:1; min-height:0 }
-.side { position:relative; flex:none }
+.assistant-popup { position:fixed; max-width:calc(100vw - 24px); z-index:4; padding:4px; border-radius:12px;
+  background:color-mix(in srgb,var(--paper) 92%,var(--ink)); box-shadow:0 0 0 1px var(--line),0 8px 28px #0003 }
+.assistant-popup.native { max-width:none }
+.assistant-popup.dragging,.assistant-popup.dragging * { cursor:grabbing; user-select:none }
 .handle { position:absolute; top:0; bottom:0; left:0; width:6px; cursor:col-resize; touch-action:none; z-index:3 }
 .handle:hover,.resizing .handle { border-left:2px solid var(--focus) }
 .resizing * { cursor:col-resize }

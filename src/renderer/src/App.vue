@@ -30,6 +30,7 @@ import HttpAuthDialog from '@/components/HttpAuthDialog.vue'
 import Manager from '@/components/Manager.vue'
 import FeedbackHost from '@/components/ui/FeedbackHost.vue'
 import TooltipLayer from '@/components/ui/TooltipLayer.vue'
+import { useAssistantView } from './assistantView'
 import orange from '@/assets/orange.svg'
 
 useThemeStore()
@@ -59,6 +60,8 @@ async function togglePicker(target?: ElementSelection) {
       return
     }
     picking.value = true
+    // 等助手移出选区后再开始选取。
+    await nextTick()
     const existing = target?.regions.map(({ number, selectionId }) => ({ number, selectionId }))
     const block = await api.pickBlock(tab.id, existing)
     if (block && active.value?.id === block.tabId) assistant.value?.selectElements(block, target)
@@ -69,11 +72,37 @@ const finder = ref<HTMLInputElement>()
 const finding = ref(false)
 const query = ref('')
 const matches = ref({ index: 0, count: 0 })
-const { width } = useWindowSize()
+const { width, height } = useWindowSize()
 const defaultWidth = 452
 const preferred = saved('panelWidth', defaultWidth)
 const clampWidth = (size: number) => Math.min(Math.max(size, 334), Math.floor(width.value * .49))
 const panelWidth = computed(() => clampWidth(preferred.value))
+const panelHeight = computed(() => Math.min(800, Math.round(height.value * .76)))
+const panelPosition = ref<{ right: number; top: number }>()
+const panelRight = computed(() => Math.max(12, Math.min(panelPosition.value?.right ?? 12, width.value - panelWidth.value - 12)))
+const panelTop = computed(() => {
+  const space = height.value - panelHeight.value
+  return Math.max(12, Math.min(panelPosition.value?.top ?? space / 2, space - 12))
+})
+const drag = ref<{ id: number; x: number; y: number }>()
+// 选区模式立即让出网页。
+const panelOpen = computed(() => !!panel.value && !picking.value)
+const panelHost = useAssistantView()
+const panelFrame = ref<HTMLElement>()
+const panelRect = computed(() => ({
+  x: Math.round(width.value - panelRight.value - panelWidth.value), y: Math.round(panelTop.value),
+  width: panelWidth.value, height: panelHeight.value
+}))
+const panelReady = panelOpen
+const inlineStyle = computed(() => {
+  const box = panelRect.value
+  const origin = panelHost ? box : { x: 0, y: 0 }
+  return {
+    width: box.width + 'px', height: box.height + 'px',
+    left: (box.x - origin.x) + 'px', top: (box.y - origin.y) + 'px'
+  }
+})
+const resizeOrigin = ref({ x: 0, width: 0 })
 const resizing = ref(false)
 const broken = ref<Record<string, string>>({})
 const downloading = computed(() => downloads.value.filter(d => ['paused', 'progressing'].includes(d.status)).length)
@@ -124,6 +153,12 @@ const suggestions = computed<OmniSuggestion[]>(() => {
   return items
 })
 const suggesting = computed(() => suggestions.value.length > 0)
+const menuOpen = computed(() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value)
+if (panelHost) {
+  // 菜单和对话框在外壳中渲染，暂时让出层级，保留助手状态和网页焦点。
+  watch(() => panelOpen.value && !menuOpen.value && !dialog.value && !state.value.httpAuth ? panelRect.value : null,
+    rect => api.panelBounds(rect))
+}
 const collapsed = ref(new Set<string>())
 const groups = computed(() => new Map(state.value.groups.map(g => [g.id, g])))
 watch(groups, value => {
@@ -153,8 +188,26 @@ function showBookmarkMenu(event: MouseEvent, site?: Site) {
     y: event.clientY
   }
 }
+function startDrag(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0 || resizing.value || !panelFrame.value) return
+  panelFrame.value.setPointerCapture(event.pointerId)
+  drag.value = { id: event.pointerId, x: event.screenX + panelRight.value, y: event.screenY - panelTop.value }
+}
+function movePanel(event: PointerEvent) {
+  if (drag.value?.id !== event.pointerId) return
+  panelPosition.value = { right: drag.value.x - event.screenX, top: event.screenY - drag.value.y }
+}
+function startResize(event: PointerEvent) {
+  if (!event.isPrimary || event.button !== 0 || drag.value) return
+  const handle = event.currentTarget as HTMLElement
+  handle.setPointerCapture(event.pointerId)
+  resizeOrigin.value = { x: event.screenX, width: panelWidth.value }
+  resizing.value = true
+}
 function resize(event: PointerEvent) {
-  if (resizing.value) preferred.value = clampWidth(width.value - event.clientX)
+  if (!resizing.value) return
+  const size = resizeOrigin.value.width + resizeOrigin.value.x - event.screenX
+  preferred.value = clampWidth(Math.min(width.value - panelRight.value - 12, size))
 }
 function measure() {
   const rect = viewport.value?.getBoundingClientRect()
@@ -166,12 +219,12 @@ function measure() {
   api.bounds({ x, y, width, height })
 }
 useResizeObserver(viewport, measure)
-watch([panel, dialog, bookmarkDialog, finding, active, covered, showBookmarkBar], measure, { flush: 'post' })
+watch([dialog, bookmarkDialog, finding, active, covered, showBookmarkBar], measure, { flush: 'post' })
 /**
  * CSS 无法盖在 WebContentsView 之上，工具栏浮层和右键菜单都可能
  * 遮住页面区域，所以先截一帧再撤下原生视图，从菜单和弹窗后面看仍然是同一张页面。
  */
-watch([() => !!popup.value || !!tabMenu.value || !!bookmarkMenu.value || !!bookmarkDialog.value || suggesting.value,
+watch([() => menuOpen.value || (!panelHost && panelOpen.value),
   () => active.value?.id, () => active.value?.url, () => active.value?.error, () => active.value?.locked], async ([open], _, cleanup) => {
   backdrop.value = ''
   const tab = active.value
@@ -387,8 +440,7 @@ onMounted(async () => {
       <button v-if="showHome" class="ico" title="打开主页" @click="active?.url || active?.page ? create() : focusAddress()"><House /></button>
       <div class="omni">
         <form class="row omnibox" @submit.prevent="submit">
-          <small v-if="internalAddress && !editing" class="internal">应用内页面</small>
-          <Search v-else-if="!active?.url || editing" />
+          <Search v-if="!active?.url || editing" />
           <Code v-else-if="active.url.startsWith('view-source:')" />
           <button v-else-if="state.siteOrigin" type="button" class="ico site-controls" data-popup="site"
             :class="{ insecure: state.siteOrigin.startsWith('http:') }" :aria-expanded="popup === 'site'"
@@ -490,12 +542,14 @@ onMounted(async () => {
         </div>
         </div>
       </section>
-      <div :hidden="!panel" class="side" :style="{ width: panelWidth + 'px' }">
-        <ChatPanel ref="assistant" :picking="picking" @find="showFind" @add-region="togglePicker" />
-        <div class="handle" title="拖动调整宽度，双击恢复默认宽度"
-          @pointerdown="resizing = true; ($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
-          @lostpointercapture="resizing = false" @pointermove="resize" @dblclick="preferred = defaultWidth" />
-      </div>
+      <Teleport :to="panelHost || 'body'" :disabled="!panelHost">
+        <div ref="panelFrame" v-show="!!panel && !picking" :inert="!panel || picking" class="assistant-popup" :class="{ dragging: drag, resizing, native: panelHost }"
+          :style="inlineStyle" @pointermove="movePanel" @lostpointercapture.self="drag = undefined">
+          <ChatPanel ref="assistant" :ready="panelReady" :picking="picking" @drag-start="startDrag" @find="showFind" @add-region="togglePicker" />
+          <div class="handle" title="拖动调整宽度，双击恢复默认宽度"
+            @pointerdown="startResize" @lostpointercapture="resizing = false" @pointermove="resize" @dblclick="preferred = defaultWidth" />
+        </div>
+      </Teleport>
     </div>
     <ToolbarPopup v-if="popup" :key="popup" :kind="popup" @create="create" @find="showFind()" />
     <TabMenu v-if="tabMenu && menuTab" :key="`${tabMenu.id}:${tabMenu.x}:${tabMenu.y}`"
@@ -522,7 +576,6 @@ onMounted(async () => {
   .tab.working::after { animation:task-flow 2.4s linear infinite }
 }
 @keyframes task-flow { to { background-position:200% 0 } }
-.internal { color:var(--ec-accent); white-space:nowrap; font-weight:500 }
 .omni { position:relative; flex:1; min-width:0; display:flex; margin:0 7px }
 .omni .omnibox { flex:1; min-width:0; margin:0 }
 .omnibox .site-controls { width:26px; height:26px; margin-left:-9px; margin-right:-3px; background:var(--paper); color:var(--ink) }

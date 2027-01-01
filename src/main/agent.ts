@@ -6,7 +6,7 @@ import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messag
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy'
 import { createProvider, type Provider } from '@earendil-works/pi-ai/models'
 import { collapseSystemMessages } from '@earendil-works/pi-ai/utils/transcript'
-import { calculateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
+import { calculateContextTokens, estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate'
 import { arr, bool, int, map, obj, oneOf, opt, str, unknown as unknownSchema } from '@earendil-works/pi-schema'
 import type { ChatEvent, ChatRequest, ModelConfig, TimelineStep, TodoItem } from '../shared/types'
 import type { BrowserAgent } from './browser-agent'
@@ -291,6 +291,11 @@ function outputLimitError(limit: number) {
   return new AgentLimitError(`回答达到本次输出上限（${limit} token），请调大最大输出或上下文窗口，或降低思考强度`)
 }
 
+// 中文和工具 JSON 的字节密度高于 Pi 默认的 3.5 字符/token，额外收紧估算以免超出上游上下文或输出限制。
+function conservativeInputTokens(context: Parameters<typeof collapseSystemMessages>[0]) {
+  return Math.ceil(estimateContextTokens(collapseSystemMessages(context)).tokens * 1.6)
+}
+
 async function executeAgent(options: AgentOptions, provider: Provider, parent?: string, allowed?: readonly string[]): Promise<Output> {
   const { request, signal, send, content, system, host, images } = options
   const { id, sessionId } = request
@@ -376,33 +381,43 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   // 传输策略同时用于普通请求和 Pi 自动摘要，限制重定向并记录服务实际接收的输出预算。
   modelRuntime.registerNativeProvider({
     ...provider,
-    streamSimple: (target, context, stream) => provider.streamSimple(target, collapseSystemMessages(context), {
-      ...stream, maxTokens: Math.min(stream?.maxTokens ?? maxOutput, maxOutput), cacheRetention: 'none',
-      signal: stream?.signal ? AbortSignal.any([signal, stream.signal]) : signal,
-      identity: { attribution: null, userAgent: { custom: 'ChengziBrowser' } },
-      fetch: (input, init) => {
-        signal.throwIfAborted()
-        modelStart = performance.now()
-        status = 0
-        const transport = init?.signal ?? (input instanceof Request ? input.signal : undefined)
-        return fetch(input, { ...init, redirect: 'error',
-          signal: transport ? AbortSignal.any([signal, transport]) : signal })
-      },
-      onResponse: response => { status = response.status },
-      onPayload: payload => {
-        const { max_tokens, max_completion_tokens, thinking } = payload as {
-          max_tokens?: number; max_completion_tokens?: number
-          thinking?: { display?: string; budget_tokens?: number }
+    streamSimple: (target, context, stream) => {
+      // 按上下文实际剩余空间收紧输出预算，避免旧会话里遗留的超大 maxTokens 触发上游 400。
+      const inputTokens = conservativeInputTokens(context)
+      const fitOutput = Math.min(maxOutput, Math.max(1, model.contextWindow - inputTokens - 4096))
+      return provider.streamSimple(target, collapseSystemMessages(context), {
+        ...stream, maxTokens: Math.min(stream?.maxTokens ?? maxOutput, fitOutput), cacheRetention: 'none',
+        signal: stream?.signal ? AbortSignal.any([signal, stream.signal]) : signal,
+        identity: { attribution: null, userAgent: { custom: 'ChengziBrowser' } },
+        fetch: (input, init) => {
+          signal.throwIfAborted()
+          modelStart = performance.now()
+          status = 0
+          const transport = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+          return fetch(input, { ...init, redirect: 'error',
+            signal: transport ? AbortSignal.any([signal, transport]) : signal })
+        },
+        onResponse: response => { status = response.status },
+        onPayload: payload => {
+          const body = payload as {
+            max_tokens?: number; max_completion_tokens?: number
+            thinking?: { display?: string; budget_tokens?: number }
+          }
+          if (body.max_tokens !== undefined) body.max_tokens = Math.min(body.max_tokens, fitOutput)
+          if (body.max_completion_tokens !== undefined) {
+            body.max_completion_tokens = Math.min(body.max_completion_tokens, fitOutput)
+          }
+          outputLimit = body.max_completion_tokens ?? body.max_tokens ?? fitOutput
+          if (outputLimit <= 1 && maxOutput > 1) limit = '上下文剩余空间不足，请缩短输入或调大上下文窗口'
+          else if (body.thinking?.budget_tokens && body.thinking.budget_tokens >= outputLimit) {
+            limit = '思考预算已占满输出额度，请调大最大输出或上下文窗口，或关闭思考'
+          }
+          if (limit) throw new AgentLimitError(limit)
+          if (body.thinking?.display) body.thinking.display = 'omitted'
+          return body
         }
-        outputLimit = max_completion_tokens ?? max_tokens ?? maxOutput
-        if (outputLimit <= 1 && maxOutput > 1) limit = '上下文剩余空间不足，请缩短输入或调大上下文窗口'
-        else if (thinking?.budget_tokens && thinking.budget_tokens >= outputLimit) {
-          limit = '思考预算已占满输出额度，请调大最大输出或上下文窗口，或关闭思考'
-        }
-        if (limit) throw new AgentLimitError(limit)
-        if (thinking?.display) thinking.display = 'omitted'
-      }
-    })
+      })
+    }
   })
   const customTools: ToolDefinition[] = enabled.map(tool => ({
     name: tool.name, label: tool.label, description: tool.description, executionMode: tool.executionMode,

@@ -3,7 +3,7 @@ import { canAssist, droppedAddress } from '../../../shared/addresses'
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   ArrowDown, ArrowUp, CalendarClock, ChevronDown, Copy, ExternalLink, FileText, FolderOpen, FolderSearch, Globe2, History, ImagePlus, LoaderCircle,
-  ListOrdered, MessageCircle, MousePointer2, Newspaper, NotebookPen, PanelRightClose, RefreshCw, ScanText,
+  ListOrdered, MessageCircle, MousePointer2, Newspaper, NotebookPen, RefreshCw, ScanText,
   Pencil, Plus, Trash2, SquareDashedMousePointer, Settings2, Sparkles, Square, X
 } from 'lucide-vue-next'
 import { applyEvent, turnPrompt } from '../../../shared/turn'
@@ -26,8 +26,8 @@ import TurnProgress from './TurnProgress.vue'
 import TurnTimeline from './TurnTimeline.vue'
 import AnswerBody from './AnswerBody.vue'
 
-const props = defineProps<{ picking: boolean }>()
-const emit = defineEmits<{ find: [text: string]; addRegion: [selection: ElementSelection] }>()
+const props = defineProps<{ picking: boolean; ready: boolean }>()
+const emit = defineEmits<{ dragStart: [event: PointerEvent]; find: [text: string]; addRegion: [selection: ElementSelection] }>()
 const tools = computed(() => model.value?.provider === 'openai' || model.value?.provider === 'anthropic')
 const inFlight = new Map<string, { turn: Turn; owner: Chat; pauseQueue: boolean }>()
 const list = computed(() => chats.value.slice().sort((a,b) => b.updated - a.updated))
@@ -167,7 +167,12 @@ async function refreshOptions() {
   } catch (error) { toast(cleanError(error)) }
 }
 const chatting = computed(() => panel.value === 'chat')
-watch([service, chatting], () => { if (chatting.value && model.value) void refreshOptions() }, { immediate: true })
+// 收起过程中继续显示最后一个视图，避免聊天内容先消失。
+const displayedPanel = computed<string>(previous => panel.value || previous || 'chat')
+// 技能列表由主进程同步扫描磁盘，等原生视图完成展开和定位后再刷新。
+watch([service, () => props.ready && chatting.value], ([, ready]) => {
+  if (ready && model.value) void refreshOptions()
+}, { immediate: true, flush: 'post' })
 watch(options, (value, old) => {
   if (value === old && chat.value) persist(chat.value, true)
 }, { deep: true })
@@ -590,16 +595,16 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 </script>
 
 <template>
-  <aside ref="root" class="ai-panel" :class="{ chatting }" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
-    <header class="row">
-      <button v-if="chatting" class="row title" :aria-expanded="menu === 'history'" @click="toggleHistory"
+  <aside ref="root" class="ai-panel" :class="{ chatting: displayedPanel === 'chat' }" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
+    <header class="row" @pointerdown="!($event.target as Element).closest('button') && emit('dragStart', $event)">
+      <button v-if="displayedPanel === 'chat'" class="row title" :aria-expanded="menu === 'history'" @click="toggleHistory"
         :title="chat?.turns[0]?.prompt || '历史对话'">
         <span class="clip">{{ chat?.schedule?.title || chat?.turns[0]?.prompt || '新对话' }}</span><ChevronDown />
       </button>
       <strong v-else class="title">定时任务</strong>
-      <span class="spacer" />
+      <span class="spacer grip" title="拖动移动面板" />
       <nav class="row" aria-label="助手视图">
-        <template v-if="chatting">
+        <template v-if="displayedPanel === 'chat'">
           <button class="ico" title="新对话" @click="newChat"><Plus /></button>
           <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
           <button class="ico" title="定时任务" @click="panel = 'tasks'">
@@ -609,12 +614,12 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         <button v-else class="ico" title="返回聊天" @click="launch()">
           <MessageCircle /><i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
         </button>
-        <button class="ico" title="收起助手" @click="panel = ''"><PanelRightClose /></button>
+        <button class="ico" title="收起助手" @click="panel = ''"><X /></button>
       </nav>
     </header>
     <ChatHistory v-if="menu === 'history'" class="history-list" :list="list" :current="current" :pending="pending"
       @select="openChat" @close="toggleHistory" @remove="remove" />
-    <div v-show="chatting" class="chat-view" :inert="menu === 'history'">
+    <div v-show="displayedPanel === 'chat'" class="chat-view" :inert="menu === 'history'">
     <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
       <div v-if="!chat" class="intro">
         <h2>{{ !model ? '模型设置' : block ? '指定元素' : page?.url ? '当前网页' : '开始新对话' }}</h2>
@@ -648,7 +653,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             <img v-for="(image, index) in turn.images" :key="index" :src="imageURL(image)" alt="随消息发送的图片" />
           </div>
           <div v-if="editing === turn" class="revision">
-            <textarea v-model="revision" class="field" rows="4" maxlength="12000" aria-label="编辑提问" @keydown.esc="editing = undefined" />
+            <textarea v-model="revision" class="field" rows="4" maxlength="12000" aria-label="编辑提问" @keydown.esc.stop="editing = undefined" />
             <div class="row">
               <span class="spacer" />
               <UiButton size="small" @click="editing = undefined">取消</UiButton>
@@ -665,12 +670,12 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
             <time>{{ time(turn.started) }}</time>
           </div>
         </div>
+        <TurnTimeline :duration="turn.duration" :workspace="turn.workspace" :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
+          :collapsed="turn.collapsed"
+          @update:collapsed="collapse(turn, $event)"
+          @toggle="toggleStep(turn, $event)" @retry="send(turnPrompt(turn), 'retry', turn)" />
+        <ChatPlan v-if="turn !== latest && turn.plan?.length && turn.collapsed === false" :turn="turn" :running="false" />
         <div class="answer">
-          <TurnTimeline :duration="turn.duration" :workspace="turn.workspace" :steps="turn.steps" :plan="turn.plan" :running="pending.has(turn.id)"
-            :collapsed="turn.collapsed"
-            @update:collapsed="collapse(turn, $event)"
-            @toggle="toggleStep(turn, $event)" @retry="send(turnPrompt(turn), 'retry', turn)" />
-          <ChatPlan v-if="turn !== latest && turn.plan?.length && turn.collapsed === false" :turn="turn" :running="false" />
           <template v-for="(part, index) in answerParts(turn)" :key="index">
             <AnswerBody v-if="part.text" :workspace="turn.workspace" :text="part.text" :running="!part.prompt && pending.has(turn.id)" @click="clickLink" />
             <div v-if="part.prompt" class="question interjection"><small>插话</small>{{ part.prompt }}</div>
@@ -822,14 +827,14 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
       </div>
     </footer>
     </div>
-    <SchedulePanel v-show="panel === 'tasks'"
+    <SchedulePanel v-show="displayedPanel === 'tasks'"
       @compose="composeTask" @result="resume" />
   </aside>
 </template>
 
 <style scoped>
 .ai-panel { --gutter:14px; --measure:840px; height:100%; display:grid; grid-template: auto minmax(0,1fr) / minmax(0,1fr); min-width:0; outline:none; overflow:hidden;
-  background:var(--paper); border-left:1px solid var(--line); container-type:inline-size }
+  background:var(--paper); border-radius:8px; container-type:inline-size }
 .ai-panel.chatting {
   --paper:#141414; --chat-input:#191919; --ink:#f5f5f5; --chat-link:#8fbfff;
   --secondary:color-mix(in srgb,var(--ink) 76%,transparent);
@@ -845,7 +850,11 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 :global(html[data-theme="github-light"] .ai-panel.chatting) {
   --paper:#fcfcfc; --chat-input:white; --ink:#1c1c1c; --chat-link:#085ab2;
 }
-header { height:42px; padding:0 10px 0 14px; gap:4px }
+header { height:42px; padding:0 10px 0 14px; gap:4px; cursor:grab; touch-action:none; user-select:none; border-bottom:1px solid var(--line) }
+header .grip { min-width:36px; height:100%; display:grid; place-items:center }
+header .grip::before { content:''; width:30px; height:4px; border-radius:4px; background:var(--edge) }
+header .grip:hover::before { background:var(--muted) }
+header .title { min-width:0 }
 .title { font-size:16px; font-weight:590; line-height:24px; letter-spacing:-.32px; gap:5px; text-align:left }
 .title svg { width:13px; color:var(--muted) }
 .title:hover svg { color:var(--ink) }
@@ -865,7 +874,8 @@ nav svg { width:16px; height:16px; stroke-width:1.65 }
 .suggest:hover { background:var(--hover); color:var(--ink) }
 .suggest svg { color:var(--muted); width:15px; height:15px }
 article { max-width:var(--measure); margin:0 auto 20px }
-.question { white-space:pre-wrap; padding:8px 12px; background:var(--chat-input); border:1px solid var(--line);
+.question { width:fit-content; max-width:94%; margin-left:auto; white-space:pre-wrap; padding:8px 12px;
+  background:color-mix(in srgb,var(--accent) 10%,var(--chat-input)); border:1px solid var(--line);
   border-radius:10px; font-size:15px; line-height:24px; transition:border-color .15s }
 .prompt-group:hover .question { border-color:var(--edge) }
 .interjection { margin-block:14px }

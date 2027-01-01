@@ -17,6 +17,7 @@ const bridge: Bridge = {
   onUpdateStatus: fn => listen('updateStatus', fn),
   state: () => ipcRenderer.invoke('state'),
   act: action => ipcRenderer.invoke('act', action),
+  panelBounds: rect => ipcRenderer.send('panelBounds', rect),
   bounds: rect => ipcRenderer.send('bounds', rect),
   setThemeSource: source => ipcRenderer.send('themeSource', source),
   preview: id => ipcRenderer.invoke('preview', id),

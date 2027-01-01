@@ -60,6 +60,8 @@ async function choose(item: ReturnType<typeof describe>) {
   switching.value = true
   try {
     model.value = await api.activateProvider(item.id, item.modelId)
+    // 最大输出按新模型的默认值重置，不把上一个模型的大额度带过去。
+    maxOutput.value = defaults.value.maxOutput
     const next = selected.value
     const changes: string[] = []
     if (next.contextWindow !== contextWindow.value) changes.push(`上下文窗口 ${next.contextWindow}`)

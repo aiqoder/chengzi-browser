@@ -1,7 +1,7 @@
 import type { ModelCapabilities, SessionOptions } from './types'
 
 export const DEFAULT_CONTEXT_WINDOW = 200_000
-export const DEFAULT_MAX_OUTPUT = 8_192
+export const DEFAULT_MAX_OUTPUT = 16_384
 const FALLBACK_CONTEXT_LIMIT = 2_000_000
 const FALLBACK_OUTPUT_LIMIT = 1_000_000
 const CONTEXT_PRESETS = [8_000, 16_000, 32_000, 64_000, 128_000, 200_000, 256_000, 400_000, 512_000, 1_000_000]
@@ -21,8 +21,9 @@ export function sessionOptions(caps?: ModelCapabilities, saved?: Partial<Session
     validSize(saved?.contextWindow) ?? caps?.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
     caps?.contextWindow ?? FALLBACK_CONTEXT_LIMIT
   )
+  // 默认值取保守的 16K，目录里的 maxTokens 往往等于整个上下文窗口，只能当上限用。
   const maxOutput = Math.min(
-    validSize(saved?.maxOutput) ?? caps?.maxOutput ?? DEFAULT_MAX_OUTPUT,
+    validSize(saved?.maxOutput) ?? DEFAULT_MAX_OUTPUT,
     caps?.maxOutput ?? FALLBACK_OUTPUT_LIMIT, contextWindow
   )
   const levels = caps?.levels ?? []
