@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>网页概览</title>
+<style>
+  body { padding: 20px; font: 15px/1.6 system-ui; color: #194536; overflow-wrap: anywhere }
+  h1 { font-size: 22px }
+  button { border: none; background: #194536; color: white; padding: 8px 16px; border-radius: 8px }
+</style>
+<h1>网页概览</h1>
+<button>读取当前网页</button>
+<p role="status"></p>
+<script>
+  const output = document.querySelector('p')
+  document.querySelector('button').onclick = async () => {
+    try {
+      const page = await chengzi.page('({ title: document.title, count: document.links.length, text: document.body.innerText })')
+      const bytes = await chengzi.node(page.text)
+      output.textContent = `${page.title} · ${page.count} 个链接 · 正文 ${bytes} 字节`
+    } catch (error) {
+      output.textContent = error.message
+    }
+  }
+</script>
+</html>

@@ -10,6 +10,7 @@ import { applyEvent, turnPrompt } from '../../../shared/turn'
 import { isLocalProject, MAX_SELECTED_ELEMENTS, type SelectedElement, type ElementSelection } from '../../../shared/element-selection'
 import type { Chat, ChatRequest, ImageAttachment, ScheduledTask, Turn, TurnActivity } from '../../../shared/types'
 import { act, active, api, chatBadge, cleanError, copy, engine, engines, manage, markCompleted, mod, model, navigate, panel, saved, searchURL, state, taskBadge, toast } from '@/stores/browser'
+import { extensions } from '@/stores/extensions'
 import { addNote } from '@/stores/notes'
 import { canSteer, createChatQueue, type Outgoing } from '@/lib/chatQueue'
 import { chats, conversationsReady, defaults, forget, persist, service } from '@/stores/conversations'
@@ -152,11 +153,22 @@ function toggleHistory() {
   menu.value = menu.value === 'history' ? '' : 'history'
   if (!menu.value) focus()
 }
-function composeTask(task?: ScheduledTask) {
+const draftPluginId = ref<string>()
+const pluginId = computed(() => chat.value ? chat.value.pluginId : draftPluginId.value)
+const pluginName = computed(() => extensions.value.find(item => item.id === pluginId.value)?.name)
+function composeDraft(prompt: string, pluginId?: string) {
   if ((draft.value || shots.value.length || block.value) && !window.confirm('聊天里还有未发送的内容，清空并开始新对话吗？')) return
   panel.value = 'chat'
   newChat()
-  draft.value = task ? `请修改定时任务「${task.title}」（ID ${task.id}），` : '请创建一个定时任务，'
+  draftPluginId.value = pluginId
+  draft.value = prompt
+}
+function composePlugin(id?: string) {
+  if (id) composeDraft(`请修改橙子浏览器插件（ID ${id}），`, id)
+  else composeDraft('请为橙子浏览器创建一个插件，适用网站是')
+}
+function composeTask(task?: ScheduledTask) {
+  composeDraft(task ? `请修改定时任务「${task.title}」（ID ${task.id}），` : '请创建一个定时任务，')
 }
 async function refreshOptions() {
   const key = service.value
@@ -165,6 +177,15 @@ async function refreshOptions() {
     if (key !== service.value) return
     skills.value = items
   } catch (error) { toast(cleanError(error)) }
+}
+const viewTabs = ref<HTMLElement>()
+function switchTab(event: KeyboardEvent) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 'chat' : event.key === 'End' ? 'tasks'
+    : panel.value === 'chat' ? 'tasks' : 'chat'
+  panel.value = next
+  document.getElementById('tab-' + next)?.focus()
 }
 const chatting = computed(() => panel.value === 'chat')
 // 收起过程中继续显示最后一个视图，避免聊天内容先消失。
@@ -268,6 +289,7 @@ function onScroll() {
   if (pinned) unread.value = false
 }
 function newChat() {
+  draftPluginId.value = undefined
   selectionVersion++
   remember()
   block.value = undefined
@@ -286,6 +308,7 @@ function targetPage(id: string, selection?: ElementSelection) {
     // 不打断原任务，保留用户刚输入的内容。
     remember()
     current.value = ''
+    draftPluginId.value = undefined
     fresh.value = newOptions()
     unread.value = false
   }
@@ -322,7 +345,7 @@ function resume(id: string) {
   if (!selected) return
   openChat(selected)
 }
-defineExpose({ launch, resume, targetPage, selectElements })
+defineExpose({ composePlugin, launch, resume, targetPage, selectElements })
 // 启动时模型、目录和历史异步载入。用户已开始新对话或指定目标时，不能抢走焦点。
 let firstOpen = true
 async function resumeLast() {
@@ -344,7 +367,7 @@ watch(panel, (view, previous) => {
     if (!previous && !current.value) void resumeLast()
     restore()
   }
-  if (view) focus()
+  if (view && !viewTabs.value?.contains(document.activeElement)) focus()
 })
 function scroll(force = true) {
   if (panel.value !== 'chat') return
@@ -359,6 +382,7 @@ function openChat(c: Chat) {
   menu.value = ''
   if (c.id === current.value) return focus()
   remember()
+  draftPluginId.value = undefined
   current.value = c.id
   block.value = undefined
   draft.value = ''
@@ -371,15 +395,25 @@ function remove(c: Chat, lastPair = false) {
   const message = c.schedule ? '删除对话及对应的任务执行结果？' : lastPair
     ? '删除最后一轮问答并结束此会话的后台任务？' : '删除这条对话？'
   if (!window.confirm(message)) return
-  queue.clear(c.id)
-  c.turns.forEach(t => { if (pending.value.has(t.id)) api.stop(t.id) })
-  forget(c)
-  targets.value.delete(c.id)
-  positions.delete(c.id)
-  if (current.value !== c.id) return
+  discardChats(new Set([c.id]), lastPair)
+  void api.deleteSession(c.id).catch(error => toast(cleanError(error)))
+}
+onUnmounted(api.onSchedulesChanged(({ removed }) => {
+  if (removed) discardChats(new Set(removed), true)
+}))
+function discardChats(ids: Set<string>, keepDraft: boolean) {
+  for (const c of chats.value) {
+    if (!ids.has(c.id)) continue
+    queue.clear(c.id)
+    c.turns.forEach(t => { if (pending.value.has(t.id)) api.stop(t.id) })
+    targets.value.delete(c.id)
+    positions.delete(c.id)
+  }
+  forget(ids)
+  if (!ids.has(current.value)) return
   const unsent = { text: draft.value, images: shots.value, skills: selectedSkills.value, selection: block.value }
   newChat()
-  if (lastPair) {
+  if (keepDraft) {
     draft.value = unsent.text
     shots.value = unsent.images
     selectedSkills.value = unsent.skills
@@ -516,13 +550,14 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
     await foldersReady
     if (chat.value || fresh.value !== target || block.value !== selection || targetId.value !== targetTabId) return
     const id = crypto.randomUUID()
-    chats.value.unshift({ id, service: service.value, name: model.value.model,
+    chats.value.unshift({ id, pluginId: draftPluginId.value, service: service.value, name: model.value.model,
       turns: [], settings: { ...fresh.value }, updated: Date.now() })
     const pinnedTab = targets.value.get('')
     if (pinnedTab) {
       targets.value.set(id, pinnedTab)
       targets.value.delete('')
     }
+    draftPluginId.value = undefined
     current.value = id
   }
   menu.value = ''
@@ -535,7 +570,7 @@ async function send(value = draft.value, mode: 'send' | 'steer' | 'retry' | 'rev
     c.turns.splice(index)
   }
   const message: Outgoing = {
-    ...c.settings, id: crypto.randomUUID(), sessionId: c.id, service: service.value, prompt, images,
+    ...c.settings, pluginId: c.pluginId, id: crypto.randomUUID(), sessionId: c.id, service: service.value, prompt, images,
     targetTabId, selectedElements: selection, skills: [...(retry?.skills ?? selectedSkills.value)],
     engine: engines[engine.value]
   }
@@ -596,36 +631,43 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 
 <template>
   <aside ref="root" class="ai-panel" :class="{ chatting: displayedPanel === 'chat' }" tabindex="-1" aria-label="橙子 AI" @keydown.esc="closeMenu">
-    <header class="row" @pointerdown="!($event.target as Element).closest('button') && emit('dragStart', $event)">
-      <button v-if="displayedPanel === 'chat'" class="row title" :aria-expanded="menu === 'history'" @click="toggleHistory"
-        :title="chat?.turns[0]?.prompt || '历史对话'">
-        <span class="clip">{{ chat?.schedule?.title || chat?.turns[0]?.prompt || '新对话' }}</span><ChevronDown />
-      </button>
-      <strong v-else class="title">定时任务</strong>
-      <span class="spacer grip" title="拖动移动面板" />
-      <nav class="row" aria-label="助手视图">
-        <template v-if="displayedPanel === 'chat'">
-          <button class="ico" title="新对话" @click="newChat"><Plus /></button>
-          <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
-          <button class="ico" title="定时任务" @click="panel = 'tasks'">
-            <CalendarClock /><i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
+    <header @pointerdown="!($event.target as Element).closest('button') && emit('dragStart', $event)">
+      <div class="row view-bar">
+        <nav ref="viewTabs" class="row" role="tablist" aria-label="助手视图" @keydown="switchTab">
+          <button id="tab-chat" class="row" role="tab" aria-controls="view-chat" :aria-selected="displayedPanel === 'chat'"
+            :tabindex="displayedPanel === 'chat' ? 0 : -1" @click="menu = ''; panel = 'chat'">
+            <MessageCircle />对话<i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
           </button>
-        </template>
-        <button v-else class="ico" title="返回聊天" @click="launch()">
-          <MessageCircle /><i v-if="chatBadge" class="badge" role="status" aria-label="有新回复" />
-        </button>
+          <button id="tab-tasks" class="row" role="tab" aria-controls="view-tasks" :aria-selected="displayedPanel === 'tasks'"
+            :tabindex="displayedPanel === 'tasks' ? 0 : -1" @click="panel = 'tasks'">
+            <CalendarClock />定时任务<i v-if="taskBadge" class="badge" role="status" aria-label="有新执行结果" />
+          </button>
+        </nav>
+        <span class="spacer grip" title="拖动移动面板" />
         <button class="ico" title="收起助手" @click="panel = ''"><X /></button>
-      </nav>
+      </div>
+      <div v-if="displayedPanel === 'chat'" class="row chat-bar">
+        <button class="row title" :aria-expanded="menu === 'history'" @click="toggleHistory"
+          :title="chat?.turns[0]?.prompt || '历史对话'">
+          <span class="clip">{{ chat?.schedule?.title || chat?.turns[0]?.prompt || '新对话' }}</span><ChevronDown />
+        </button>
+        <span class="spacer" />
+        <button class="ico" title="新对话" @click="newChat"><Plus /></button>
+        <button class="ico" title="历史对话" :aria-expanded="menu === 'history'" @click="toggleHistory"><History /></button>
+      </div>
     </header>
     <ChatHistory v-if="menu === 'history'" class="history-list" :list="list" :current="current" :pending="pending"
       @select="openChat" @close="toggleHistory" @remove="remove" />
-    <div v-show="displayedPanel === 'chat'" class="chat-view" :inert="menu === 'history'">
+    <div v-show="displayedPanel === 'chat'" id="view-chat" class="chat-view" role="tabpanel" aria-labelledby="tab-chat" :inert="menu === 'history'">
     <div ref="flow" class="flow" @click="menu = ''" @scroll="onScroll">
       <div v-if="!chat" class="intro">
-        <h2>{{ !model ? '模型设置' : block ? '指定元素' : page?.url ? '当前网页' : '开始新对话' }}</h2>
+        <h2>{{ !model ? '模型设置' : pluginId ? '修改插件' : block ? '指定元素' : page?.url ? '当前网页' : '开始新对话' }}</h2>
         <template v-if="!model">
           <p>请先在下方选择模型，或在设置中添加模型服务。</p>
           <button class="suggest" @click="manage('settings', 'model')"><Settings2 />配置模型服务</button>
+        </template>
+        <template v-else-if="pluginId">
+          <p>描述要修改的功能。发送后，当前模型可读取该插件的代码并直接保存修改。保存后插件会自动信任并启用。</p>
         </template>
         <template v-else-if="targetError">
           <p>{{ targetError }}，请重新选择或移除目标。</p>
@@ -751,6 +793,9 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
         <span class="row watch-link">接手页面<MousePointer2 /></span>
       </button>
       <div class="composer" @paste.capture="paste" @click.self="focus">
+        <div v-if="pluginId" class="row target" :title="pluginId">
+          <Pencil /><span class="clip">修改插件 · {{ pluginName || pluginId }}</span>
+        </div>
         <template v-if="block">
           <div class="row region-actions">
             <SquareDashedMousePointer />
@@ -827,7 +872,7 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
       </div>
     </footer>
     </div>
-    <SchedulePanel v-show="displayedPanel === 'tasks'"
+    <SchedulePanel id="view-tasks" role="tabpanel" aria-labelledby="tab-tasks" v-show="displayedPanel === 'tasks'"
       @compose="composeTask" @result="resume" />
   </aside>
 </template>
@@ -850,7 +895,18 @@ async function dispatch(c: Chat, message: Outgoing, retry?: Turn) {
 :global(html[data-theme="github-light"] .ai-panel.chatting) {
   --paper:#fcfcfc; --chat-input:white; --ink:#1c1c1c; --chat-link:#085ab2;
 }
-header { height:42px; padding:0 10px 0 14px; gap:4px; cursor:grab; touch-action:none; user-select:none; border-bottom:1px solid var(--line) }
+header { cursor:grab; touch-action:none; user-select:none }
+.view-bar,.chat-bar { height:42px; padding:0 10px 0 14px; gap:4px; border-bottom:1px solid var(--line) }
+.view-bar { padding-left:7px }
+nav { flex:none; gap:4px }
+nav button { position:relative; height:32px; padding:0 9px; gap:6px; border-radius:6px; color:var(--muted); font-size:14px }
+nav button:hover { color:var(--ink); background:var(--hover) }
+nav button[aria-selected=true] { color:var(--ink); font-weight:600 }
+nav button[aria-selected=true]::after { content:''; position:absolute; inset:auto 9px -5px; height:2px; border-radius:2px; background:var(--accent) }
+nav button[aria-selected=true] svg { color:var(--accent) }
+header .ico { width:26px; height:26px; border-radius:5px }
+header button[aria-expanded=true] { background:var(--hover); color:var(--ink) }
+header svg { width:16px; height:16px; stroke-width:1.65 }
 header .grip { min-width:36px; height:100%; display:grid; place-items:center }
 header .grip::before { content:''; width:30px; height:4px; border-radius:4px; background:var(--edge) }
 header .grip:hover::before { background:var(--muted) }
@@ -858,10 +914,6 @@ header .title { min-width:0 }
 .title { font-size:16px; font-weight:590; line-height:24px; letter-spacing:-.32px; gap:5px; text-align:left }
 .title svg { width:13px; color:var(--muted) }
 .title:hover svg { color:var(--ink) }
-nav { flex:none; gap:2px }
-nav .ico { position:relative; width:26px; height:26px; border-radius:5px }
-nav button[aria-expanded=true] { background:var(--hover); color:var(--ink) }
-nav svg { width:16px; height:16px; stroke-width:1.65 }
 .history-list { grid-area:2/1; z-index:2; background:var(--paper) }
 .chat-view { grid-area:2/1; display:flex; flex-direction:column; min-width:0; min-height:0 }
 .flow { flex:1; min-height:0; padding:8px var(--gutter) 0; overflow:auto; user-select:text; overflow-wrap:anywhere }

@@ -1,5 +1,5 @@
 export const pageTitles = {
-  bookmarks: '书签管理器', history: '历史记录', downloads: '下载记录', extensions: '扩展程序', notes: '阅读笔记', settings: '设置'
+  bookmarks: '书签管理器', history: '历史记录', downloads: '下载记录', extensions: '插件', notes: '阅读笔记', settings: '设置'
 }
 export type ManagementPage = keyof typeof pageTitles
 

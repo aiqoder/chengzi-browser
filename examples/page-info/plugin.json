@@ -1,0 +1,15 @@
+{
+  "id": "page-info",
+  "name": "网页概览",
+  "version": "1.1",
+  "icon": "📄",
+  "settings": [
+    { "key": "show", "type": "checkbox", "label": "显示网页角标", "default": true },
+    { "key": "text", "type": "text", "label": "角标文字", "default": "网页概览已启用" },
+    { "key": "side", "type": "select", "label": "角标位置", "options": ["左下角", "右下角"], "default": "右下角" },
+    { "key": "size", "type": "number", "label": "字号（像素）", "default": 14 }
+  ],
+  "description": "统计示例网页的标题、链接数和正文大小。",
+  "matches": ["https://*.example.com/*"],
+  "exclude": ["https://example.com/private/*"]
+}

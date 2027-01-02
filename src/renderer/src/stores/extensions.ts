@@ -1,29 +1,28 @@
 import { computed, ref } from 'vue'
-import { storeDetailId } from '../../../shared/webstore'
+import { matchesPlugin } from '../../../shared/extensions'
 import type { ExtensionChange, ExtensionItem } from '../../../shared/extensions'
-import { active, api, cleanError, manage, popup, toast } from './browser'
+import { active, api, cleanError, popup, toast } from './browser'
 
 export const extensions = ref<ExtensionItem[]>([])
-export const enabledExtensions = computed(() => extensions.value.filter(ext => ext.enabled))
+export const enabledExtensions = computed(() => extensions.value.filter(ext => ext.enabled && matchesPlugin(ext, active.value?.url ?? '')))
 export const extensionBusy = ref(false)
-export const storePage = computed(() => {
-  const id = storeDetailId(active.value?.url ?? '')
-  if (id) return { id, installed: extensions.value.some(item => item.id === id) }
-})
-
 export async function changeExtension(change?: ExtensionChange) {
   if (extensionBusy.value) return
   extensionBusy.value = true
-  if (change && !['pin', 'toggle'].includes(change.type)) popup.value = ''
+  if (change && !['pin', 'toggle', 'configure'].includes(change.type)) popup.value = ''
   try {
-    const before = extensions.value.length
+    const before = extensions.value
     extensions.value = await api.extensions(change)
-    if (change && extensions.value.length > before) toast('已添加扩展，刷新已打开的网页即可使用')
+    if (change?.type === 'import' && extensions.value.length > before.length) toast('插件已导入，请核对权限后启用')
+    if (change?.type === 'toggle' &&
+        before.find(item => item.id === change.id)?.enabled !== extensions.value.find(item => item.id === change.id)?.enabled) {
+      toast('刷新已打开的网页以应用更改')
+    }
+    return true
   } catch (error) { toast(cleanError(error)) }
   finally { extensionBusy.value = false }
 }
 
 export function runExtension(item: ExtensionItem) {
-  if (!item.action && !item.options) return manage('extensions')
-  void changeExtension({ type: item.action ? 'run' : 'options', id: item.id })
+  void changeExtension({ type: 'run', id: item.id })
 }

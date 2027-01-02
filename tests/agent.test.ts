@@ -401,3 +401,46 @@ test('最大输出默认 16K，大上下文额度按剩余空间收紧', async t
   const body = await captured[0].json()
   assert.ok(body.max_tokens > 0 && body.max_tokens < options.request.maxOutput)
 })
+
+// 真实场景里请求的 max_tokens 与模型 maxTokens 相等、且实际输出正好顶满（output == maxTokens），
+// pi 不会自作主张压缩重试，截断交由客户端续写。faux 按 4 字符 ≈ 1 token 估算 usage.output。
+const full = '甲'.repeat(32_768)
+
+function limitedFaux() {
+  return fauxProvider({ tokenSize: { min: 1, max: 1 }, models: [{ id: 'faux-1', maxTokens: 8192 }] })
+}
+
+test('输出达到上限被截断时自动续写并拼接完整回答', async () => {
+  const { options, events } = fixture()
+  const faux = limitedFaux()
+  const seen: string[] = []
+  faux.setResponses([
+    ctx => {
+      seen.push(JSON.stringify(ctx.messages.at(-1)))
+      return reply(fauxText(full), { stopReason: 'length' })
+    },
+    ctx => {
+      seen.push(JSON.stringify(ctx.messages.at(-1)))
+      return reply(fauxText('后半段'))
+    }
+  ])
+  await runWithProvider(options, faux.provider)
+  const text = events.filter(event => event.type === 'text').map(event => event.value).join('')
+  assert.equal(text, full + '后半段')
+  assert.ok(events.some(event => event.type === 'step' && /自动续写/.test(event.value)))
+  assert.match(seen[1], /继续输出剩余内容/)
+  assert.equal(faux.state.callCount, 2)
+})
+
+test('连续达到输出上限时在限定次数内报上限错误', async () => {
+  const { options } = fixture()
+  const faux = limitedFaux()
+  faux.setResponses([
+    reply(fauxText(full), { stopReason: 'length' }),
+    reply(fauxText(full), { stopReason: 'length' }),
+    reply(fauxText(full), { stopReason: 'length' }),
+    reply(fauxText(full), { stopReason: 'length' })
+  ])
+  await assert.rejects(runWithProvider(options, faux.provider), /回答达到本次输出上限（8192 token）/)
+  assert.equal(faux.state.callCount, 4)
+})

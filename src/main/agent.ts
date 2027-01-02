@@ -287,6 +287,9 @@ function taskTool(options: AgentOptions, provider: Provider): AgentTool<typeof t
 interface Output { summary: string; steps: number; usage: number }
 class AgentLimitError extends Error {}
 
+/** 单轮回答因输出上限被截断时，最多自动续写的次数。 */
+const maxOutputContinues = 3
+
 function outputLimitError(limit: number) {
   return new AgentLimitError(`回答达到本次输出上限（${limit} token），请调大最大输出或上下文窗口，或降低思考强度`)
 }
@@ -518,22 +521,38 @@ async function executeAgent(options: AgentOptions, provider: Provider, parent?: 
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
-    await Promise.race([
-      session.prompt(content, { images: parent ? undefined : images, expandPromptTemplates: false }),
-      stopped
-    ])
-    signal.throwIfAborted()
-    if (limit) throw new AgentLimitError(limit)
-    const last = session.messages.findLast(message => message.role === 'assistant')
-    if (last?.role === 'assistant' && last.stopReason === 'length') throw outputLimitError(outputLimit)
-    if (last?.role !== 'assistant' || last.stopReason !== 'stop' || !answer.trim()) {
-      // Retry only an explicit rejection of tool declarations, before any output or action.
-      if (withTools && !sentText && !rounds && (status === 400 || status === 422) &&
-          /(?:tools?.{0,60}(?:unsupported|not supported|not allowed)|(?:unsupported|not support|unknown).{0,60}tools?)/i.test(last?.errorMessage ?? '')) {
-        return executeAgent(options, provider, parent, [])
+    // 模型因输出上限（stopReason=length）截断时由客户端自动续写，而不是把已输出的半截回答作废。
+    const CONTINUE_PROMPT = '上一条回答因达到本次输出上限被截断。请紧接中断处继续输出剩余内容，不要重复已经输出的部分，也不要重新开头。'
+    const composed: string[] = []
+    let continues = 0
+    for (;;) {
+      await Promise.race([
+        session.prompt(continues ? CONTINUE_PROMPT : content, {
+          images: continues || parent ? undefined : images, expandPromptTemplates: false
+        }),
+        stopped
+      ])
+      signal.throwIfAborted()
+      if (limit) throw new AgentLimitError(limit)
+      const last = session.messages.findLast(message => message.role === 'assistant')
+      if (last?.role === 'assistant' && last.stopReason === 'length') {
+        composed.push(answer)
+        if (continues >= maxOutputContinues) throw outputLimitError(outputLimit)
+        continues++
+        if (!parent) send({ id, type: 'step', value: `回答达到输出上限（${outputLimit} token），自动续写（${continues}/${maxOutputContinues}）` })
+        continue
       }
-      if (status >= 400) throw new AgentLimitError(`模型请求失败（HTTP ${status}）· ${options.config.endpoint || model.baseUrl}`)
-      throw new Error('模型未返回完整回答')
+      if (last?.role !== 'assistant' || last.stopReason !== 'stop' || !(composed.join('') + answer).trim()) {
+        // Retry only an explicit rejection of tool declarations, before any output or action.
+        if (!continues && withTools && !sentText && !rounds && (status === 400 || status === 422) &&
+            /(?:tools?.{0,60}(?:unsupported|not supported|not allowed)|(?:unsupported|not support|unknown).{0,60}tools?)/i.test(last?.errorMessage ?? '')) {
+          return executeAgent(options, provider, parent, [])
+        }
+        if (status >= 400) throw new AgentLimitError(`模型请求失败（HTTP ${status}）· ${options.config.endpoint || model.baseUrl}`)
+        throw new Error('模型未返回完整回答')
+      }
+      answer = composed.join('') + answer
+      break
     }
     return { summary: answer.trim().slice(0, 4000), steps, usage }
   } finally {

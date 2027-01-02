@@ -22,11 +22,12 @@ export function persist(chat: Chat, immediate = false) {
   if (immediate) flush(chat)
   else if (!timers.has(chat.id)) timers.set(chat.id, window.setTimeout(() => flush(chat), 400))
 }
-export function forget(chat: Chat) {
-  clearTimeout(timers.get(chat.id))
-  timers.delete(chat.id)
-  chats.value = chats.value.filter(item => item.id !== chat.id)
-  void api.deleteSession(chat.id).catch(error => toast(cleanError(error)))
+export function forget(ids: Set<string>) {
+  for (const id of ids) {
+    clearTimeout(timers.get(id))
+    timers.delete(id)
+  }
+  chats.value = chats.value.filter(item => !ids.has(item.id))
 }
 window.addEventListener('pagehide', () => {
   for (const chat of chats.value) if (timers.has(chat.id)) flush(chat)

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PluginIcon from '@/components/PluginIcon.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import {
@@ -10,6 +11,7 @@ import {
   manage, marked, mod, navigate, popup, toast, type Popup
 } from '@/stores/browser'
 import { enabledExtensions, changeExtension, extensionBusy, runExtension } from '@/stores/extensions'
+import PluginSettings from './PluginSettings.vue'
 import DownloadsPanel from './DownloadsPanel.vue'
 import SitePopup from './SitePopup.vue'
 import TranslationPopup from './TranslationPopup.vue'
@@ -27,7 +29,9 @@ const zoom = computed(() => active.value?.zoom ?? 100)
 const site = marked.value
 const name = ref(site?.title || '')
 const folder = ref(site ? folderOf(site) : barFolder)
-const anchor = document.querySelector<HTMLElement>(`[data-popup="${props.kind}"]`)
+const plugin = computed(() => enabledExtensions.value.find(item => 'plugin-' + item.id === props.kind))
+const anchor = document.querySelector<HTMLElement>(`[data-popup="${props.kind}"]`) ??
+  (plugin.value ? document.querySelector<HTMLElement>('[data-popup="extensions"]') : null)
 let hover: number | undefined
 let trigger: HTMLElement | undefined
 
@@ -76,7 +80,7 @@ function keyboard(e: KeyboardEvent) {
     trigger?.focus()
     openSub(undefined)
   } else if (e.key === 'Escape') dismiss()
-  else if (props.kind === 'star') return
+  else if (props.kind === 'star' || plugin.value) return
   else if (e.key === 'ArrowRight' && target.dataset.sub) openSub(target.dataset.sub as typeof sub.value, target, true)
   else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
     const panel = flyout.value?.contains(target) ? flyout.value : main.value
@@ -125,7 +129,7 @@ onUnmounted(() => clearTimeout(hover))
         <button class="row option" data-sub="history" :aria-expanded="sub === 'history'"
           @click="openSub('history', $event.currentTarget as HTMLElement, true)"><History />历史记录<ChevronRight /></button>
         <button class="row option" @click="manage('downloads')"><Download />下载记录<small>{{ keys.downloads }}</small></button>
-        <button class="row option" @click="manage('extensions')"><Puzzle />扩展程序</button>
+        <button class="row option" @click="manage('extensions')"><Puzzle />插件</button>
         <button class="row option" @click="navigate('chengzi://mytv', true)"><Tv />橙子播放器</button>
         <button class="row option" data-sub="bookmarks" :aria-expanded="sub === 'bookmarks'"
           @click="openSub('bookmarks', $event.currentTarget as HTMLElement, true)"><BookMarked />书签和列表<ChevronRight /></button>
@@ -160,27 +164,44 @@ onUnmounted(() => clearTimeout(hover))
         <DownloadsPanel compact />
         <button class="row option all" @click="manage('downloads')">显示所有下载记录<ArrowRight /></button>
       </template>
-      <template v-else-if="kind === 'extensions'">
-        <div class="row heading"><strong>扩展程序</strong><span class="spacer" />
+      <template v-else-if="plugin">
+        <div class="row heading">
+          <PluginIcon :icon="plugin.icon" :size="24" />
+          <div class="spacer identity">
+            <strong class="clip">{{ plugin.name }}</strong>
+            <small class="clip">{{ plugin.id }} · v{{ plugin.version }}</small>
+          </div>
           <button class="ico" title="关闭" @click="dismiss"><X /></button>
         </div>
-        <div v-if="!enabledExtensions.length" class="caption">尚未启用扩展</div>
+        <PluginSettings :item="plugin" @saved="dismiss" />
+        <button v-if="plugin.hasPopup" class="row option all" :disabled="extensionBusy" @click="runExtension(plugin)">
+          打开插件<ArrowRight />
+        </button>
+      </template>
+      <template v-else-if="kind === 'extensions'">
+        <div class="row heading"><strong>插件</strong><span class="spacer" />
+          <button class="ico" title="关闭" @click="dismiss"><X /></button>
+        </div>
+        <div v-if="!enabledExtensions.length" class="caption">当前网页没有匹配的已启用插件</div>
         <div v-for="item in enabledExtensions" :key="item.id" class="row">
-          <button class="row option" :title="item.title" :disabled="item.disabled || extensionBusy" @click="runExtension(item)">
-            <img v-if="item.icon" :src="item.icon" width="18" height="18" alt=""><Puzzle v-else />
-            <span class="clip">{{ item.name }}</span><small v-if="item.badge">{{ item.badge }}</small>
+          <button class="row option" :title="item.name" :disabled="(!item.hasPopup && !item.settings) || extensionBusy"
+            @click="item.hasPopup ? runExtension(item) : popup = `plugin-${item.id}`">
+            <PluginIcon :icon="item.icon" />
+            <span class="clip">{{ item.name }}</span><small v-if="!item.hasPopup">自动运行</small>
           </button>
-          <button v-if="item.action" class="ico" :title="item.pinned ? '取消固定' : '固定到工具栏'" :disabled="extensionBusy"
+          <button v-if="item.settings" class="ico" :title="item.name + '设置'" :disabled="extensionBusy"
+            @click="popup = `plugin-${item.id}`"><Settings /></button>
+          <button v-if="item.settings || item.hasPopup" class="ico" :title="item.pinned ? '取消固定' : '固定到工具栏'" :disabled="extensionBusy"
             @click="changeExtension({ type: 'pin', id: item.id })">
             <PinOff v-if="item.pinned" /><Pin v-else />
           </button>
         </div>
         <hr>
-        <button class="row option all" @click="manage('extensions')">管理扩展程序<ArrowRight /></button>
+        <button class="row option all" @click="manage('extensions')">管理插件<ArrowRight /></button>
       </template>
       <SitePopup v-else-if="kind === 'site'" @dismiss="dismiss" />
       <TranslationPopup v-else-if="kind === 'translation'" />
-      <QuickSites v-else :kind="kind" />
+      <QuickSites v-else-if="kind === 'history' || kind === 'bookmarks'" :kind="kind" />
     </div>
     <div v-if="sub" ref="flyout" class="sheet flyout" @mouseenter="cancelHover">
       <QuickSites :kind="sub" />
@@ -202,6 +223,7 @@ onUnmounted(() => clearTimeout(hover))
 .star strong,.heading strong { font-size:16px; font-weight:550 }
 .star button,.ico { border-radius:24px }
 .star .primary { padding-inline:24px }
+.identity { min-width:0; display:grid; gap:2px; margin-left:10px }
 .heading { padding:4px 8px 8px 12px }
 .flyout { position:absolute; right:calc(100% - 3px); max-height:calc(100vh - 24px) }
 .sheet :deep(.option),.zoom { width:100%; padding:0 13px; gap:var(--item-gap); height:36px; border-radius:8px; text-align:left }

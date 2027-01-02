@@ -69,10 +69,7 @@ async function start() {
       else if (mac ? input.meta : input.control) {
         action = shortcuts[(input.shift && key !== '+' ? 'shift+' : '') + key]
       }
-      if (!action) {
-        if (wc !== shell && browser.extensions?.shortcut(input)) event.preventDefault()
-        return
-      }
+      if (!action) return
       event.preventDefault()
       shell.focus()
       shell.send('shortcut', action)
@@ -121,10 +118,19 @@ async function start() {
   })
   const schedules = new Schedules(directory, completed => {
     if (!shell.isDestroyed()) shell.send('schedulesChanged', { completed })
-  }, runScheduled)
+  }, runScheduled, task => {
+    const removed: string[] = []
+    try {
+      sessions.removeScheduled(task, id => removed.push(id))
+    } finally {
+      if (removed.length && !shell.isDestroyed()) shell.send('schedulesChanged', { removed })
+      for (const sessionId of removed) {
+        void background.clear({ sessionId }).catch(() => console.warn('无法结束已删除对话的后台任务'))
+      }
+    }
+  })
   const assistant = new Assistant(directory, schedules)
   const browser = new Browser(win, directory, bind, join(__dirname, '../preload/extensions.cjs'), assistant.providers)
-  await browser.ready
   const sessions = new Sessions(directory)
   let resetting = false
   let closing = false
@@ -192,7 +198,7 @@ async function start() {
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning', buttons: ['取消', '清除并退出'], defaultId: 0, cancelId: 0,
       message: '清除全部浏览数据和应用设置？',
-      detail: '将停止任务和下载，清除所有网站登录状态、已保存的账号和密码、已安装的扩展、标签、历史、书签、对话、定时任务、笔记、模型与翻译密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
+      detail: '将停止任务和下载，清除所有网站登录状态、已保存的账号和密码、已安装的插件、标签、历史、书签、对话、定时任务、笔记、模型与翻译密钥和设置。工作目录、技能文件和已下载的文件不受影响。此操作无法撤销。'
     })
     if (response !== 1 || closing || resetting) return
     resetting = true

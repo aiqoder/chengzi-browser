@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import PluginIcon from '@/components/PluginIcon.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useResizeObserver, useWindowSize } from '@vueuse/core'
 import {
@@ -14,7 +15,8 @@ import {
   marked, mod, model, navigate, barFolder, folderOf, internalAddress, internalPages, keys, manage, myBookmarks, myHistory,
   notice, panel, popup, record, saved, chatBadge, taskBadge, markCompleted, showBookmarkBar, showHome, state, toast, togglePopup
 } from '@/stores/browser'
-import { extensions, changeExtension, enabledExtensions, runExtension, storePage, extensionBusy } from '@/stores/extensions'
+import { extensions, changeExtension, enabledExtensions, runExtension, extensionBusy } from '@/stores/extensions'
+import { collectDomains, matchDomains } from '@/lib/omniDomains'
 import { useThemeStore } from '@/stores/themeStore'
 import LockedTab from '@/components/LockedTab.vue'
 import ChatPanel from '@/components/ChatPanel.vue'
@@ -39,7 +41,7 @@ const url = ref('')
 const editing = ref(false)
 const locationText = computed(() => internalAddress.value || active.value?.url || '')
 const pageIcons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, notes: NotebookPen, settings: Settings }
-const pinnedExtensions = computed(() => enabledExtensions.value.filter(item => item.pinned && item.action))
+const pinnedExtensions = computed(() => enabledExtensions.value.filter(item => item.pinned && (item.settings || item.hasPopup)))
 const pinned = computed(() => myBookmarks.value.filter(s => folderOf(s) === barFolder))
 const managementTabs = computed(() => state.value.tabs.filter(tab => tab.page))
 const managers = ref<InstanceType<typeof Manager>[]>([])
@@ -118,6 +120,10 @@ const bookmarkMenu = ref<{
 } | null>(null)
 const suggestionIndex = ref(-1)
 const suggestionsHidden = ref(false)
+const domains = computed(() => collectDomains([...myHistory.value, ...myBookmarks.value]))
+const completion = ref<{ typed: string; target: string }>()
+const addressQuery = computed(() => completion.value?.typed ?? url.value)
+const matchingDomains = computed(() => matchDomains(domains.value, addressQuery.value))
 interface OmniSuggestion {
   id: string
   kind: 'open' | 'search' | 'site'
@@ -128,14 +134,21 @@ interface OmniSuggestion {
 }
 const suggestions = computed<OmniSuggestion[]>(() => {
   if (!editing.value || suggestionsHidden.value) return []
-  const raw = url.value.trim()
+  const raw = addressQuery.value.trim()
   if (!raw || /^chengzi:/i.test(raw)) return []
   const keyword = raw.toLowerCase()
   const items: OmniSuggestion[] = []
-  const direct = resolveAddress(raw, false)
-  if (direct) items.push({ id: 'open', kind: 'open', title: raw, detail: direct, url: direct })
-  else items.push({ id: 'search', kind: 'search', title: raw, detail: `使用 ${engine.value} 搜索` })
   const seen = new Map<string, OmniSuggestion>()
+  for (const domain of matchingDomains.value.slice(0, 4)) {
+    const item: OmniSuggestion = {
+      id: domain.url, kind: 'site', title: domain.title, detail: domain.url, url: domain.url, favicon: faviconOf(domain)
+    }
+    items.push(item)
+    seen.set(domain.url, item)
+  }
+  const direct = resolveAddress(raw, false)
+  if (direct && !seen.has(direct)) items.push({ id: 'open', kind: 'open', title: raw, detail: direct, url: direct })
+  else if (!direct) items.push({ id: 'search', kind: 'search', title: raw, detail: `使用 ${engine.value} 搜索` })
   for (const site of [...myBookmarks.value, ...myHistory.value]) {
     const prior = seen.get(site.url)
     if (prior) {
@@ -248,7 +261,10 @@ watch([() => menuOpen.value || (!panelHost && panelOpen.value),
   if (!cancelled) covered.value = true
 })
 watch(locationText, value => { if (!editing.value) url.value = value })
-watch([url, editing], () => { suggestionIndex.value = -1 })
+watch(editing, () => {
+  suggestionIndex.value = -1
+  completion.value = undefined
+})
 // 打开浮层/对话框时收起标签菜单，避免两层菜单叠在一起。
 watch([dialog, () => !!popup.value], ([d, p]) => {
   if (d || p) { tabMenu.value = null; bookmarkMenu.value = null }
@@ -275,14 +291,31 @@ async function openDropped(event: DragEvent) {
   if (!addresses.length) return toast('不支持此文件类型')
   for (const url of addresses) await act({ type: 'open', url })
 }
+function addressInput(event: Event) {
+  const input = event.target as HTMLInputElement
+  const change = event as InputEvent
+  if (change.isComposing) return
+  suggestionsHidden.value = false
+  suggestionIndex.value = -1
+  completion.value = undefined
+  const typed = input.value
+  if (change.inputType !== 'insertText' || input.selectionStart !== typed.length || input.selectionEnd !== typed.length) return
+  const best = matchingDomains.value[0]
+  if (!best) return
+  suggestionIndex.value = 0
+  completion.value = { typed, target: best.url }
+  if (best.text === typed) return
+  url.value = input.value = best.text
+  input.setSelectionRange(typed.length, best.text.length)
+}
 function submit() {
   const chosen = suggestionIndex.value >= 0 ? suggestions.value[suggestionIndex.value] : undefined
-  const value = (chosen?.url ?? url.value).trim()
+  const fallback = completion.value?.target ?? url.value
+  const value = (chosen?.kind === 'search' ? addressQuery.value : chosen?.url ?? fallback).trim()
   suggestionIndex.value = -1
   address.value?.blur()
   if (!value) return
   const normalized = value.toLowerCase().replace(/\/+$/, '')
-  if (normalized === 'chrome://extensions') return manage('extensions')
   if (normalized === internalPages.newtab) return active.value?.url || active.value?.page ? void create() : focusAddress()
   const target = internalPage(normalized)
   if (target) return manage(target.page, target.section)
@@ -305,7 +338,14 @@ function addressKey(event: KeyboardEvent) {
   suggestionIndex.value = next
   nextTick(() => document.getElementById(`omni-${next}`)?.scrollIntoView({ block: 'nearest' }))
 }
-function addressEscape() {
+function addressEscape(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  if (completion.value && url.value !== completion.value.typed) {
+    url.value = completion.value.typed
+    completion.value = undefined
+    suggestionIndex.value = -1
+    return
+  }
   suggestionsHidden.value = true
   suggestionIndex.value = -1
   address.value?.blur()
@@ -450,9 +490,9 @@ onMounted(async () => {
           <LockKeyhole v-else-if="active.url.startsWith('https:') && !active.error" />
           <TriangleAlert v-else />
           <input ref="address" :readonly="active?.locked" v-model="url" spellcheck="false" autocomplete="off" :title="url" placeholder="搜索或输入网址" aria-label="地址栏"
-            role="combobox" aria-autocomplete="list" :aria-controls="suggesting ? 'omni-list' : undefined" :aria-expanded="suggesting"
+            role="combobox" aria-autocomplete="both" :aria-activedescendant="suggestionIndex >= 0 ? 'omni-' + suggestionIndex : undefined" :aria-controls="suggesting ? 'omni-list' : undefined" :aria-expanded="suggesting"
             @focus="editing = true; suggestionsHidden = false; address?.select()"
-            @input="suggestionsHidden = false"
+            @input="addressInput"
             @keydown="addressKey" @keydown.esc="addressEscape"
             @blur="editing = false; suggestionsHidden = false; url = locationText">
           <button v-if="active && canPickElement && !active.error && !active.locked" type="button"
@@ -481,17 +521,15 @@ onMounted(async () => {
           </button>
         </div>
       </div>
-      <button v-if="storePage?.installed" class="plain add-extension" @click="manage('extensions')">管理扩展</button>
-      <button v-else-if="storePage" class="plain add-extension" :disabled="extensionBusy"
-        @click="changeExtension({ type: 'store', value: storePage.id })">{{ extensionBusy ? '正在处理…' : '添加到橙子' }}</button>
       <div v-if="pinnedExtensions.length" class="row extension-buttons">
-        <button v-for="item in pinnedExtensions" :key="item.id" class="ico" :title="item.title" :aria-label="item.name"
-          :disabled="item.disabled || extensionBusy" @click="runExtension(item)">
-          <img v-if="item.icon" :src="item.icon" width="18" height="18" alt=""><Puzzle v-else />
-          <small v-if="item.badge" :style="{ backgroundColor: item.badgeColor }">{{ item.badge }}</small>
+        <button v-for="item in pinnedExtensions" :key="item.id" class="ico" :title="item.name" :aria-label="item.name"
+          :data-popup="item.settings ? 'plugin-' + item.id : undefined"
+          :aria-expanded="item.settings ? popup === 'plugin-' + item.id : undefined"
+          :disabled="extensionBusy" @click="item.settings ? togglePopup(`plugin-${item.id}`) : runExtension(item)">
+          <PluginIcon :icon="item.icon" />
         </button>
       </div>
-      <button class="ico" title="扩展程序" data-popup="extensions" :aria-expanded="popup === 'extensions'" @click="togglePopup('extensions')"><Puzzle /></button>
+      <button class="ico" title="插件" data-popup="extensions" :aria-expanded="popup === 'extensions'" @click="togglePopup('extensions')"><Puzzle /></button>
       <button class="ico" title="书签" data-popup="bookmarks" :aria-expanded="popup === 'bookmarks'" @click="togglePopup('bookmarks')"><BookMarked /></button>
       <button class="ico" title="历史记录" data-popup="history" :aria-expanded="popup === 'history'" @click="togglePopup('history')"><History /></button>
       <button class="ico downloads" title="下载管理" data-popup="downloads" :aria-expanded="popup === 'downloads'" @click="togglePopup('downloads')">
@@ -531,7 +569,7 @@ onMounted(async () => {
         <div v-show="!active?.locked" class="pages" :inert="!!active?.locked">
         <!-- Cache drafts and search only for tabs still open. -->
         <KeepAlive v-for="tab in managementTabs" :key="tab.id">
-          <Manager v-if="active?.id === tab.id && tab.page" ref="managers" :page="tab.page" />
+          <Manager v-if="active?.id === tab.id && tab.page" ref="managers" :page="tab.page" @plugin="assistant?.composePlugin($event)" />
         </KeepAlive>
         <Home v-if="active && !active.url && !active.page" :key="active.id" @ask="assistant?.launch($event)" @resume="assistant?.resume($event)" />
         <img v-else-if="backdrop" class="backdrop" :src="backdrop" alt="">
@@ -601,10 +639,8 @@ onMounted(async () => {
 .bookmark-bar button:hover { background:var(--hover) }
 .bookmark-bar svg { width:15px; height:15px; color:var(--secondary) }
 .pinned { flex:1; overflow:auto; scrollbar-width:none; gap:1px; padding-left:4px }
-.add-extension { color:var(--accent); background:var(--tint); padding:7px 10px }
 .extension-buttons { gap:1px; max-width:15vw; overflow-x:auto; scrollbar-width:none }
 .extension-buttons button { position:relative }
-.extension-buttons small { position:absolute; right:0; bottom:0; background:var(--solid); color:var(--ec-on-accent); font-size:10px; padding:0 3px; border-radius:5px; line-height:13px }
 .downloads { position:relative }
 .downloads small { position:absolute; right:0; top:0; font-size:10px; line-height:14px; min-width:14px; border-radius:9px; background:var(--solid); color:white }
 .silent { width:13px; height:13px; flex:none; color:var(--secondary); margin-left:2px }

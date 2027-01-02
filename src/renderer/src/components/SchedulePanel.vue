@@ -69,7 +69,7 @@ function select(id: string, edit = false) {
 }
 async function change(input: TaskChange) {
   if (saving.value) return
-  if (input.action === 'delete' && !window.confirm(`删除定时任务「${selected.value?.title}」？已生成的对话会保留。`)) return
+  if (input.action === 'delete' && !window.confirm(`删除定时任务「${selected.value?.title}」及其生成的全部对话（含后续追问）？此操作无法撤销。`)) return
   saving.value = true
   try {
     await api.changeSchedule(input)

@@ -1,5 +1,5 @@
-import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, rm, stat } from 'node:fs/promises'
+import { constants, createReadStream, createWriteStream } from 'node:fs'
+import { copyFile, link, mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { once } from 'node:events'
 import { net, type Session } from 'electron'
@@ -20,7 +20,7 @@ export interface FetchOptions {
   url: string
   /** 当前页面地址，作为 Referer 发送；必须是 http(s) */
   referer?: string
-  /** 落盘目录，通常是本次会话的工作目录 */
+  /** 下载文件保存目录 */
   directory: string
   /** 覆盖文件名；默认取网址最后一段 */
   name?: string
@@ -173,15 +173,22 @@ function fileName(url: string, name: string | undefined, contentType: string | u
   return safe
 }
 
-async function freePath(directory: string, name: string) {
+async function publishDownload(directory: string, name: string, temporary: string) {
   const extension = /\.[^./\\]+$/.exec(name)?.[0] ?? ''
   const stem = extension ? name.slice(0, -extension.length) : name
   for (let index = 1; index < 1000; index++) {
     const candidate = join(directory, index === 1 ? name : `${stem} (${index})${extension}`)
-    const found = await stat(candidate).then(() => true, () => false)
-    if (!found) return candidate
+    try {
+      await link(temporary, candidate).catch(error => {
+        if (!['EPERM', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error
+        return copyFile(temporary, candidate, constants.COPYFILE_EXCL)
+      })
+      return candidate
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
   }
-  return join(directory, `${stem}-${Date.now()}${extension}`)
+  throw new Error('下载目录中同名文件过多')
 }
 
 /**
@@ -212,7 +219,9 @@ export async function fetchToFile(ses: Session, options: FetchOptions): Promise<
   if (total > maxBytes) throw new Error('文件超过 4 GiB 上限')
 
   const name = fileName(options.url, options.name, contentType)
-  const path = await freePath(options.directory, name)
+  // 不让并发下载或清理分片触碰下载目录中的同名文件。
+  const staging = await mkdtemp(join(options.directory, '.chengzi-'))
+  const path = join(staging, 'download')
   const counter: Counter = { received: 0, total, report }
   const wanted = Math.max(1, Math.min(maxConnections, Math.floor(options.connections ?? 4)))
   const parts = ranged && total >= segmentFloor && wanted > 1 ? wanted : 1
@@ -273,20 +282,25 @@ export async function fetchToFile(ses: Session, options: FetchOptions): Promise<
   }
 
   try {
-    await attempt(parts)
-  } catch (error) {
-    signal.throwIfAborted()
-    if (parts === 1) throw error
-    // 分段失败（CDN 限速/忽略 Range）时退回单连接，进度从头算
-    counter.received = 0
-    await attempt(1)
-  }
+    try {
+      await attempt(parts)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (parts === 1) throw error
+      // 分段失败（CDN 限速/忽略 Range）时退回单连接，进度从头算
+      counter.received = 0
+      await attempt(1)
+    }
 
-  const info = await stat(path).catch(() => null)
-  if (!info) throw new Error('下载结束但文件不存在')
-  report(info.size, info.size)
-  return {
-    path, name: basename(path), bytes: info.size, total: total || info.size,
-    ms: Date.now() - started, connections: parts, contentType
+    const info = await stat(path).catch(() => null)
+    if (!info) throw new Error('下载结束但文件不存在')
+    report(info.size, info.size)
+    const saved = await publishDownload(options.directory, name, path)
+    return {
+      path: saved, name: basename(saved), bytes: info.size, total: total || info.size,
+      ms: Date.now() - started, connections: parts, contentType
+    }
+  } finally {
+    await rm(staging, { recursive: true, force: true })
   }
 }

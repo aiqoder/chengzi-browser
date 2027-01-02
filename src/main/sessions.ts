@@ -2,13 +2,15 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, wr
 import { join } from 'node:path'
 import { z } from 'zod'
 import { DEFAULT_MAX_OUTPUT } from '../shared/context-window'
-import type { Chat } from '../shared/types'
+import type { Chat, ScheduledTask } from '../shared/types'
 
 const uuid = z.string().uuid()
 
 // One writer and one atomic replacement per conversation. A corrupt file must
 // never prevent other sessions from being opened, or be overwritten on load.
 export class Sessions {
+  // Ignore late saves from a pending turn or a renderer debounce after deletion.
+  private readonly removed = new Set<string>()
   private readonly dir: string
   constructor(directory: string) {
     this.dir = join(directory, 'sessions')
@@ -44,6 +46,7 @@ export class Sessions {
   }
 
   save(chat: Chat) {
+    if (this.removed.has(chat.id)) return
     const path = join(this.dir, `${uuid.parse(chat.id)}.json`)
     const data = JSON.stringify(chat)
     if (data.length > 16_000_000) throw new Error('会话过长，请新建会话')
@@ -52,9 +55,19 @@ export class Sessions {
     renameSync(`${path}.tmp`, path)
   }
 
+  removeScheduled(task: ScheduledTask, onRemoved: (id: string) => void) {
+    for (const chat of this.list()) {
+      // Older conversations only have a reliable link via the last run.
+      if (chat.schedule ? chat.schedule.id !== task.id : chat.id !== task.last?.chatId) continue
+      this.remove(chat.id)
+      onRemoved(chat.id)
+    }
+  }
+
   remove(id: string) {
     rmSync(join(this.dir, `${uuid.parse(id)}.json`), { force: true })
     rmSync(join(this.dir, `${id}.json.tmp`), { force: true })
+    this.removed.add(id)
   }
 
   clear() {

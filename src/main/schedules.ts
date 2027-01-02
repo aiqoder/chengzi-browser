@@ -73,7 +73,8 @@ export class Schedules {
   private busy = false
 
   constructor(directory: string, private changed: (completed?: string) => void,
-    private run: (task: ScheduledTask, runId: string) => Promise<RunResult>) {
+    private run: (task: ScheduledTask, runId: string) => Promise<RunResult>,
+    private removeChats: (task: ScheduledTask) => void) {
     this.file = join(directory, 'schedules.json')
     try {
       const tasks = z.array(record).parse(JSON.parse(readFileSync(this.file, 'utf8')))
@@ -120,7 +121,9 @@ export class Schedules {
     const { action, id, ...patch } = parsed.data
     const old = action === 'create' ? undefined : tasks.find(t => t.id === id)
     if (action !== 'create' && !old) throw new Error('未找到定时任务，请刷新列表')
-    if (action === 'delete') {
+    if (action === 'delete' && old) {
+      if (old.last?.status === 'running') throw new Error('请先停止正在执行的任务')
+      this.removeChats(old)
       this.commit(this.tasks.filter(t => t !== old))
       return
     }

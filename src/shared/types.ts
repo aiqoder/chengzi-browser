@@ -133,6 +133,7 @@ export interface SessionOptions {
   maxOutput: number
 }
 export interface ChatRequest extends SessionOptions {
+  pluginId?: string
   id: string
   sessionId: string
   targetTabId?: string
@@ -181,6 +182,7 @@ export interface Turn {
   skills: string[]
 }
 export interface Chat {
+  pluginId?: string
   id: string; service: string; name: string; turns: Turn[]
   settings: SessionOptions; updated: number
   schedule?: { id: string; title: string }
@@ -274,7 +276,7 @@ export interface Bridge {
   recent(): Promise<{ home: string; paths: string[]; selected?: string | null }>
   schedules(): Promise<ScheduledTask[]>
   changeSchedule(change: TaskChange): Promise<void>
-  onSchedulesChanged(callback: (change: { completed?: string }) => void): () => void
+  onSchedulesChanged(callback: (change: { completed?: string; removed?: string[] }) => void): () => void
   onScheduledChat(callback: (chat: Chat) => void): () => void
   backgroundTasks(sessionId: string): Promise<BackgroundTask[]>
   backgroundOutput(sessionId: string, id: string): Promise<BackgroundOutput>

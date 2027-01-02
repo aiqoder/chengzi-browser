@@ -46,8 +46,7 @@ export function downloadInvoice(wc: WebContents, target: string): boolean {
   return true
 }
 
-// Paths never come from the renderer. Downloads land straight in the data
-// directory; a native Save As would interrupt whatever the user is doing.
+// The main process selects the destination without a Save As dialog.
 export class Downloads {
   private readonly transfers = new Map<string, Transfer>()
   private timer?: NodeJS.Timeout

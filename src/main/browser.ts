@@ -1,11 +1,9 @@
 import { canAssist, droppedAddress, isTemporaryPage, localFile, parsePlayer } from '../shared/addresses'
-import { isWebStore, storeDetailId } from '../shared/webstore'
 import { ExtensionManager } from './extensions/manager'
-import type { BrowserTab, TabHost } from './extensions/runtime'
 import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { dialog, Menu, session, WebContentsView } from 'electron'
+import { app, dialog, Menu, session, WebContentsView } from 'electron'
 import type { BrowserWindow, MenuItemConstructorOptions, Session, WebContents } from 'electron'
 import { pageTitles, type ManagementPage } from '../shared/browser-extra'
 import type { AgentActivity, AgentTarget, BrowserAction, BrowserState, LoginChange, Page, Rect, Site, Tab, TabGroup, TimelineStep } from '../shared/types'
@@ -89,7 +87,6 @@ function site(url: string): string {
 
 export class Browser {
   readonly extensions?: ExtensionManager
-  readonly ready: Promise<void>
   private readonly file: string
   private readonly groups: Map<string, TabGroup>
   private readonly deferredClose = new Set<string>()
@@ -99,6 +96,7 @@ export class Browser {
   private readonly sessions = new Map<string, { ses: Session; detach: () => void }>()
   private cleaning?: Promise<void>
   private readonly muted = new Set<string>()
+  readonly downloadDirectory = app.getPath('downloads')
   private readonly downloads: Downloads
   private readonly privacy: SitePrivacy
   private readonly accounts: LoginAccounts
@@ -125,7 +123,7 @@ export class Browser {
     this.translations = new Translations(directory, providers)
     this.privacy = new SitePrivacy(directory)
     this.accounts = new LoginAccounts(win, directory)
-    this.downloads = new Downloads(join(directory, 'downloads'), () => {
+    this.downloads = new Downloads(this.downloadDirectory, () => {
       for (const id of this.deferredClose) {
         if (this.entries.some(e => e.tab.groupId === id && this.isDownloading(e))) continue
         this.deferredClose.delete(id)
@@ -151,65 +149,10 @@ export class Browser {
     this.active = this.entries.find(e => e.tab.id === saved.active)!
     // 升级时可能一次恢复多批标签，保留原有页面，新增标签时再执行容量限制。
     if (extensionPreload) {
-      this.extensions = new ExtensionManager(win, this.sessionFor(webPartition), directory, extensionPreload, this.extensionHost(), () => {
-        for (const entry of this.entries) this.syncStore(entry)
-      })
-      // Restore content scripts before starting the first navigation.
-      this.ready = this.extensions.restore().then(() => this.activate(this.active))
-    } else {
-      this.activate(this.active)
-      this.ready = Promise.resolve()
+      this.extensions = new ExtensionManager(win, directory, extensionPreload, () =>
+        !this.disposed && !this.cleaning && this.siteOrigin() ? this.active.view?.webContents : undefined)
     }
-  }
-
-  private syncStore(entry: Entry) {
-    const wc = entry.view?.webContents
-    if (!this.extensions || this.disposed || entry.partition !== webPartition || !wc || wc.isDestroyed()) return
-    const url = URL.parse(wc.getURL())
-    if (url && isWebStore(url)) wc.send('store:state', this.extensions.storeState(storeDetailId(url.href)))
-  }
-
-  private extensionHost(): TabHost {
-    const available = (entry: Entry) => !this.disposed && !this.cleaning && !entry.lockedBy && !entry.agent &&
-      entry.partition === webPartition && entry.view && !entry.view.webContents.isDestroyed() && httpUrl(entry.tab.url)
-    const tabs = (): BrowserTab[] => this.entries.filter(available).map((entry, index) => ({
-      id: entry.view!.webContents.id, active: entry === this.active, index, documentId: entry.doc,
-      muted: entry.view!.webContents.isAudioMuted(), audible: entry.view!.webContents.isCurrentlyAudible(),
-      title: entry.tab.title, url: entry.tab.url, status: entry.tab.loading ? 'loading' : 'complete'
-    }))
-    const entryFor = (id: number) => {
-      const entry = this.entries.find(e => available(e) && e.view!.webContents.id === id)
-      if (!entry) throw new Error('该标签不可用')
-      return entry
-    }
-    return {
-      tabs,
-      create: (url, active) => {
-        if (this.disposed || this.cleaning || !httpUrl(url) || this.entries.length >= this.limit) {
-          throw new Error('无法新建标签，请检查地址和标签数量')
-        }
-        const tab = newTab(url)
-        this.insert(tab, this.entries.length, !active)
-        const entry = this.entries.find(e => e.tab === tab)!
-        return tabs().find(t => t.id === entry.view!.webContents.id)!
-      },
-      update: (id, url, active, muted) => {
-        const entry = entryFor(id)
-        if (url && httpUrl(url)) this.load(entry, url)
-        if (typeof muted === 'boolean') {
-          entry.view!.webContents.setAudioMuted(muted)
-          entry.tab.muted = muted
-          this.publish()
-        }
-        if (active) this.activate(entry)
-        return tabs().find(t => t.id === id)!
-      },
-      close: id => {
-        const entry = entryFor(id)
-        if (this.isDownloading(entry)) throw new Error('标签正在下载')
-        this.close(this.entries.indexOf(entry))
-      }
-    }
+    this.activate(this.active)
   }
 
   private save(cleanShutdown = false) {
@@ -963,7 +906,7 @@ export class Browser {
     this.disposed = true
     clearTimeout(this.timer)
     this.downloads.dispose()
-    await this.extensions?.dispose(reset)
+    this.extensions?.dispose(reset)
     for (const entry of this.entries) this.destroy(entry)
     await this.cleaning?.catch(() => {})
     this.save()
@@ -999,7 +942,6 @@ export class Browser {
     }
     this.releaseIdleSessions()
     this.layout()
-    this.extensions?.tabsChanged()
     this.send('state', this.state())
     if (!this.timer) {
       this.timer = setTimeout(() => {
@@ -1221,20 +1163,8 @@ export class Browser {
         !tab.error && !this.cleaning && !!httpUrl(tab.url) && wc.getURL() === tab.url
       entry.translator = new PageTranslator(wc, this.translations, available, () => this.send('state', this.state()))
     }
-    if (accounts && !player && this.extensions) {
-      const extensions = this.extensions
-      wc.on('dom-ready', () => { if (live()) this.syncStore(entry) })
-      wc.on('did-navigate-in-page', (_event, _url, main) => { if (main && live()) this.syncStore(entry) })
-      wc.ipc.handle('store:activate', async (event, requested: unknown) => {
-        if (!live() || this.cleaning || this.visible !== view || entry !== this.active || entry.pending || tab.error ||
-          event.senderFrame !== wc.mainFrame || wc.getURL() !== tab.url || event.senderFrame.url !== tab.url) {
-          throw new Error('请在当前扩展详情页操作')
-        }
-        const id = storeDetailId(tab.url)
-        if (!id || requested !== id) throw new Error('扩展详情页已切换，请重试')
-        if (extensions.storeState(id).installed) this.showPage('extensions')
-        else await extensions.change({ type: 'store', value: id })
-      })
+    if (accounts && !player) {
+      this.extensions?.attach(wc, () => live() && !this.cleaning && !entry.lockedBy && !entry.agent && !tab.error)
     }
     if (accounts) wc.ipc.on('files:dropped', (event, paths: unknown) => {
       if (!live() || entry !== this.active || this.visible !== view || this.cleaning ||
@@ -1500,10 +1430,6 @@ export class Browser {
           { label: '查看网页源代码', enabled: !isTemporaryPage(tab.url), click: run(() => this.viewSource()) },
           { label: '检查', accelerator: 'F12', click: run(() => this.inspect(params)) }
         )
-      }
-      if (accounts && !player && this.extensions) {
-        const menus = this.extensions.menus(params)
-        if (menus.length) items.push({ type: 'separator' }, ...menus)
       }
       Menu.buildFromTemplate(items).popup({ window: this.win })
     })

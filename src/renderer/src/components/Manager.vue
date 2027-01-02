@@ -10,6 +10,7 @@ import SettingsPage from './SettingsPage.vue'
 
 const NotesPage = defineAsyncComponent(() => import('@/views/notes/index.vue'))
 const notesPage = ref<{ focusSearch(): void }>()
+defineEmits<{ plugin: [id?: string] }>()
 const props = defineProps<{ page: ManagementPage }>()
 const icons = { bookmarks: BookMarked, history: History, downloads: Download, extensions: Puzzle, settings: Settings }
 const query = ref('')
@@ -38,7 +39,7 @@ defineExpose({ focusSearch })
       </div>
     </header>
     <SettingsPage v-if="page === 'settings'" :query="query" @clear="query = ''" />
-    <ExtensionsPanel v-else-if="page === 'extensions'" :query="query" />
+    <ExtensionsPanel @plugin="$emit('plugin', $event)" v-else-if="page === 'extensions'" :query="query" />
     <DownloadsPanel v-else-if="page === 'downloads'" :query="query" />
     <SiteManager v-else :page="page" :query="query" @clear="query = ''" />
   </section>
